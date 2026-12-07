@@ -3,6 +3,7 @@
   --panel: #151a22;
   --panel2: #1b2230;
   --line: #263041;
+  --muted: #8b96a8;
   --text: #e6ebf3;
   --dim: #93a0b4;
   --accent: #4c8dff;
@@ -217,3 +218,7 @@ textarea { margin-top: 10px; resize: vertical; font-size: 13px; line-height: 1.7
 /* ── 现场校验指引 ─────────────────────────────────── */
 .onsite-hd { cursor: pointer; user-select: none; color: var(--accent); }
 .onsite-hd:hover { text-decoration: underline; }
+
+/* 版本号：挂在标题右侧，方便用户报问题时报版本 */
+.ver{font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:999px;
+  padding:1px 7px;margin-left:8px;vertical-align:middle;font-variant-numeric:tabular-nums}
