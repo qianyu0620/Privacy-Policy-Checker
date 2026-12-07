@@ -41,7 +41,8 @@ if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
 import privacy_cli  # noqa: E402
-from privacy_compliance import projects as project_store  # noqa: E402  （复用插件那套命令实现，避免两份逻辑漂移）
+from privacy_compliance import projects as project_store
+from privacy_compliance.providers import PROVIDERS  # noqa: E402  （复用插件那套命令实现，避免两份逻辑漂移）
 
 WEB_DIR = os.path.join(HERE, "static")
 DEFAULT_OUT = os.path.join(os.path.expanduser("~"), ".privacy-compliance", "out")
@@ -54,56 +55,6 @@ ALLOWED_UPLOAD_EXT = (".docx", ".pdf", ".txt", ".md")
 # 供应商预设：只是把常见组合填好，用户随时能手改任何一项
 # ---------------------------------------------------------------------------
 
-PROVIDERS = {
-    "deepseek": {
-        "label": "DeepSeek",
-        "baseUrl": "https://api.deepseek.com",
-        "models": ["deepseek-chat", "deepseek-reasoner"],
-        "note": "在国内直连最稳，价格低；deepseek-chat 足够做本工具的逐项研判。",
-    },
-    "openai": {
-        "label": "OpenAI",
-        "baseUrl": "https://api.openai.com/v1",
-        "models": ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"],
-        "note": "需要海外网络；模型名以你有权限的为准。",
-    },
-    "moonshot": {
-        "label": "Kimi（月之暗面）",
-        "baseUrl": "https://api.moonshot.cn/v1",
-        "models": ["moonshot-v1-8k", "moonshot-v1-32k", "kimi-k2-0905-preview"],
-        "note": "长上下文版本适合把整段政策一起送进去。",
-    },
-    "dashscope": {
-        "label": "通义千问（阿里云百炼）",
-        "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-        "models": ["qwen-plus", "qwen-max", "qwen-turbo"],
-        "note": "走百炼的 OpenAI 兼容模式。",
-    },
-    "zhipu": {
-        "label": "智谱 GLM",
-        "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
-        "models": ["glm-4-plus", "glm-4-air", "glm-4-flash"],
-        "note": "glm-4-flash 便宜，适合先跑通流程。",
-    },
-    "siliconflow": {
-        "label": "硅基流动",
-        "baseUrl": "https://api.siliconflow.cn/v1",
-        "models": ["deepseek-ai/DeepSeek-V3", "Qwen/Qwen2.5-72B-Instruct"],
-        "note": "聚合平台，模型名带组织前缀。",
-    },
-    "ollama": {
-        "label": "本地 Ollama",
-        "baseUrl": "http://127.0.0.1:11434/v1",
-        "models": ["qwen2.5:14b", "deepseek-r1:14b", "llama3.1:8b"],
-        "note": "本机跑模型，政策不出内网；需要先 ollama serve。",
-    },
-    "custom": {
-        "label": "自定义（OpenAI 兼容）",
-        "baseUrl": "",
-        "models": [],
-        "note": "填任意 OpenAI 兼容网关的 baseUrl（到 /v1 为止）与模型名。",
-    },
-}
 
 
 # ---------------------------------------------------------------------------
@@ -181,19 +132,16 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             return self._serve_static("index.html")
         if path == "/api/health":
-            return self._json({
-                "ok": True,
-                "version": VERSION,
-                "python": sys.version.split()[0],
-                "root": ROOT,
-                "outDir": OUT_DIR,
-                "providers": PROVIDERS,
-            })
+            return self._json(privacy_cli.cmd_health({"outDir": OUT_DIR}))
         if path == "/api/probe":
             return self._json(privacy_cli.cmd_probe({}))
         if path == "/api/projects":
-            return self._json({"ok": True, "dir": project_store.DIR,
-                               "projects": project_store.list_projects()})
+            # ?id=xxx 取单个项目，不带 id 就是列表（两种宿主同一套 URL）
+            pid = (parse_qs(urlparse(self.path).query).get("id") or [""])[0].strip()
+            if pid:
+                result = privacy_cli.cmd_project_get({"id": pid})
+                return self._json(result, 200 if result.get("ok", True) else 404)
+            return self._json(privacy_cli.cmd_projects({}))
         if path.startswith("/api/projects/"):
             pid = path[len("/api/projects/"):]
             rec = project_store.load(pid)
@@ -215,9 +163,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_test_model(self._read_json())
         if path in ("/api/projects", "/api/projects/save"):
             return self._handle_project_save(self._read_json())
-        if path.startswith("/api/projects/") and path.endswith("/delete"):
-            pid = path[len("/api/projects/"):-len("/delete")]
-            return self._json({"ok": True, "deleted": project_store.delete(pid)})
+        if path == "/api/projects/delete" or (
+            path.startswith("/api/projects/") and path.endswith("/delete")
+        ):
+            body = self._read_json() or {}
+            if not body.get("id"):
+                body["id"] = path[len("/api/projects/"):-len("/delete")] if path != "/api/projects/delete" else ""
+            result = privacy_cli.cmd_project_delete(body)
+            return self._json(result, 200 if result.get("ok", True) else 400)
         return self._error("未知接口：" + path, 404)
 
     # -- 具体处理 --------------------------------------------------------
@@ -241,64 +194,19 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(result, 200 if result.get("ok", True) else 400)
 
     def _handle_upload(self, req):
-        """浏览器上传的 base64 政策文件落到临时目录，交给引擎按扩展名解析。"""
-        import base64
-        import tempfile
-
-        name = os.path.basename(req.get("fileName") or "policy.docx")
-        ext = os.path.splitext(name)[1].lower()
-        if ext not in ALLOWED_UPLOAD_EXT:
-            return self._error("不支持的文件格式 %s，请上传 %s"
-                               % (ext or "(无扩展名)", " / ".join(ALLOWED_UPLOAD_EXT)), 400)
-        blob = req.get("fileBase64") or ""
-        if not blob:
-            return self._error("文件内容为空", 400)
-        try:
-            data = base64.b64decode(blob.split(",")[-1])
-        except Exception as exc:
-            return self._error("文件解码失败：" + str(exc), 400)
-
-        tmpdir = os.path.join(tempfile.gettempdir(), "privacy-compliance-upload")
-        os.makedirs(tmpdir, exist_ok=True)
-        safe = "".join(c if (c.isalnum() or c in "._-") else "_" for c in name)
-        path = os.path.join(tmpdir, safe)
-        with open(path, "wb") as f:
-            f.write(data)
-        summary = privacy_cli.cmd_policy({"path": path})
-        summary["path"] = path
-        return self._json(summary)
+        """上传落盘与解析都在 privacy_cli.cmd_upload 里，插件与本地版共用一份。"""
+        result = privacy_cli.cmd_upload(req)
+        return self._json(result, 200 if result.get("ok", True) else 400)
 
     def _handle_project_save(self, req):
         """自动保存：前端每改一次就发一次，只带改动字段。"""
-        pid = (req.get("id") or "").strip()
-        rec = project_store.patch(pid, req) if pid else project_store.save(req)
-        return self._json({"ok": True, "id": rec["id"], "updatedAt": rec["updatedAt"]})
+        result = privacy_cli.cmd_project_save(req)
+        return self._json(result, 200 if result.get("ok", True) else 400)
 
     def _handle_test_model(self, req):
-        """探一下 baseUrl + apiKey + model 能不能通，返回一条真实回复。"""
-        base_url = (req.get("baseUrl") or "").strip().rstrip("/")
-        api_key = (req.get("apiKey") or "").strip()
-        model = (req.get("model") or "").strip()
-        if not base_url:
-            return self._error("请先填 baseUrl（例如 https://api.deepseek.com）", 400)
-        if not model:
-            return self._error("请先填模型名", 400)
-        try:
-            from privacy_compliance.ai import DeepSeekClient, AiError
-        except Exception as exc:
-            return self._error("AI 模块不可用：" + str(exc), 500)
-        client = DeepSeekClient(base_url=base_url, api_key=api_key, model=model, timeout=40)
-        try:
-            reply = client.chat(
-                [{"role": "user", "content": "只回四个字：连接正常"}],
-                max_tokens=32, json_mode=False,
-            )
-        except AiError as exc:
-            return self._json({"ok": False, "error": str(exc)}, 400)
-        except Exception as exc:
-            return self._json({"ok": False, "error": str(exc)[:400]}, 400)
-        return self._json({"ok": True, "model": model, "baseUrl": base_url,
-                           "reply": (reply or "").strip()[:120]})
+        """探 baseUrl + apiKey + model 是否连通（实现见 privacy_cli.cmd_test_model）。"""
+        result = privacy_cli.cmd_test_model(req)
+        return self._json(result, 200 if result.get("ok", True) else 400)
 
     # -- 静态与下载 ------------------------------------------------------
     def _serve_static(self, rel):

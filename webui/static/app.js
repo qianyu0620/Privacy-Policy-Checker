@@ -7,7 +7,7 @@
 (() => {
   "use strict";
 
-  const API = "/api";
+  const API = (typeof window !== "undefined" && window.__PC_API_BASE__) || "/api";
   const LS_MODEL = "pc-model-settings"; // 只持久化模型连接信息，不含政策内容
   const AUTOSAVE_MS = 800;             // 打字停顿多久落一次盘
 
@@ -290,7 +290,7 @@ const state = {
     open.onclick = async (e) => {
       e.stopPropagation();
       try {
-        const r = await getJson("/projects/" + encodeURIComponent(p.id));
+        const r = await getJson("/projects?id=" + encodeURIComponent(p.id));
         if (!r.ok) throw new Error(r.error || "读取失败");
         applyProject(r.project);
       } catch (err) { toast("打开失败：" + err.message, true); }
@@ -300,7 +300,7 @@ const state = {
       e.stopPropagation();
       if (!confirm("删除项目「" + (p.name || p.id) + "」？该操作不可恢复。")) return;
       try {
-        await postJson("/projects/" + encodeURIComponent(p.id) + "/delete", {});
+        await postJson("/projects/delete", { id: p.id });
         if (state.project.id === p.id) state.project = { id: "", name: "" };
         await loadProjects();
       } catch (err) { toast("删除失败：" + err.message, true); }
@@ -777,11 +777,31 @@ const state = {
       const a = el("a", null, "下载" + label + " · " + Math.round(item.size / 1024) + " KB");
       a.href = API + "/download?path=" + encodeURIComponent(item.path);
       a.setAttribute("download", item.name);
+      // 嵌在 DSH 面板里时，iframe 内的直接链接下载会被桌面壳拦成空文件；
+      // 改为通知外层窗口，由它走「fetch → blob → 桌面保存」这条已验证的路径。
+      if (window.parent !== window) {
+        a.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          toast("正在保存：" + item.name);
+          window.parent.postMessage(
+            { type: "pc-download", url: a.href, name: item.name },
+            "*",
+          );
+        });
+      }
       box.appendChild(a);
       box.appendChild(el("div", "path", item.path));
     });
     wrap.appendChild(box);
   }
+
+  /* 外层窗口保存完文件后回话：成功就提示路径，失败就把原因说清楚。 */
+  window.addEventListener("message", (ev) => {
+    const d = ev.data;
+    if (!d || d.type !== "pc-download-done") return;
+    if (d.ok) toast("已保存：" + (d.path || d.name));
+    else toast("保存失败：" + (d.error || "未知原因"), true);
+  });
 
   /* ── 初始化 ────────────────────────────────────────── */
 

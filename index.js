@@ -195,7 +195,11 @@ function runtimeConfig(input = {}) {
     input.projectRoot || DEFAULTS.projectRoot || process.env.PRIVACY_ROOT || REPO_ROOT,
   );
   const python = String(input.python || DEFAULTS.python || detectPython(projectRoot));
-  const outDir = String(input.outDir || DEFAULTS.outDir || join(projectRoot, "out"));
+  // 默认导出到本地版同一个目录：抓包/实测由本人做，报告往往两边都开，
+  // 同一个 out 目录才不会出现「面板里导出的找不到」。
+  const outDir = String(
+    input.outDir || DEFAULTS.outDir || join(homedir(), ".privacy-compliance", "out"),
+  );
   return { projectRoot, python, outDir };
 }
 
@@ -411,13 +415,105 @@ function makeRoutes(ctx, logger) {
     res.end(buf);
   });
 
-  const health = guard(async (req, res) => {
-    writeJson(res, 200, {
-      ok: true,
-      plugin: PLUGIN_NAME,
-      config: runtimeConfig({}),
-      defaults: DEFAULTS,
+  const WEB_STATIC = join(REPO_ROOT, "webui", "static");
+  const CTYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".png": "image/png",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+  };
+
+  function sendStatic(res, file) {
+    const full = join(WEB_STATIC, file);
+    if (!existsSync(full)) {
+      writeJson(res, 404, { ok: false, error: "找不到界面文件：" + file });
+      return;
+    }
+    const ext = file.slice(file.lastIndexOf("."));
+    res.writeHead(200, {
+      "content-type": CTYPES[ext] ?? "application/octet-stream",
+      // 界面文件名固定、内容随版本变；关掉强缓存，重载插件后立刻生效
+      "cache-control": "no-cache",
     });
+    res.end(readFileSync(full));
+  }
+
+  const uiApp = guard(async (req, res) => sendStatic(res, "app.js"));
+  const uiStyle = guard(async (req, res) => sendStatic(res, "style.css"));
+
+  const uiIndex = guard(async (req, res) => {
+    const full = join(WEB_STATIC, "index.html");
+    if (!existsSync(full)) {
+      writeJson(res, 404, { ok: false, error: "找不到界面文件：index.html" });
+      return;
+    }
+    let html = readFileSync(full, "utf8");
+    // 本地版把 /static 与 /api 写死在自己的根上；嵌进 DSH 时要挪到插件前缀下。
+    html = html.split('href="/static/').join('href="' + API_PREFIX + '/ui/');
+    html = html.split('src="/static/').join('src="' + API_PREFIX + '/ui/');
+    const boot = '<script>window.__PC_API_BASE__ = ' + JSON.stringify(API_PREFIX) + ';</script>';
+    html = html.replace("</head>", boot + "</head>");
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" });
+    res.end(html);
+  });
+
+  /* ── 界面：直接复用本地版 webui/static ──
+   *
+   * 这里刻意不再手写一份 React 面板。之前那份是插件先有的，后来本地版把
+   * 自动保存、项目栏、模型连通性测试、六平台口径都做全了，两边就分叉了——
+   * 面板缺功能、导出走老路径，用户一眼就能看出「没同步」。现在面板只负责
+   * 把这个页面嵌进中间栏，界面和接口各只有一份实现。
+   */
+  const uploadRoute = guard(async (req, res) => {
+    const body = await readBody(req);
+    const cfg = runtimeConfig(body);
+    const result = await runCli("upload", body, cfg, { timeoutMs: 180000 });
+    writeJson(res, 200, result);
+  });
+
+  const testModel = guard(async (req, res) => {
+    const body = await readBody(req);
+    const cfg = runtimeConfig(body);
+    const result = await runCli("test_model", body, cfg, { timeoutMs: 90000 });
+    writeJson(res, 200, result);
+  });
+
+  const projects = guard(async (req, res) => {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const id = (url.searchParams.get("id") ?? "").trim();
+    const cfg = runtimeConfig({});
+    const result = await runCli(id ? "project_get" : "projects", id ? { id } : {}, cfg, {
+      timeoutMs: 60000,
+    });
+    writeJson(res, 200, result);
+  });
+
+  const projectSave = guard(async (req, res) => {
+    const body = await readBody(req);
+    const cfg = runtimeConfig(body);
+    const result = await runCli("project_save", body, cfg, { timeoutMs: 60000 });
+    writeJson(res, 200, result);
+  });
+
+  const projectDelete = guard(async (req, res) => {
+    const body = await readBody(req);
+    const cfg = runtimeConfig(body);
+    const result = await runCli("project_delete", body, cfg, { timeoutMs: 60000 });
+    writeJson(res, 200, result);
+  });
+
+  const health = guard(async (req, res) => {
+    // 面板里嵌的是本地版界面，它读 python / outDir / providers 来填顶栏与下拉；
+    // 这里必须回同一份形状，否则界面上会显示 undefined。
+    const cfg = runtimeConfig({});
+    const info = await runCli("health", { outDir: cfg.outDir }, cfg, { timeoutMs: 30000 });
+    if (!info.ok) {
+      writeJson(res, 200, { ok: false, error: info.error, config: cfg, defaults: DEFAULTS });
+      return;
+    }
+    writeJson(res, 200, { ...info, plugin: PLUGIN_NAME, config: cfg, defaults: DEFAULTS });
   });
 
   return [
@@ -427,6 +523,15 @@ function makeRoutes(ctx, logger) {
     { kind: "exact", path: `${API_PREFIX}/analyze`, handler: analyze },
     { kind: "exact", path: `${API_PREFIX}/export`, handler: exportRoute },
     { kind: "exact", path: `${API_PREFIX}/download`, handler: download },
+    { kind: "exact", path: `${API_PREFIX}/upload`, handler: uploadRoute },
+    { kind: "exact", path: `${API_PREFIX}/test-model`, handler: testModel },
+    { kind: "exact", path: `${API_PREFIX}/projects`, handler: projects },
+    { kind: "exact", path: `${API_PREFIX}/projects/save`, handler: projectSave },
+    { kind: "exact", path: `${API_PREFIX}/projects/delete`, handler: projectDelete },
+    { kind: "exact", path: `${API_PREFIX}/ui`, handler: uiIndex },
+    { kind: "exact", path: `${API_PREFIX}/ui/`, handler: uiIndex },
+    { kind: "exact", path: `${API_PREFIX}/ui/app.js`, handler: uiApp },
+    { kind: "exact", path: `${API_PREFIX}/ui/style.css`, handler: uiStyle },
   ];
 }
 

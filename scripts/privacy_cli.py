@@ -53,8 +53,14 @@ def _log(*args):
 
 
 def _fail(msg, *, code="error", detail=None):
-    _emit({"ok": False, "error": msg, "code": code, "detail": detail})
+    """顶层用法：直接告诉 Node 进程失败并给退出码。"""
+    _emit(_err(msg, code=code, detail=detail))
     return 1
+
+
+def _err(msg, *, code="error", detail=None):
+    """命令内部用法：把失败当普通结果返回（本地版 Web 服务还要读它）。"""
+    return {"ok": False, "error": msg, "code": code, "detail": detail}
 
 
 # ---------------------------------------------------------------------------
@@ -339,8 +345,118 @@ def cmd_probe(_req):
 # main
 # ---------------------------------------------------------------------------
 
+# 上传的临时目录：前后端共用一份，重复上传同名文件直接覆盖，不留垃圾。
+UPLOAD_DIR = os.path.join(__import__("tempfile").gettempdir(), "privacy-compliance-upload")
+ALLOWED_UPLOAD_EXT = (".docx", ".pdf", ".txt", ".md")
+
+
+def cmd_upload(req):
+    """前端上传的 base64 政策文件落盘，再交给 policy 解析。"""
+    import base64
+    name = os.path.basename(req.get("fileName") or "policy.docx")
+    ext = os.path.splitext(name)[1].lower()
+    if ext not in ALLOWED_UPLOAD_EXT:
+        return _err("不支持的文件格式 %s，请上传 %s"
+                     % (ext or "(无扩展名)", " / ".join(ALLOWED_UPLOAD_EXT)))
+    blob = req.get("fileBase64") or ""
+    if not blob:
+        return _err("文件内容为空")
+    try:
+        data = base64.b64decode(blob.split(",")[-1])
+    except Exception as exc:
+        return _err("文件解码失败：" + str(exc))
+    os.makedirs(UPLOAD_DIR, exist_ok=True)
+    safe = "".join(c if (c.isalnum() or c in "._-") else "_" for c in name)
+    path = os.path.join(UPLOAD_DIR, safe)
+    with open(path, "wb") as f:
+        f.write(data)
+    summary = cmd_policy({"path": path})
+    summary["path"] = path
+    return summary
+
+
+def cmd_test_model(req):
+    """探一下 baseUrl + apiKey + model 能不能通，返回一条真实回复。"""
+    base_url = (req.get("baseUrl") or "").strip().rstrip("/")
+    api_key = (req.get("apiKey") or "").strip()
+    model = (req.get("model") or "").strip()
+    if not base_url:
+        return _err("请先填 baseUrl（例如 https://api.deepseek.com）")
+    if not model:
+        return _err("请先填模型名")
+    from privacy_compliance.ai import DeepSeekClient, AiError
+    client = DeepSeekClient(base_url=base_url, api_key=api_key, model=model, timeout=40)
+    try:
+        reply = client.chat([{"role": "user", "content": "只回四个字：连接正常"}],
+                            max_tokens=32, json_mode=False)
+    except AiError as exc:
+        return _err(str(exc))
+    except Exception as exc:
+        return _err(str(exc)[:400])
+    return {"ok": True, "model": model, "baseUrl": base_url,
+            "reply": (reply or "").strip()[:120]}
+
+
+def cmd_health(req):
+    """界面启动时读一次：版本、解释器、导出目录、可选服务商。
+
+    两个宿主（本地 Web 服务 / DSH 插件）都调这一个，避免「面板显示 undefined」。
+    """
+    from privacy_compliance.providers import PROVIDERS
+    out = (req.get("outDir") or "").strip() or os.path.join(
+        os.path.expanduser("~"), ".privacy-compliance", "out")
+    version = "0.0.0"
+    try:
+        with open(os.path.join(ROOT, "package.json"), encoding="utf-8") as f:
+            version = json.load(f).get("version") or version
+    except Exception:
+        pass
+    return {
+        "ok": True,
+        "version": version,
+        "python": sys.version.split()[0],
+        "root": ROOT,
+        "outDir": out,
+        "providers": PROVIDERS,
+    }
+
+
+def cmd_projects(_req):
+    from privacy_compliance import projects as store
+    return {"ok": True, "dir": store.DIR, "projects": store.list_projects()}
+
+
+def cmd_project_get(req):
+    from privacy_compliance import projects as store
+    pid = (req.get("id") or req.get("pid") or "").strip()
+    rec = store.load(pid) if pid else None
+    if rec is None:
+        return _err("项目不存在", code="not-found")
+    return {"ok": True, "project": rec}
+
+
+def cmd_project_save(req):
+    from privacy_compliance import projects as store
+    pid = (req.get("id") or "").strip()
+    rec = store.patch(pid, req) if pid else store.save(req)
+    return {"ok": True, "id": rec["id"], "updatedAt": rec["updatedAt"]}
+
+
+def cmd_project_delete(req):
+    from privacy_compliance import projects as store
+    pid = (req.get("id") or req.get("pid") or "").strip()
+    return {"ok": True, "deleted": store.delete(pid) if pid else False}
+
+
 COMMANDS = {
     "analyze": cmd_analyze,
+    "upload": cmd_upload,
+    "test_model": cmd_test_model,
+    "health": cmd_health,
+    "projects": cmd_projects,
+    "project_get": cmd_project_get,
+    "project_save": cmd_project_save,
+    "project_delete": cmd_project_delete,
     "export": cmd_export,
     "policy": cmd_policy,
     "probe": cmd_probe,
