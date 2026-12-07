@@ -1,6 +1,6 @@
 # 公众号 / 生活号 隐私合规检测工具
 
-导入一份隐私政策，自动对 **97 项个人信息检测清单**逐项给出「符合 / 不符合 / 待核实」，
+导入一份隐私政策（微信服务号 / 公众号 / 支付宝生活号 / 小程序 / 鸿蒙元服务 / APP），自动对**该口径的完整检测清单**（号类 97 项，小程序·鸿蒙 182 项，APP 184 项）逐项给出「符合 / 不符合 / 待核实」，
 把**必须人工抓包或实测**的项目单独列出来，最后导出与标准模板格式一致的
 **Word 检测报告** 和 **Excel 检测结果汇总表**。
 
@@ -150,7 +150,7 @@ python launcher.py --no-browser            # 不自动开浏览器
 | 工具 | 用途 |
 |---|---|
 | `privacy_compliance_probe` | 环境自检：模板在不在、依赖库齐不齐、规则库加载了多少项 |
-| `privacy_compliance_analyze` | 传 `path`（政策文件）或 `text`（正文）+ `platform`，返回 97 项逐项结论、统计、待人工清单 |
+| `privacy_compliance_analyze` | 传 `path`（政策文件）或 `text`（正文）+ `platform`（weixin/gzghao/zhifubao/miniapp/harmony/app），返回逐项结论、统计、待人工清单 |
 | `privacy_compliance_export` | 把 `analyze` 返回的 `rows` 原样回传，生成 docx + xlsx |
 
 配套 skill 在 `skill/SKILL.md`，装到 `~/.dsh/skills/privacy-compliance/SKILL.md` 即可。

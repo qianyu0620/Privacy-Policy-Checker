@@ -126,7 +126,21 @@ window.__ModuleLoader__.load({
       info: {},
     };
 
-    const PLATFORM_LABEL = { weixin: "微信公众号 / 服务号", zhifubao: "支付宝生活号" };
+    // 平台口径：label 是下拉框文案，type 是「类型 / 账号类型」的占位词，
+    // fields 决定检测信息表额外露出的输入框（微信号 / 原始ID 只有公众号体系才有）。
+    const PLATFORM_META = {
+      weixin:   { label: "微信服务号", type: "服务号", fields: ["wechat_id", "raw_id"] },
+      gzghao:   { label: "微信公众号", type: "公众号", fields: ["wechat_id", "raw_id"] },
+      zhifubao: { label: "支付宝生活号", type: "生活号", fields: [] },
+      miniapp:  { label: "微信小程序", type: "小程序", fields: [] },
+      harmony:  { label: "鸿蒙元服务", type: "元服务", fields: [] },
+      app:      { label: "移动应用（APP）", type: "APP", fields: [] },
+    };
+    const PLATFORM_LABEL = {};
+    Object.keys(PLATFORM_META).forEach((k) => {
+      PLATFORM_LABEL[k] = PLATFORM_META[k].label;
+    });
+    const platformMeta = (id) => PLATFORM_META[id] || PLATFORM_META.weixin;
 
     // 判定口径。两档共用同一套 97 项检测清单，差别只在"什么算不符合"：
     //   strict  = 正式报告口径：政策没写、写得含糊、或前后不一致都算问题（与你交付的报告逐项一致）
@@ -964,12 +978,12 @@ window.__ModuleLoader__.load({
                   { label: "类型", grow: false },
                   h("input", {
                     className: "pc-in",
-                    placeholder: settings.platform === "zhifubao" ? "生活号" : "服务号",
+                    placeholder: platformMeta(settings.platform).type,
                     value: (settings.info||{}).type || "",
                     onChange: (e) => patchInfo({ type: e.target.value }),
                   }),
                 ),
-                settings.platform === "weixin"
+                platformMeta(settings.platform).fields.indexOf("wechat_id") >= 0
                   ? h(
                       Field,
                       { label: "微信号", grow: false },
@@ -981,7 +995,7 @@ window.__ModuleLoader__.load({
                       }),
                     )
                   : null,
-                settings.platform === "weixin"
+                platformMeta(settings.platform).fields.indexOf("wechat_id") >= 0
                   ? h(
                       Field,
                       { label: "原始ID", grow: false },
@@ -1012,7 +1026,7 @@ window.__ModuleLoader__.load({
                   { label: "账号类型", grow: false },
                   h("input", {
                     className: "pc-in",
-                    placeholder: settings.platform === "zhifubao" ? "生活号" : "服务号",
+                    placeholder: platformMeta(settings.platform).type,
                     value: (settings.info||{}).account_type || "",
                     onChange: (e) => patchInfo({ account_type: e.target.value }),
                   }),

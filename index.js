@@ -10,9 +10,10 @@
  * privacy-compliance-tool/privacy_compliance 里写完并验证过（模板外科手术式替换），在 Node 侧重写一遍
  * 只会引入格式漂移。这里只负责搬运。
  */
-import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve as resolvePath, basename, sep } from "node:path";
+import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 
@@ -36,17 +37,47 @@ const API_PREFIX = "/api/dsh-privacy-compliance";
 const PY_CANDIDATES = [
   process.env.PRIVACY_PYTHON,
   process.env.DSH_PYTHON,
-  "/usr/bin/python3",
-  "/usr/local/bin/python3",
+  // DSH 自带的运行时里通常已经装好 python-docx / openpyxl / lxml
+  ...(() => {
+    try {
+      const base = join(homedir(), ".dsh", "dsh-runtimes");
+      return readdirSync(base).map((d) =>
+        join(base, d, "dependencies", "python", "bin", "python3"),
+      );
+    } catch {
+      return [];
+    }
+  })(),
   "/opt/homebrew/bin/python3",
+  "/usr/local/bin/python3",
+  "/usr/bin/python3",
 ].filter(Boolean);
 
-function detectPython(projectRoot) {
+/** 这个解释器有没有 docx / openpyxl / lxml —— 没有就换下一个。 */
+function hasDeps(python) {
+  try {
+    const r = spawnSync(python, ["-c", "import docx, openpyxl, lxml"], { timeout: 8000 });
+    return r.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+function detectPython() {
+  for (const p of PY_CANDIDATES) {
+    try {
+      if (!existsSync(p)) continue;
+      if (hasDeps(p)) return p;
+    } catch {
+      /* 忽略不可读路径 */
+    }
+  }
+  // 都不满足就退回第一个存在的，让 /probe 去报缺依赖
   for (const p of PY_CANDIDATES) {
     try {
       if (existsSync(p)) return p;
     } catch {
-      /* 忽略不可读路径 */
+      /* 忽略 */
     }
   }
   return "python3";
@@ -56,7 +87,7 @@ function detectPython(projectRoot) {
 const DEFAULTS = {
   // 插件包与后端（privacy_compliance/ + scripts/）平级，默认工作目录就是包根。
   projectRoot: process.env.PRIVACY_ROOT || REPO_ROOT,
-  python: "",
+  python: detectPython(),
   outDir: "",
 };
 
@@ -479,15 +510,15 @@ function makeTools(ctx, logger) {
   const analyzeTool = {
     name: "privacy_compliance_analyze",
     description:
-      "对一份公众号/生活号隐私政策做 97 项个人信息合规检测。可传本地文件路径或政策正文。选 platform=weixin 走微信公众号口径，platform=zhifubao 走支付宝生活号口径（需先建 overlay 规则）。返回逐项结论、统计、以及哪些项必须由人工实测/抓包才能定案。",
+      "对一份公众号/生活号隐私政策做 97 项个人信息合规检测。可传本地文件路径或政策正文。platform 取 weixin/gzghao/zhifubao/miniapp/harmony/app 六种口径之一。返回逐项结论、统计、以及哪些项必须由人工实测/抓包才能定案。",
     parameters: {
       type: "object",
       additionalProperties: false,
       properties: {
         platform: {
           type: "string",
-          enum: ["weixin", "zhifubao"],
-          description: "平台口径，默认 weixin。",
+          enum: ["weixin", "gzghao", "zhifubao", "miniapp", "harmony", "app"],
+          description: "平台口径：weixin=微信服务号、gzghao=微信公众号、zhifubao=支付宝生活号、miniapp/小程序、harmony/鸿蒙元服务、app/移动应用。默认 weixin。",
         },
         path: { type: "string", description: "隐私政策文件路径（docx/txt/md/pdf）。" },
         text: { type: "string", description: "或直接给政策正文纯文本。" },
@@ -530,7 +561,7 @@ function makeTools(ctx, logger) {
       type: "object",
       additionalProperties: false,
       properties: {
-        platform: { type: "string", enum: ["weixin", "zhifubao"], description: "平台口径。" },
+        platform: { type: "string", enum: ["weixin", "gzghao", "zhifubao", "miniapp", "harmony", "app"], description: "平台口径。" },
         productName: {
           type: "string",
           description: "检测对象名称，如「XX银行信用卡服务号」，会出现在封面与文件名里。",
