@@ -862,6 +862,8 @@ const state = {
       $("model").onchange = saveModelSettings;
       $("apiKey").onchange = saveModelSettings;
 
+      const verEl = $("appVersion");
+      if (verEl) verEl.textContent = health.version ? "v" + health.version : "";
       $("env").innerHTML =
         "环境正常 · Python " + health.python +
         "<br>导出目录 <b>" + health.outDir + "</b>";

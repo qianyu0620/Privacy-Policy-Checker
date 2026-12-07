@@ -82,7 +82,7 @@ def main():
     st, body = get(base, "/static/app.js")
     check("app.js 200", st == 200 and b"function" in body)
     st, body = get(base, "/static/style.css")
-    check("style.css 200", st == 200 and b"--accent" in body)
+    check("style.css 200", st == 200 and b"--card" in body and b".item" in body)
     st, raw = get(base, "/api/health")
     health = json.loads(raw.decode())
     check("health ok", health.get("ok") is True)

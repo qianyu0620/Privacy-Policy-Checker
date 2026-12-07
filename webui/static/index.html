@@ -11,8 +11,7 @@
   <div class="brand">
     <span class="logo">◆</span>
     <div>
-      <h1>隐私合规检测工作台</h1>
-      <span class="ver" id="appVersion"></span>
+      <h1>隐私合规检测<span class="ver" id="appVersion"></span></h1>
     </div>
   </div>
   <div class="top-right">
@@ -24,11 +23,19 @@
 
 <main class="wrap">
 
+  <section class="hero">
+    <p class="eyebrow">Privacy Compliance Workbench</p>
+    <h1 class="hero-title">个人信息合规检测工作台</h1>
+    <p class="hero-sub">导入隐私政策，逐项研判「符合 / 不符合 / 待核实」；需要本人抓包或实测的项目单独列出，改完直接导出与标准模板一致的 Word 报告与 Excel 汇总表。</p>
+    <div class="hero-rule"></div>
+  </section>
+
   <!-- ① 模型配置 -->
   <section class="card" id="card-model">
     <div class="card-hd">
       <span class="step">1</span>
       <h2>模型接入</h2>
+      <span class="note">不填也能用规则引擎，填了才走 AI 语义研判</span>
     </div>
     <div class="grid">
       <label class="f">
@@ -61,8 +68,9 @@
     <div class="card-hd">
       <span class="step">2</span>
       <h2>导入隐私政策</h2>
+      <span class="note">docx / pdf / txt / 直接粘贴</span>
     </div>
-    <div class="grid">
+    <div class="grid cols2">
       <label class="f">
         <span>项目名（自动保存）</span>
         <input id="projectName" placeholder="如：XX信用卡服务号-2026Q1">
@@ -89,12 +97,10 @@
           <option value="lenient">宽松（只看硬伤）</option>
         </select>
       </label>
-      <label class="f check">
-        <span>&nbsp;</span>
-        <label class="cb"><input type="checkbox" id="useAi" checked> 启用 AI 语义研判</label>
-      </label>
     </div>
-    <div class="grid" style="margin-top:10px">
+    <details class="adv">
+      <summary>报告 2.1 表信息与判定微调（选填，不填也能导出）</summary>
+    <div class="grid">
       <label class="f">
         <span>报告 2.1 表：类型</span>
         <input id="i_type" placeholder="如：金融营销 / 信用卡服务">
@@ -112,7 +118,7 @@
         <input id="i_account_type" placeholder="如：企业认证">
       </label>
     </div>
-    <div class="grid" style="margin-top:10px">
+    <div class="grid cols1">
       <label class="f">
         <span>服务类型（决定 5.3.1.4 / 5.3.1.5 哪一项适用）</span>
         <select id="i_svc">
@@ -122,16 +128,20 @@
         </select>
       </label>
     </div>
-    <div class="grid" style="margin-top:10px">
-      <label class="f" style="grid-column:1/-1">
-        <span>第三方 SDK 清单（选填：直接粘贴，或填网址抓取）——参与研判并逐个核对隐私政策是否披露</span>
-        <div class="row" style="margin-bottom:6px">
+    </details>
+    <details class="adv">
+      <summary>第三方 SDK 清单（选填）——参与研判并逐个核对隐私政策是否披露</summary>
+    <div class="grid">
+      <label class="f" style="flex:1 1 100%">
+        <span>直接粘贴清单，或先填网址抓取：每行一个，如「极光推送：消息推送」</span>
+        <div class="row" style="margin-bottom:8px">
           <input id="i_sdk_url" placeholder="https://… 第三方 SDK 共享清单网址（需公网可访问）">
           <button class="btn sm" id="btn_fetch_sdk" type="button">抓取清单</button>
         </div>
         <textarea id="i_sdk" rows="4" placeholder="每行一个，如：极光推送：消息推送　或粘贴清单网页正文 / 表格"></textarea>
       </label>
     </div>
+    </details>
     <div class="drop" id="drop">
       <input type="file" id="file" accept=".docx,.pdf,.txt,.md">
       <p>拖拽或选择文件　<span class="mini" id="fileName"></span></p>
@@ -139,6 +149,7 @@
     <textarea id="policyText" rows="6" placeholder="或直接把隐私政策正文粘贴到这里……"></textarea>
     <div class="row">
       <button class="btn primary" id="btnAnalyze">开始检测</button>
+      <label class="cb"><input type="checkbox" id="useAi" checked> 启用 AI 语义研判</label>
       <span class="mini" id="analyzeNote"></span>
     </div>
   </section>
@@ -173,6 +184,8 @@
     </div>
     <div id="exportLinks"></div>
   </section>
+
+  <p class="foot">本地运行 · 政策文本不出本机　<b>◆</b>　个人信息合规检测工作台</p>
 
 </main>
 
