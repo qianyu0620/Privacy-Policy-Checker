@@ -31,6 +31,7 @@ _ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,40}$")
 
 # 项目里允许持久化的字段（白名单，防止将来误把 apiKey 之类写进去）
 FIELDS = ("id", "name", "platform", "standard", "productName", "info",
+          "serviceType", "sdkText",
           "policyText", "policyName", "policySummary", "overrides",
           "exported", "stats", "createdAt", "updatedAt", "aiUsed")
 

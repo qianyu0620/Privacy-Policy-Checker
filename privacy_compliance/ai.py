@@ -242,11 +242,19 @@ def _item_block(rule: Rule, ctx: str) -> str:
 # 提示词
 # ---------------------------------------------------------------------------
 
-def _user_prompt(policy, batch: List[Rule]) -> str:
+def _user_prompt(policy, batch: List[Rule], sdk_brief: str = "") -> str:
     head = (
         "本次审查的隐私政策：《%s》。请对下面 %d 条检测项逐一给出结论。\n\n"
         % ((policy.name if policy is not None else "") or "隐私政策", len(batch))
     )
+    if sdk_brief:
+        head += (
+            sdk_brief + "\n"
+            "以上清单由检测对象的运营方提供，视为已接入的第三方 SDK 事实。"
+            "涉及第三方共享、SDK、委托处理的检测项，请核对隐私政策是否逐项披露了"
+            "这些 SDK 及其收集的个人信息、目的；政策未提及清单中的 SDK 时，"
+            "在 reason 里指名是哪些 SDK。\n\n"
+        )
     body = "\n".join(_item_block(r, _policy_context(policy, r)) for r in batch)
     tail = (
         "\n\n请只返回一个 JSON 对象，格式严格如下（不要加解释文字、不要用 markdown 代码块）：\n"
@@ -351,11 +359,11 @@ def _clip(s: str, n: int) -> str:
 # ---------------------------------------------------------------------------
 
 def _judge_batch(client: DeepSeekClient, policy, batch: List[Rule],
-                 standard: str = "strict") -> Dict[str, Dict]:
+                 standard: str = "strict", sdk_brief: str = "") -> Dict[str, Dict]:
     system = LENIENT_PROMPT if standard == "lenient" else SYSTEM_PROMPT
     msgs = [
         {"role": "system", "content": system},
-        {"role": "user", "content": _user_prompt(policy, batch)},
+        {"role": "user", "content": _user_prompt(policy, batch, sdk_brief)},
     ]
     raw = client.chat(msgs)
     data = _extract_json(raw)
@@ -406,10 +414,13 @@ def last_failed_batches() -> List[str]:
     return list(_LAST_FAILED)
 
 
-def _cache_key(policy, rule: Rule, model: str, standard: str = "strict") -> str:
+def _cache_key(policy, rule: Rule, model: str, standard: str = "strict",
+               sdk_brief: str = "") -> str:
     # 档位必须进键：同一份政策在两档下结论不同，共用缓存等于第二档白跑一遍旧结果。
+    # SDK 清单也要进键：同一份政策带不带清单，第三方相关项的结论可能不同。
     h = hashlib.sha1((policy.full_text or "").encode("utf-8")).hexdigest()[:16]
-    return "%s|%s|%s|%s" % (h, rule.no, model, standard)
+    s = hashlib.sha1((sdk_brief or "").encode("utf-8")).hexdigest()[:6] if sdk_brief else "0"
+    return "%s|%s|%s|%s|%s" % (h, rule.no, model, standard, s)
 
 
 # ---------------------------------------------------------------------------
@@ -421,7 +432,8 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
                base_url: str = DEFAULT_BASE_URL, model: str = DEFAULT_MODEL,
                batch_size: int = BATCH_SIZE, max_workers: int = 8, timeout: int = 120,
                progress: Optional[Callable[[int, int, str], None]] = None,
-               only_pending: bool = False, standard: str = "strict") -> List[Finding]:
+               only_pending: bool = False, standard: str = "strict",
+               sdk_brief: str = "") -> List[Finding]:
     """对 97 项做 AI 研判，返回与 rules 顺序一致的 Finding 列表。
 
     base_findings：规则引擎初判。AI 判成功的项用 AI 结论，失败的项原样沿用初判，
@@ -456,7 +468,7 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
     cached_nos = set()
     pending: List[Rule] = []
     for r in todo:
-        k = _cache_key(policy, r, model, standard)
+        k = _cache_key(policy, r, model, standard, sdk_brief)
         if k in _CACHE:
             judged[r.no] = _CACHE[k]
             cached_nos.add(r.no)
@@ -475,7 +487,7 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
 
     def run_one(batch: List[Rule]):
         try:
-            return batch, _judge_batch(client, policy, batch, standard), None
+            return batch, _judge_batch(client, policy, batch, standard, sdk_brief), None
         except AiError as exc:
             return batch, None, exc
         except Exception as exc:  # 任何意外都不能炸掉整次分析
@@ -490,7 +502,8 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
                 if result:
                     for no, item in result.items():
                         judged[no] = item
-                        _CACHE[_cache_key(policy, _rule_by_no(rules, no), model, standard)] = item
+                        _CACHE[_cache_key(policy, _rule_by_no(rules, no), model, standard,
+                                           sdk_brief)] = item
                     label = "已完成 %d/%d 批" % (done, len(batches))
                 else:
                     failed_batches.append(str(err or "")[:200])

@@ -490,6 +490,14 @@ function makeRoutes(ctx, logger) {
     writeJson(res, 200, result);
   });
 
+  // 第三方 SDK 清单网址：模型不能上网，由本机把网页抓成纯文本再交给模型。
+  const fetchUrl = guard(async (req, res) => {
+    const body = await readBody(req);
+    const cfg = runtimeConfig({});
+    const result = await runCli("fetch_url", body, cfg, { timeoutMs: 45000 });
+    writeJson(res, 200, result);
+  });
+
   const projectSave = guard(async (req, res) => {
     const body = await readBody(req);
     const cfg = runtimeConfig(body);
@@ -525,6 +533,7 @@ function makeRoutes(ctx, logger) {
     { kind: "exact", path: `${API_PREFIX}/download`, handler: download },
     { kind: "exact", path: `${API_PREFIX}/upload`, handler: uploadRoute },
     { kind: "exact", path: `${API_PREFIX}/test-model`, handler: testModel },
+    { kind: "exact", path: `${API_PREFIX}/fetch-url`, handler: fetchUrl },
     { kind: "exact", path: `${API_PREFIX}/projects`, handler: projects },
     { kind: "exact", path: `${API_PREFIX}/projects/save`, handler: projectSave },
     { kind: "exact", path: `${API_PREFIX}/projects/delete`, handler: projectDelete },

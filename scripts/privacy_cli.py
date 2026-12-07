@@ -110,6 +110,18 @@ def cmd_analyze(req):
     rules = engine_mod.load_rules(platform)
     rules_by_no = {r.no: r for r in rules}
 
+    # 第三方 SDK 清单：操作者贴进来（或由 fetch_url 抓回来）的清单，作为 AI 研判的上下文，
+    # 并在规则层逐个核对隐私政策有没有提到。
+    sdk_text = req.get("sdkText") or ""
+    sdk_brief = ""
+    sdks = []
+    try:
+        from privacy_compliance import sdk as sdk_mod
+        sdks = sdk_mod.parse(sdk_text)
+        sdk_brief = sdk_mod.brief(sdks)
+    except Exception as exc:
+        _log("[analyze] SDK 清单解析失败：", exc)
+
     # 判定口径：strict（默认，正式报告口径）/ lenient（只报"完全没提"与"自相矛盾"）
     standard = engine_mod.normalize_standard(req.get("standard"))
 
@@ -135,6 +147,7 @@ def cmd_analyze(req):
                     # 档位必须传下去：宽松档的提示词不同（只报完全没提/自相矛盾），
                     # 缓存键也带档位，否则切换档位会直接吃到另一档的旧结论。
                     standard=standard,
+                    sdk_brief=sdk_brief,
                 )
                 # adjudicate() 内部对失败的批次是静默降级的，所以这里必须按 note 实际
                 # 统计「有多少项真是模型给的」，否则 Key 无效时会谎报"AI 已生效"。
@@ -181,9 +194,18 @@ def cmd_analyze(req):
             f.auto = False
             f.note = (f.note + "+manual").strip("+")
 
-    # 对立项最终收口：5.3.1.4 / 5.3.1.5 一项符合 → 另一项不适用。
-    # 放在 AI 与用户覆盖之后，保证报告里的对立关系始终自洽。
-    findings = engine_mod.apply_pair_rules(findings)
+    sdk_cmp = sdk_mod.apply_sdk(findings, rules, policy, sdks) if sdks else None
+
+    # 对立项最终收口：5.3.1.4 / 5.3.1.5 互斥。先按「检测对象的服务类型」定下适用哪一项
+    # （操作者选定，或按「类型」栏文字推断），另一项不适用；类型未知时沿用
+    # 「一项符合 → 另一项不适用」。
+    findings = engine_mod.apply_pair_rules(
+        findings, service_type=req.get("serviceType") or "auto",
+        app_type=req.get("appType") or "", rules=rules)
+
+    # 不符合项的整改建议不能是空的：规则库没配的按未命中的判据逐条生成。
+    from privacy_compliance import enrich as enrich_mod
+    n_advice = enrich_mod.ensure_advice(findings, rules)
 
     st = engine_mod.stats(findings, rules)
     f_by_no = {f.no: f for f in findings}
@@ -215,6 +237,8 @@ def cmd_analyze(req):
             "note": f.note,
             # 现场校验指引：去哪儿点 / 看什么 / 截什么图（脱敏的通用形态）
             "onsite": onsite.guide_for(r.no, r.source, getattr(r, "mode", "policy")),
+            # 符合项：告诉操作者截隐私政策的哪一段原文
+            "shotHint": enrich_mod.screenshot_hint(policy, f, r),
         })
 
     worklist = assist.build_worklist(rules, findings)
@@ -228,12 +252,32 @@ def cmd_analyze(req):
         "rows": rows,
         "worklist": worklist,
         "worklistStats": assist.worklist_stats(worklist),
+        "serviceType": engine_mod.normalize_service_type(
+            req.get("serviceType") or "auto", req.get("appType") or ""),
+        "sdk": sdk_cmp,
+        "adviceAuto": n_advice,
     }
 
 
 # ---------------------------------------------------------------------------
 # export
 # ---------------------------------------------------------------------------
+
+def _ensure_export_advice(req):
+    """写报告前的最后一道闸：不符合项的整改建议不允许是「无」或空。"""
+    rows = req.get("rows") or []
+    rules_by_no = {r.no: r for r in engine_mod.load_rules(req.get("platform") or "weixin")}
+    from privacy_compliance import enrich as enrich_mod
+    findings = [Finding(no=r.get("no"), conclusion=r.get("conclusion") or PENDING,
+                        process=r.get("process") or "", advice=r.get("advice") or "无",
+                        evidence=r.get("evidence") or [], auto=bool(r.get("auto", True)),
+                        note="") for r in rows if r.get("no")]
+    enrich_mod.ensure_advice(findings, list(rules_by_no.values()))
+    fixed = {f.no: f.advice for f in findings}
+    req = dict(req)
+    req["rows"] = [dict(r, advice=fixed.get(r.get("no"), r.get("advice"))) for r in rows]
+    return req
+
 
 def _findings_from_request(req, rules_by_no):
     """前端回传的是行数组；还原成 Finding，缺失项按待核实兜底。"""
@@ -254,12 +298,14 @@ def _findings_from_request(req, rules_by_no):
 
 
 def cmd_export(req):
+    req = _ensure_export_advice(req)
     from privacy_compliance.docx_writer import ReportBuilder
     from privacy_compliance.xlsx_writer import XlsxBuilder
 
     platform = req.get("platform") or "weixin"
     rules = engine_mod.load_rules(platform)
     rules_by_no = {r.no: r for r in rules}
+
     findings = _findings_from_request(req, rules_by_no)
 
     out_dir = req.get("outDir") or os.path.join(ROOT, "out")
@@ -448,8 +494,18 @@ def cmd_project_delete(req):
     return {"ok": True, "deleted": store.delete(pid) if pid else False}
 
 
+def cmd_fetch_url(req):
+    """把一个公网网页抓成纯文本（用于第三方 SDK 清单网址）。"""
+    from privacy_compliance.fetch import fetch_text
+    try:
+        return fetch_text(req.get("url") or "")
+    except ValueError as exc:
+        return _err(str(exc))
+
+
 COMMANDS = {
     "analyze": cmd_analyze,
+    "fetch_url": cmd_fetch_url,
     "upload": cmd_upload,
     "test_model": cmd_test_model,
     "health": cmd_health,

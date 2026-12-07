@@ -60,8 +60,8 @@ const state = {
   const FILTERS = [
     ["all", "全部"],
     ["nonconform", "不符合"],
-    ["pending", "待核实"],
-    ["manual", "待人工"],
+    ["manual", "需人工操作"],
+    ["review", "带复核"],
     ["conform", "符合"],
     ["na", "不适用"],
   ];
@@ -123,6 +123,8 @@ const state = {
         cert_subject: $("i_cert_subject").value.trim(),
         account_type: $("i_account_type").value.trim(),
       },
+      serviceType: $("i_svc").value,
+      sdkText: $("i_sdk").value,
     };
   }
 
@@ -193,6 +195,8 @@ const state = {
     $("i_wechat_id").value = info.wechat_id || "";
     $("i_cert_subject").value = info.cert_subject || "";
     $("i_account_type").value = info.account_type || "";
+    $("i_svc").value = p.serviceType || "auto";
+    $("i_sdk").value = p.sdkText || "";
     state.overrides = p.overrides || {};
     state.exported = null;
     state.result = null;
@@ -216,9 +220,11 @@ const state = {
     state.exported = null;
     state.expanded = {};
     state.policy = null;
-    ["projectName", "productName", "policyText", "i_type", "i_wechat_id", "i_cert_subject", "i_account_type"]
+    ["projectName", "productName", "policyText", "i_type", "i_wechat_id", "i_cert_subject", "i_account_type",
+       "i_sdk", "i_sdk_url"]
       .forEach((id) => { $(id).value = ""; });
     $("fileName").textContent = "";
+    $("i_svc").value = "auto";
     $("cardResult").classList.add("hidden");
     $("cardExport").classList.add("hidden");
     setSaveFlag("");
@@ -433,6 +439,11 @@ const state = {
       model: $("model").value.trim(),
       productName: $("productName").value.trim(),
       name: $("productName").value.trim(),
+      // 服务类型决定 5.3.1.4 / 5.3.1.5 哪一项适用（见「需人工操作」互斥项说明）
+      appType: $("i_type").value.trim(),
+      serviceType: $("i_svc").value,
+      // 第三方 SDK 清单：作为 AI 研判上下文，并由规则层逐个核对隐私政策是否披露
+      sdkText: $("i_sdk").value,
     };
     if (hasFile && !text) {
       payload.fileBase64 = state.policy.fileBase64;
@@ -499,7 +510,10 @@ const state = {
     $("resultNote").textContent =
       "平台 " + platformMeta(res.platform).label +
       " · 口径 " + (res.standard === "lenient" ? "宽松" : "严格") +
-      (policy.n_chars ? " · 政策 " + policy.n_chars + " 字" : "");
+      (policy.n_chars ? " · 政策 " + policy.n_chars + " 字" : "") +
+      (res.serviceType === "standard" ? " · 服务类型：常见类型（判 5.3.1.4）" : "") +
+      (res.serviceType === "nonstandard" ? " · 服务类型：非常见类型（判 5.3.1.5）" : "") +
+      (res.sdk && res.sdk.total ? " · SDK 清单 " + res.sdk.total + " 个，政策未提及 " + res.sdk.missing.length + " 个" : "");
 
     renderStats();
     renderManual();
@@ -535,40 +549,52 @@ const state = {
 
   function renderManual() {
     const box = $("manualBox");
-    const wl = state.result.worklist || [];
-    const need = wl.filter((w) => w.needed);
+    const wl = (state.result.worklist || []).filter((w) => w.needed);
     box.innerHTML = "";
-    if (!need.length) {
+    if (!wl.length) {
       box.classList.add("hidden");
       return;
     }
     box.classList.remove("hidden");
-    const byKind = {};
-    need.forEach((w) => { (byKind[w.kind] = byKind[w.kind] || []).push(w); });
-    const h = el("h3", null,
-      "需要你本人完成 " + need.length + " 项：" +
-      Object.entries(byKind).map(([k, v]) => k + " " + v.length).join(" · "));
-    box.appendChild(h);
-    const ul = el("ul");
-    need.slice(0, 40).forEach((w) => {
-      const li = el("li");
-      li.appendChild(el("code", null, w.no + " "));
-      li.appendChild(document.createTextNode(w.title || ""));
-      li.appendChild(el("span", "how", " — " + w.kind + "：" + (w.hint || "")));
-      if (w.onsite && w.onsite.kind) li.appendChild(el("span", "tag gray", w.onsite.kind));
-      ul.appendChild(li);
+    // 两拨分开列（用户 2026-12-07 定稿）：
+    //   需人工操作 —— 默认人工项，工具不下结论，必须本人操作/抓包后补；
+    //   带复核     —— 工具已给结论，但要对照实际功能复核后才能写进报告。
+    const groups = [
+      ["manual", "需人工操作", "工具不下结论，需本人到号内操作、查历史信息或抓包截图后补结论"],
+      ["review", "带复核", "已有初判结论，需对照实际功能 / 渠道复核后确认"],
+    ];
+    groups.forEach(([g, title, desc]) => {
+      const items = wl.filter((w) => (w.group || "review") === g);
+      if (!items.length) return;
+      const byKind = {};
+      items.forEach((w) => { (byKind[w.kind] = byKind[w.kind] || []).push(w); });
+      const h = el("h3", null,
+        title + " " + items.length + " 项：" +
+        Object.entries(byKind).map(([k, v]) => k + " " + v.length).join(" · "));
+      box.appendChild(h);
+      box.appendChild(el("p", "mini", desc));
+      const ul = el("ul");
+      items.slice(0, 60).forEach((w) => {
+        const li = el("li");
+        li.appendChild(el("code", null, w.no + " "));
+        li.appendChild(document.createTextNode(w.title || ""));
+        li.appendChild(el("span", "how", " — " + w.kind + "：" + (w.hint || "")));
+        if (w.onsite && w.onsite.kind) li.appendChild(el("span", "tag gray", w.onsite.kind));
+        ul.appendChild(li);
+      });
+      if (items.length > 60) {
+        ul.appendChild(el("li", "how", "…… 其余 " + (items.length - 60) + " 项见下方「" + title + "」筛选"));
+      }
+      box.appendChild(ul);
     });
-    if (need.length > 40) {
-      ul.appendChild(el("li", "how", "…… 其余 " + (need.length - 40) + " 项见下方「待人工」筛选"));
-    }
-    box.appendChild(ul);
   }
 
   function renderTabs() {
     const c = counts();
     const map = {
       all: c.total, nonconform: c.nonconform, pending: c.pending,
-      manual: (state.result.worklistStats || {}).needed || 0,
+      manual: ((state.result.worklistStats || {}).byGroup || {}).manual || 0,
+      review: ((state.result.worklistStats || {}).byGroup || {}).review || 0,
       conform: c.conform, na: c.na,
     };
     const wrap = $("tabs");
@@ -591,12 +617,11 @@ const state = {
     }
     if (state.filter === "all") return true;
     if (state.filter === "nonconform") return row.conclusion === "不符合";
-    if (state.filter === "pending") return row.conclusion === "待核实";
     if (state.filter === "conform") return row.conclusion === "符合";
     if (state.filter === "na") return row.conclusion === "不适用";
-    if (state.filter === "manual") {
+    if (state.filter === "manual" || state.filter === "review") {
       const w = (state.result.worklist || []).find((x) => x.no === row.no);
-      return Boolean(w && w.needed);
+      return Boolean(w && w.needed && (w.group || "review") === state.filter);
     }
     return true;
   }
@@ -629,9 +654,12 @@ const state = {
     const meta = CONCLUSION[row.conclusion] || { tag: "gray", label: row.conclusion || "—" };
     hd.appendChild(el("span", "tag " + meta.tag, meta.label));
     hd.appendChild(el("span", "tag gray", row.priority || ""));
+    const w0 = (state.result.worklist || []).find((x) => x.no === row.no);
     if (row.mode === "manual") {
-      // 默认人工项：要去号内操作/复核/截图后补结论；标了 capture 的还得抓包
+      // 默认人工项：要去号内操作/查历史/截图后补结论；标了 capture 的还得抓包
       hd.appendChild(el("span", "tag warn", row.capture ? "人工 · 需抓包" : "人工操作"));
+    } else if (w0 && w0.needed && (w0.group || "review") === "review") {
+      hd.appendChild(el("span", "tag gray", "带复核"));
     }
     if (row.edited) hd.appendChild(el("span", "tag edited", "已改"));
     hd.onclick = () => {
@@ -660,8 +688,11 @@ const state = {
 
     bd.appendChild(kv("检测要求", row.requirement));
     bd.appendChild(kv("分类 / 来源", (row.category || "") + " · " + (row.source || "")));
-    const w = (state.result.worklist || []).find((x) => x.no === row.no);
-    if (w && w.needed) bd.appendChild(kv("需要你做", w.kind + "：" + (w.hint || "")));
+    const w = w0;
+    if (w && w.needed) {
+      bd.appendChild(kv((w.group || "review") === "manual" ? "需人工操作" : "带复核",
+        w.kind + "：" + (w.hint || "")));
+    }
     const on = row.onsite;
     if (on) {
       const openOn = state.expandedOnsite[row.no];
@@ -681,6 +712,8 @@ const state = {
       }
     }
     if (row.evidence && row.evidence.length) bd.appendChild(kv("政策原文依据", row.evidence));
+    // 符合项：告诉操作者截隐私政策的哪一段原文（含小标题）
+    if (row.shotHint && row.conclusion !== "不符合") bd.appendChild(kv("截图指引", row.shotHint));
     bd.appendChild(kv("检测标准规范", row.standard));
 
     // 结论
@@ -863,12 +896,33 @@ const state = {
 
     // 任意表单项变化 → 防抖自动保存（政策正文/项目名/检测对象/元信息/判定档位）
     ["projectName", "productName", "platform", "standard", "policyText",
-     "i_type", "i_wechat_id", "i_cert_subject", "i_account_type"].forEach((id) => {
+     "i_type", "i_wechat_id", "i_cert_subject", "i_account_type", "i_svc", "i_sdk"].forEach((id) => {
       const n = $(id);
       if (!n) return;
       n.addEventListener("input", () => scheduleSave("form"));
       n.addEventListener("change", () => scheduleSave("form"));
     });
+
+    $("btn_fetch_sdk").onclick = async () => {
+      const url = $("i_sdk_url").value.trim();
+      if (!url) { toast("请先填第三方 SDK 清单的网址", true); return; }
+      $("btn_fetch_sdk").disabled = true;
+      $("analyzeNote").textContent = "抓取清单中…";
+      try {
+        const res = await postJson("/fetch-url", { url });
+        if (res.ok === false || !res.text) throw new Error(res.error || "网页里没有正文");
+        $("i_sdk").value = $("i_sdk").value.trim()
+          ? $("i_sdk").value.trim() + "\n" + res.text
+          : res.text;
+        toast("已抓取清单" + (res.title ? "「" + res.title + "」" : "") + "，" + res.chars + " 字，已填入下方");
+        scheduleSave("sdk");
+      } catch (err) {
+        toast("抓取失败：" + err.message, true);
+      } finally {
+        $("btn_fetch_sdk").disabled = false;
+        $("analyzeNote").textContent = "";
+      }
+    };
 
     $("btnProjects").onclick = openDrawer;
     $("btnCloseDrawer").onclick = closeDrawer;

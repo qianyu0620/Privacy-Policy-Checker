@@ -294,6 +294,87 @@ def main():
     wl_on = an_on.get("worklist") or []
     check("待办项带 onsite", all("onsite" in w for w in wl_on))
 
+    # ------------------------------------------------------------------
+    # 4) 整改建议 / 截图指引 / SDK 清单 / 服务类型互斥 / 人工与复核分组
+    # ------------------------------------------------------------------
+    nc = [r for r in rows_on if r["conclusion"] == "不符合"]
+    check("不符合项都有整改建议", bool(nc) and all(
+        (r.get("advice") or "").strip() not in ("", "无") for r in nc),
+        str([r["no"] for r in nc if (r.get("advice") or "").strip() in ("", "无")]))
+    check("整改建议是整改动作", all("建议" in r["advice"] or "应" in r["advice"] for r in nc))
+    cf = [r for r in rows_on if r["conclusion"] == "符合"]
+    check("符合项都带截图指引", bool(cf) and all(r.get("shotHint") for r in cf),
+        str([r["no"] for r in cf if not r.get("shotHint")])[:200])
+    has_head = [r for r in cf if "部分" in (r.get("shotHint") or "")]
+    check("截图指引定位到小标题", len(has_head) >= max(1, len(cf) // 3),
+        "%d/%d" % (len(has_head), len(cf)))
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from privacy_compliance import redact
+    check("截图指引不含私有专名",
+          not any(redact.find_leaks(r.get("shotHint") or "") for r in rows_on))
+
+    # 服务类型互斥：类型栏决定 5.3.1.4 / 5.3.1.5 谁不适用
+    def _pair(app_type):
+        _st, an = post(base, "/api/analyze", {
+            "platform": "weixin", "standard": "strict", "useAi": False,
+            "productName": "示例银行服务号", "path": demo, "appType": app_type})
+        d = {r["no"]: r["conclusion"] for r in an.get("rows") or []}
+        return d.get("5.3.1.4"), d.get("5.3.1.5"), an.get("serviceType")
+    a4, a5, svc = _pair("金融营销 / 信用卡服务")
+    check("非常见类型：5.3.1.4 不适用", a4 == "不适用", "%s/%s/%s" % (a4, a5, svc))
+    check("非常见类型：5.3.1.5 保留", a5 != "不适用", "%s/%s" % (a4, a5))
+    b4, b5, svc2 = _pair("手机银行")
+    check("常见类型：5.3.1.5 不适用", b5 == "不适用", "%s/%s/%s" % (b4, b5, svc2))
+    check("常见类型：5.3.1.4 保留", b4 != "不适用", "%s/%s" % (b4, b5))
+    c4, c5, svc3 = _pair("")
+    check("类型空缺时按「一项符合另一项不适用」", "不适用" in (c4, c5), "%s/%s/%s" % (c4, c5, svc3))
+
+    # 第三方 SDK 清单
+    sdk_text = "1. 极光推送：消息推送\n2. 友盟统计：数据统计\n3. 微信支付：支付"
+    _st, an_sdk = post(base, "/api/analyze", {
+        "platform": "weixin", "standard": "strict", "useAi": False,
+        "productName": "示例银行服务号", "path": demo, "sdkText": sdk_text})
+    cmp_ = an_sdk.get("sdk") or {}
+    check("SDK 清单被解析", (cmp_.get("total") or 0) == 3, str(cmp_)[:200])
+    check("SDK 比对给出未提及清单", isinstance(cmp_.get("missing"), list))
+    touched = cmp_.get("touchedNos") or []
+    check("SDK 结论写进涉及第三方的项", bool(touched), str(touched))
+    hit_row = next((r for r in an_sdk.get("rows") or [] if r["no"] in touched), None)
+    check("涉及第三方的行带比对说明",
+          bool(hit_row and "SDK 清单比对" in (hit_row.get("process") or "")),
+          str(hit_row and hit_row.get("process"))[:160])
+    _st, sdk_none = post(base, "/api/analyze", {
+        "platform": "weixin", "standard": "strict", "useAi": False,
+        "productName": "示例银行服务号", "path": demo})
+    check("未给清单时不做 SDK 结论", (sdk_none.get("sdk") is None))
+
+    # 人工 / 复核分组
+    wl = an_on.get("worklist") or []
+    groups = {w.get("group") for w in wl if w.get("needed")}
+    check("待办分成需人工操作与带复核", groups == {"manual", "review"}, str(groups))
+    manual_rows = [w for w in wl if w.get("group") == "manual"]
+    check("需人工操作里没有已定论的复核项", all(
+        (next(r for r in rows_on if r["no"] == w["no"])["conclusion"] == "待核实")
+        for w in manual_rows))
+    stats_g = (an_on.get("worklistStats") or {}).get("byGroup") or {}
+    check("统计给出两组数量", set(stats_g) == {"manual", "review"}, str(stats_g))
+
+    # 投诉通道项：政策写了投诉渠道即视为通过判据（结论仍待复核）
+    r842 = next((r for r in rows_on if r["no"] == "5.8.4.2"), None)
+    check("5.8.4.2 只要有投诉渠道即不判不符合",
+          r842 and r842["conclusion"] in ("符合", "待核实"), str(r842 and r842["conclusion"]))
+
+    # 外网抓取守卫：非 http(s)、本机、内网一律拒绝
+    for bad, why in (("ftp://x/y", "只支持"), ("http://127.0.0.1:1/x", "内网"),
+                     ("http://localhost/x", "内网")):
+        try:
+            _st, res = post(base, "/api/fetch-url", {"url": bad})
+            check("抓取守卫拦住 %s" % bad, res.get("ok") is False and why in
+                  (res.get("error") or ""), str(res)[:140])
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", "replace")
+            check("抓取守卫拦住 %s" % bad, why in body, body[:120])
+
     httpd.shutdown()
     print("\n" + "=" * 60)
     print("通过 %d 项，失败 %d 项" % (len(PASS), len(FAIL)))

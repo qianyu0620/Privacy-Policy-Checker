@@ -253,7 +253,9 @@ def eval_rule(rule: Rule, policy: Policy, standard: str = STANDARD_DEFAULT) -> F
 
 
 def _compose_fail(rule: Rule, missing: List[Check], policy: Policy) -> str:
-    hints = [c.hint for c in missing if c.hint]
+    # 判据提示本身常以「隐私政策未…」开头，拼接时去掉，否则成「隐私政策隐私政策未…」
+    hints = [re.sub(r"^(经核查[，,]?)?(本隐私政策|隐私政策|政策)", "", c.hint).strip(" ，,")
+             for c in missing if c.hint]
     if hints:
         return "经核查，隐私政策" + "；".join(hints) + "。"
     return "经核查，隐私政策未完整载明本项目所要求的告知内容。"
@@ -300,22 +302,102 @@ def lenient_rule_nos(platform: str) -> List[str]:
     return [r.no for r in load_rules(platform) if getattr(r, "lenient", None)]
 
 
-# 互斥分支项：一项判符合，另一项即不适用（检测对象只能落在其中一个分支）。
-# 检测口径 2026-11-19 定稿：5.3.1.4（属39种常见服务类型）与
-# 5.3.1.5（不属常见类型）是对立的。
+# 互斥分支项：5.3.1.4（属 39 种常见服务类型）与 5.3.1.5（不属常见类型）是对立的，
+# 检测对象只能落在其中一个分支。
+# 2026-12-07 定稿：先按「检测对象是什么服务类型」定下适用哪一项，
+# 另一项直接不适用；再看适用那一项有没有列出各业务功能所需的个人信息范围。
 PAIR_EXCLUSIONS = [("5.3.1.4", "5.3.1.5")]
+PAIR_STD_TITLE = "标准服务类型必要性"
+PAIR_NONSTD_TITLE = "非标准服务类型必要性"
+
+SVC_AUTO, SVC_STANDARD, SVC_NONSTANDARD = "auto", "standard", "nonstandard"
+
+# 《常见类型移动互联网应用程序必要个人信息范围规定》的 39 类常见服务类型。
+# 「类型」栏命中其中之一 → 属常见类型（5.3.1.4）；其余（如金融营销、信用卡服务）→ 非常见类型（5.3.1.5）。
+COMMON_SERVICE_TYPES = [
+    "地图导航", "网络约车", "网约车", "即时通信", "网络社区", "网络支付", "网上购物",
+    "餐饮外卖", "邮件快件寄递", "快递", "交通票务", "婚恋相亲", "求职招聘", "网络借贷",
+    "房屋租售", "二手房", "二手车交易", "问诊挂号", "旅游服务", "酒店服务", "网络游戏",
+    "学习教育", "在线教育", "本地生活", "女性健康", "用车服务", "投资理财", "手机银行",
+    "邮箱云盘", "网盘", "远程会议", "网络直播", "在线影音", "短视频", "新闻资讯",
+    "运动健身", "浏览器", "输入法", "安全管理", "电子图书", "演出票务", "应用商店",
+    "实用工具",
+]
 
 
-def apply_pair_rules(findings: List[Finding]) -> List[Finding]:
-    """对立项收口：一项符合 → 另一项不适用。
+def normalize_service_type(value, app_type: str = "") -> str:
+    """把前端的选项 + 「类型」栏文字归一成 standard / nonstandard。
 
-    放在 AI 研判和用户覆盖之后执行（最终裁决），保证不管中间谁改过结论，
-    落到报告里的对立关系都是自洽的。两项都符合时以 5.3.1.4（常见类型分支）为准。
+    明确选了就按选的；没选（auto）就按「类型」栏文字是否命中 39 类常见服务类型判断。
+    """
+    v = str(value or "").strip().lower()
+    if v in (SVC_STANDARD, "standard", "标准", "常见"):
+        return SVC_STANDARD
+    if v in (SVC_NONSTANDARD, "nonstandard", "非标准", "非常见"):
+        return SVC_NONSTANDARD
+    text = str(app_type or "")
+    if not text.strip():
+        return SVC_AUTO          # 类型栏空着、又没明确选：只能沿用「一项符合另一项不适用」
+    for t in COMMON_SERVICE_TYPES:
+        if t in text:
+            return SVC_STANDARD
+    return SVC_NONSTANDARD
+
+
+def _pair_by_title(rules, title_part: str):
+    for r in rules or []:
+        if title_part in (r.title or ""):
+            return r.no
+    return None
+
+
+def apply_pair_rules(findings: List[Finding], service_type: str = SVC_AUTO,
+                     app_type: str = "", rules=None) -> List[Finding]:
+    """对立项收口。
+
+    1. 服务类型已知（操作者选定或按「类型」栏推断）→ 不适用的那一项直接「不适用」，
+       适用那一项正常保留（符合 / 不符合都看它有没有列出各业务功能所需的个人信息范围）。
+    2. 服务类型未知（auto 且推断不出）→ 沿用老规则：一项符合，另一项不适用。
+
+    放在 AI 研判和用户覆盖之后执行（最终裁决），保证落到报告里的对立关系自洽。
+    两项都符合时以常见类型分支为准。
     """
     by_no = {f.no: f for f in findings}
-    for a, b in PAIR_EXCLUSIONS:
-        fa, fb = by_no.get(a), by_no.get(b)
+    pairs = list(PAIR_EXCLUSIONS)
+    if rules:
+        a = _pair_by_title(rules, PAIR_STD_TITLE)
+        b = _pair_by_title(rules, PAIR_NONSTD_TITLE)
+        if a and b:
+            pairs = [(a, b)]
+
+    svc = normalize_service_type(service_type, app_type)
+
+    def _na(loser: Finding, winner_no: str, why: str):
+        if loser.conclusion == NA:
+            return
+        loser.conclusion = NA
+        loser.process = ("%s本项目不适用，按 %s 判定。" % (why, winner_no))
+        loser.advice = "无"
+        loser.evidence = []
+        loser.auto = True
+        loser.note = ((loser.note + "+pair-exclusion").strip("+"))
+
+    for std_no, nonstd_no in pairs:
+        fa, fb = by_no.get(std_no), by_no.get(nonstd_no)
         if not fa or not fb:
+            continue
+        if fa.conclusion == NA and fb.conclusion == NA:
+            continue
+        if svc == SVC_STANDARD:
+            why = "检测对象属于 39 种常见服务类型（%s）。" % (app_type or "").strip() or \
+                  "检测对象属于 39 种常见服务类型。"
+            _na(fb, std_no, why)
+            continue
+        if svc == SVC_NONSTANDARD:
+            t = (app_type or "").strip()
+            why = ("检测对象类型「%s」不属于 39 种常见服务类型。" % t) if t else \
+                  "检测对象不属于 39 种常见服务类型。"
+            _na(fa, nonstd_no, why)
             continue
         if fa.conclusion == CONFORM:
             winner, loser = fa, fb
@@ -325,13 +407,7 @@ def apply_pair_rules(findings: List[Finding]) -> List[Finding]:
             continue
         if loser.conclusion == NA:
             continue
-        loser.conclusion = NA
-        loser.process = ("本项目与 %s 对立适用：检测对象类型已按该分支判定符合，"
-                         "本项目不适用。" % winner.no)
-        loser.advice = "无"
-        loser.evidence = []
-        loser.auto = True
-        loser.note = ((loser.note + "+pair-exclusion").strip("+"))
+        _na(loser, winner.no, "本项目与 %s 对立适用：检测对象类型已按该分支判定符合，" % winner.no)
     return findings
 
 

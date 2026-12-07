@@ -27,9 +27,16 @@ from .model import (Rule, Finding, PENDING, NONCONFORM, CONFORM, NA,
 # 待办种类（前端按这个分组、上色）
 KIND_TEST = "功能测试"      # 需要在小程序/公众号里点
 KIND_CAPTURE = "抓包验证"   # 需要抓网络请求看 SDK/接口
-KIND_REVIEW = "人工复核"    # 结论冲突或证据不足，需人判断
-KIND_CONFIRM = "结论确认"   # 已判不符合但依赖功能表现，需实测坐实
+KIND_REVIEW = "待复核"      # 政策文本已有结论，需对照实际功能/渠道复核后确认
+KIND_CONFIRM = "待复核"     # 已判不符合但依赖功能表现，需实测坐实
 KIND_MANUAL = "人工操作"    # 用户指定的默认人工项：去号内操作、查历史信息、截图后补结论
+
+# 两大拨（用户 2026-12-07 定稿：带复核的不算进「需人工操作」）：
+#   manual —— 默认人工项：工具不下结论，必须本人操作/抓包后补
+#   review —— 工具已给出结论，但要对照实际功能复核后才能写进报告
+GROUP_MANUAL = "manual"
+GROUP_REVIEW = "review"
+GROUP_LABEL = {GROUP_MANUAL: "需人工操作", GROUP_REVIEW: "带复核"}
 
 # 「这件事要怎么做」的动作提示，按编号前缀粗匹配；命中越具体越优先
 _HINT_RULES = [
@@ -89,8 +96,8 @@ def _kind(rule: Rule, fallback: str) -> str:
 def classify(rule: Rule, finding: Finding) -> Dict:
     """给单项打上「人要不要做、做什么」的标签。
 
-    返回 needed（人是否必须介入）、kind（做什么类活）、hint（怎么做）、
-    reason（为什么要做）。
+    返回 needed（人是否必须介入）、kind（做什么类活）、group（归「需人工操作」还是「带复核」）、
+    hint（怎么做）、reason（为什么要做）。
     """
     mode = getattr(rule, "mode", "policy")
     source = rule.source or SRC_POLICY
@@ -98,41 +105,41 @@ def classify(rule: Rule, finding: Finding) -> Dict:
 
     # 对立项另一分支已判符合 → 本项不适用，人不用管
     if conclusion == NA:
-        return {"needed": False, "kind": "", "hint": "",
+        return {"needed": False, "kind": "", "group": "", "hint": "",
                 "reason": "对立项已按另一分支判定，本项目不适用"}
 
     # 纯文本项且已有确定结论 → 人不用管，工具直接出
     text_only = (mode == "policy" and source == SRC_POLICY)
     if text_only and conclusion in (CONFORM, NONCONFORM):
-        return {"needed": False, "kind": "", "hint": "",
+        return {"needed": False, "kind": "", "group": "", "hint": "",
                 "reason": "政策文本已可定论"}
 
     # 已有结论但仍需功能证据 → 实测坐实（否则报告里这句站不住）
     if conclusion == NONCONFORM:
-        return {"needed": True, "kind": _kind(rule, KIND_CONFIRM),
+        return {"needed": True, "kind": _kind(rule, KIND_CONFIRM), "group": GROUP_REVIEW,
                 "hint": _hint_for(rule.no),
                 "reason": "已判不符合，但依据涉及实际功能表现，需实测/抓包坐实后再写进报告"}
     if conclusion == CONFORM:
-        return {"needed": True, "kind": _kind(rule, KIND_CONFIRM),
+        return {"needed": True, "kind": _kind(rule, KIND_CONFIRM), "group": GROUP_REVIEW,
                 "hint": _hint_for(rule.no),
                 "reason": "政策文本已齐，仍需实际功能表现与之一致才能判符合"}
 
     # 用户指定的默认人工项：统一归「人工操作」（要抓包的归「抓包验证」）
     if mode == "manual":
-        return {"needed": True, "kind": _kind(rule, KIND_MANUAL),
+        return {"needed": True, "kind": _kind(rule, KIND_MANUAL), "group": GROUP_MANUAL,
                 "hint": _hint_for(rule.no),
                 "reason": (finding.process or "本项目需人工操作后补充结论")[:200]}
 
     # 待核实：工具判不了，全靠人
     if conclusion == PENDING:
-        fallback = (KIND_TEST if source in (SRC_APP, SRC_BOTH) or mode == "hybrid"
-                    else KIND_REVIEW)
-        return {"needed": True, "kind": _kind(rule, fallback),
+        # hybrid（政策写齐了仍要看实际表现）属于「带复核」，不是人工实测
+        fallback = KIND_TEST if source in (SRC_APP, SRC_BOTH) else KIND_REVIEW
+        return {"needed": True, "kind": _kind(rule, fallback), "group": GROUP_REVIEW,
                 "hint": _hint_for(rule.no),
                 "reason": (finding.process or "本项目需人工实测后判定")[:200]}
 
     # 兜底：结论缺失
-    return {"needed": True, "kind": _kind(rule, KIND_REVIEW),
+    return {"needed": True, "kind": _kind(rule, KIND_REVIEW), "group": GROUP_REVIEW,
             "hint": _hint_for(rule.no),
             "reason": (finding.process or "结论缺失，需人工确认")[:200]}
 
@@ -179,4 +186,7 @@ def worklist_stats(worklist: List[Dict]) -> Dict:
         out["needed"] += 1
         k = w["kind"] or KIND_REVIEW
         out["byKind"][k] = out["byKind"].get(k, 0) + 1
+        g = w.get("group") or GROUP_REVIEW
+        out["byGroup"] = out.get("byGroup", {})
+        out["byGroup"][g] = out["byGroup"].get(g, 0) + 1
     return out

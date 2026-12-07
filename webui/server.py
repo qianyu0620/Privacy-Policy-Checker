@@ -159,6 +159,9 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/api/analyze", "/api/export", "/api/policy", "/api/upload"):
             req = self._read_json()
             return self._handle_command(path[len("/api/"):], req)
+        if path == "/api/fetch-url":
+            # 第三方 SDK 清单网址：模型不能上网，由本机抓成纯文本再交给模型。
+            return self._handle_command("fetch_url", self._read_json())
         if path == "/api/test-model":
             return self._handle_test_model(self._read_json())
         if path in ("/api/projects", "/api/projects/save"):

@@ -181,6 +181,11 @@ class Masker:
 
     # 页面/菜单专名：报告里的「路径为 A>B>C」「菜单「X」」这类内容属于被测方界面文案，
     # 一律换成占位符，只保留**结构**（几级、从哪进、是否可达），不保留原词。
+    # 只抹「像被测方界面文案」的引号内容（判断在 _q 里看上下文）：
+    # 带间隔号/竖线/斜杠（「我的·福利」「A|B」）、前面是「菜单/入口/点击/路径/选择/打开」、
+    # 后面紧跟路径箭头（「A」>「B」）、纯步骤号、或私有词典里的专名。
+    # 通用合规表述（“弹窗”“SDK 方使用”“个性化推荐”）必须原样保留——
+    # 早期版本「引号里一律抹」把规则文本掏成了病句，勿回退。
     _MENU_QUOTED = re.compile(r"[\u201c\"\u300c\u300e]([^\u201d\"\u300d\u300f]{1,18})[\u201d\"\u300d\u300f]")
     _PATH_SEG = re.compile(r"(?:[\u4e00-\u9fa5A-Za-z0-9\uff5c|\u00b7\uff08\uff09()\- ]{1,18})(?:\s*[>\uff1e\u00bb\u2192]\s*)")
     _QUOTE_OK = ("符合", "不符合", "待核实", "不适用", "公民身份号码", "统一社会信用代码",
@@ -195,16 +200,31 @@ class Masker:
     # 单字品牌名（如「某银」这种被断句后的残片很难靠词表命中，这里收常见形态）
     _BRAND_TAIL = re.compile(r"[\u4e00-\u9fa5]{1,6}(?:银行|信用卡|人寿|保险)(?:[\u4e00-\u9fa5]{0,6})?(?=公众号|服务号|生活号|小程序|APP|App|app)")
 
+    @property
+    def _menu_terms(self):
+        terms = list(self.orgs or []) + list(_terms("extra_names"))
+        return [t for t in terms if t and len(t) >= 2]
+
     def _scrub_names(self, out: str) -> str:
         def _q(m):
             name = m.group(1).strip()
-            # 只处理"像界面名"的：不含标点、不是通用词、不是占位符本身
             if not name or name in self._QUOTE_OK or name.startswith("\u3008"):
                 return m.group(0)
             if re.search(r"[\uff0c\u3002\uff1b\uff1a\uff01\uff1f\u3001]", name):
                 return m.group(0)
-            ph = self._remember(name, PH_MENU)
-            return ph
+            src = m.string or ""
+            before = src[max(0, m.start() - 6):m.start()]
+            after = src[m.end():m.end() + 3]
+            looks_like_menu = (
+                bool(re.search(r"[\u00b7|/\uff5c]", name))                    # 「我的·福利」「A|B」
+                or bool(re.search(r"(?:菜单|入口|点击|路径|选择|打开)\s*$", before))  # 点击「X」
+                or bool(re.match(r"\s*[>\uff1e\u2192/]", after))            # 「A」>「B」
+                or bool(re.fullmatch(r"\d{1,2}", name))                        # 步骤号
+                or any(t in name for t in self._menu_terms)                    # 私有词典里的专名
+            )
+            if not looks_like_menu:
+                return m.group(0)
+            return self._remember(name, PH_MENU)
         out = self._BRAND_TAIL.sub(lambda m: self._remember(m.group(0), PH_ORG), out)
         out = self._MENU_QUOTED.sub(_q, out)
         # 形如 A>B>C 的路径：每一段都可能是菜单名，压成 N 级路径

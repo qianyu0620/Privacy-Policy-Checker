@@ -78,7 +78,7 @@
           <option value="zhifubao">支付宝生活号（97 项）</option>
           <option value="miniapp">微信小程序（182 项）</option>
           <option value="harmony">鸿蒙元服务（182 项）</option>
-          <option value="app">Android / iOS 应用（191 项）</option>
+          <option value="app">Android / iOS 应用（184 项）</option>
         </select>
       </label>
       <label class="f">
@@ -109,6 +109,26 @@
       <label class="f">
         <span>账号类型</span>
         <input id="i_account_type" placeholder="如：企业认证">
+      </label>
+    </div>
+    <div class="grid" style="margin-top:10px">
+      <label class="f">
+        <span>服务类型（决定 5.3.1.4 / 5.3.1.5 哪一项适用）</span>
+        <select id="i_svc">
+          <option value="auto">自动：按上面「类型」栏判断是否属 39 种常见服务类型</option>
+          <option value="standard">属于常见服务类型（地图导航、网上购物、手机银行等）→ 判 5.3.1.4</option>
+          <option value="nonstandard">不属于常见服务类型（信用卡服务、金融营销等）→ 判 5.3.1.5</option>
+        </select>
+      </label>
+    </div>
+    <div class="grid" style="margin-top:10px">
+      <label class="f" style="grid-column:1/-1">
+        <span>第三方 SDK 清单（选填：直接粘贴，或填网址抓取）——参与研判并逐个核对隐私政策是否披露</span>
+        <div class="row" style="margin-bottom:6px">
+          <input id="i_sdk_url" placeholder="https://… 第三方 SDK 共享清单网址（需公网可访问）">
+          <button class="btn sm" id="btn_fetch_sdk" type="button">抓取清单</button>
+        </div>
+        <textarea id="i_sdk" rows="4" placeholder="每行一个，如：极光推送：消息推送　或粘贴清单网页正文 / 表格"></textarea>
       </label>
     </div>
     <div class="drop" id="drop">
