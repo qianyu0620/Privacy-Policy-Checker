@@ -1,0 +1,867 @@
+/* 隐私合规检测工作台 —— 本地版前端
+ *
+ * 纯原生 JS，不依赖框架与构建：用户解压即用，不必装 node。
+ * 进度落盘在服务端（~/.privacy-compliance/projects），关掉页面/关掉工具都能回来接着做；
+ * 浏览器 localStorage 只存模型连接信息，政策原文与结论一律不进浏览器。
+ */
+(() => {
+  "use strict";
+
+  const API = "/api";
+  const LS_MODEL = "pc-model-settings"; // 只持久化模型连接信息，不含政策内容
+  const AUTOSAVE_MS = 800;             // 打字停顿多久落一次盘
+
+  // 平台 → 展示名/标签样式。新增平台只改这里，避免各处散落 if/else。
+const PLATFORM_META = {
+  weixin:   { label: "微信服务号",   short: "服务号",  cls: "ok"   },
+  gzghao:   { label: "微信公众号",   short: "公众号",  cls: "ok"   },
+  zhifubao: { label: "支付宝生活号", short: "生活号",  cls: "warn" },
+  miniapp:  { label: "微信小程序",   short: "小程序",  cls: "ok"   },
+  harmony:  { label: "鸿蒙元服务",   short: "鸿蒙",    cls: "ok"   },
+  app:      { label: "移动应用",     short: "APP",     cls: "warn" },
+};
+function platformMeta(id) {
+  return PLATFORM_META[id] || { label: id || "未知平台", short: id || "?", cls: "gray" };
+}
+
+const state = {
+    providers: {},
+    health: null,
+    policy: null,        // { text, fileName, fileBase64 }
+    result: null,        // analyze 的返回体
+    overrides: {},       // 编号 → { conclusion, process, advice }
+    filter: "nonconform",
+    keyword: "",
+    onlyEdited: false,
+    expanded: {},
+    exported: null,
+    busy: "",
+    project: { id: "", name: "" },  // 当前项目（自动保存的目标）
+    projects: [],                    // 项目栏列表
+    saveTimer: null,
+    saveSeq: 0,
+    expandedOnsite: {},
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  };
+
+  const CONCLUSION = {
+    "符合": { tag: "ok", label: "符合" },
+    "不符合": { tag: "bad", label: "不符合" },
+    "待核实": { tag: "warn", label: "待核实" },
+    "不适用": { tag: "gray", label: "不适用" },
+  };
+  const FILTERS = [
+    ["all", "全部"],
+    ["nonconform", "不符合"],
+    ["pending", "待核实"],
+    ["manual", "待人工"],
+    ["conform", "符合"],
+    ["na", "不适用"],
+  ];
+
+  /* ── 通用 ──────────────────────────────────────────── */
+
+  let toastTimer = null;
+  function toast(msg, isErr) {
+    const t = $("toast");
+    t.textContent = msg;
+    t.className = "toast on" + (isErr ? " err" : "");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.className = "toast"; }, isErr ? 6000 : 3000);
+  }
+
+  async function getJson(path) {
+    const res = await fetch(API + path, { headers: { Accept: "application/json" } });
+    return res.json();
+  }
+
+  async function postJson(path, body) {
+    const res = await fetch(API + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
+    });
+    let data;
+    try { data = await res.json(); }
+    catch (err) { throw new Error("服务端返回非 JSON（HTTP " + res.status + "）"); }
+    return data;
+  }
+
+
+  /* ── 项目栏 + 自动保存 ─────────────────────────────── */
+
+  let saveState = "idle";   // idle | saving | saved | error
+
+  function setSaveFlag(txt, cls) {
+    const n = $("saveFlag");
+    if (!n) return;
+    n.textContent = txt || "";
+    n.className = "saveflag" + (cls ? " " + cls : "");
+  }
+
+  function currentFormState() {
+    return {
+      name: $("projectName").value.trim(),
+      productName: $("productName").value.trim(),
+      platform: $("platform").value,
+      standard: $("standard").value,
+      policyText: $("policyText").value,
+      policyName: (state.policy && state.policy.fileName) || "",
+      policySummary: (state.result && state.result.policy) || null,
+      stats: state.result ? counts() : null,
+      overrides: state.overrides,
+      info: {
+        type: $("i_type").value.trim(),
+        wechat_id: $("i_wechat_id").value.trim(),
+        cert_subject: $("i_cert_subject").value.trim(),
+        account_type: $("i_account_type").value.trim(),
+      },
+    };
+  }
+
+  /** 立刻落盘（autosave 的最终动作）。force=false 时内容没变就跳过。 */
+  async function flushSave(reason) {
+    const form = currentFormState();
+    const hasThing = form.policyText || form.policyName || state.result;
+    if (!hasThing) return;
+    // 还没 id 且有实质内容 → 先建一个项目
+    const payload = Object.assign({}, form);
+    if (state.project.id) payload.id = state.project.id;
+    if (state.exported) payload.exported = true;
+    if (state.result && state.result.ai) payload.aiUsed = !!(state.result.ai || {}).used;
+    const seq = ++state.saveSeq;
+    setSaveFlag("保存中…", "busy");
+    try {
+      const res = await postJson("/projects/save", payload);
+      if (seq !== state.saveSeq) return;    // 有更新的保存请求在路上，忽略本次回执
+      if (!res.ok) throw new Error(res.error || "保存失败");
+      state.project.id = res.id;
+      if (!state.project.name && form.name) state.project.name = form.name;
+      const t = new Date();
+      setSaveFlag("已保存 " + t.toLocaleTimeString(), "ok");
+      saveState = "saved";
+    } catch (err) {
+      setSaveFlag("保存失败：" + err.message, "bad");
+      saveState = "error";
+    }
+  }
+
+  /** 防抖：输入后 AUTOSAVE_MS 落盘一次。 */
+  function scheduleSave(reason) {
+    if (state.saveTimer) clearTimeout(state.saveTimer);
+    setSaveFlag("待保存…", "busy");
+    state.saveTimer = setTimeout(() => {
+      state.saveTimer = null;
+      flushSave(reason);
+    }, AUTOSAVE_MS);
+  }
+
+  /** 页面要关/切走时强制落一次（用 keepalive 保证请求发出）。 */
+  function flushOnUnload() {
+    const form = currentFormState();
+    if (!(form.policyText || form.policyName || state.result)) return;
+    const payload = Object.assign({}, form, { id: state.project.id || undefined });
+    try {
+      const body = JSON.stringify(payload);
+      if (navigator.sendBeacon) {
+        navigator.sendBeacon(API + "/projects/save", new Blob([body], { type: "application/json" }));
+      }
+    } catch (e) { /* 尽力而为 */ }
+  }
+
+  function collectForm() {
+    const f = currentFormState();
+    return f;
+  }
+
+  function applyProject(p) {
+    state.project = { id: p.id, name: p.name || "" };
+    $("projectName").value = p.name || "";
+    $("productName").value = p.productName || "";
+    $("platform").value = p.platform || "weixin";
+    $("standard").value = p.standard || "strict";
+    $("policyText").value = p.policyText || "";
+    const info = p.info || {};
+    $("i_type").value = info.type || "";
+    $("i_wechat_id").value = info.wechat_id || "";
+    $("i_cert_subject").value = info.cert_subject || "";
+    $("i_account_type").value = info.account_type || "";
+    state.overrides = p.overrides || {};
+    state.exported = null;
+    state.result = null;
+    state.expanded = {};
+    $("cardResult").classList.add("hidden");
+    $("cardExport").classList.add("hidden");
+    $("fileName").textContent = p.policyName ? p.policyName + "（已存档）" : "";
+    state.policy = p.policyName ? { fileName: p.policyName, fileBase64: "", text: p.policyText || "" } : null;
+    if (p.policyText) {
+      $("analyzeNote").textContent = "已恢复存档，点「开始检测」重新研判";
+    }
+    setSaveFlag("已载入项目", "ok");
+    closeDrawer();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function newProject() {
+    state.project = { id: "", name: "" };
+    state.result = null;
+    state.overrides = {};
+    state.exported = null;
+    state.expanded = {};
+    state.policy = null;
+    ["projectName", "productName", "policyText", "i_type", "i_wechat_id", "i_cert_subject", "i_account_type"]
+      .forEach((id) => { $(id).value = ""; });
+    $("fileName").textContent = "";
+    $("cardResult").classList.add("hidden");
+    $("cardExport").classList.add("hidden");
+    setSaveFlag("");
+    closeDrawer();
+    toast("已新建项目");
+  }
+
+  function fmtTime(ms) {
+    if (!ms) return "";
+    const d = new Date(ms);
+    const p = (n) => String(n).padStart(2, "0");
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) +
+      " " + p(d.getHours()) + ":" + p(d.getMinutes());
+  }
+
+  async function openDrawer() {
+    $("drawer").classList.remove("hidden");
+    $("mask").classList.remove("hidden");
+    await loadProjects();
+  }
+
+  function closeDrawer() {
+    $("drawer").classList.add("hidden");
+    $("mask").classList.add("hidden");
+  }
+
+  async function loadProjects() {
+    const box = $("plist");
+    box.innerHTML = "";
+    box.appendChild(el("p", "mini", "读取中…"));
+    try {
+      const res = await getJson("/projects");
+      state.projects = res.projects || [];
+      $("projectDir").textContent = res.dir || "";
+      box.innerHTML = "";
+      if (!state.projects.length) {
+        box.appendChild(el("p", "mini", "还没有项目。填好政策开始检测，进度会自动存到这里。"));
+        return;
+      }
+      state.projects.forEach((p) => box.appendChild(renderProjectRow(p)));
+    } catch (err) {
+      box.innerHTML = "";
+      box.appendChild(el("p", "mini bad", "读取项目失败：" + err.message));
+    }
+  }
+
+  function renderProjectRow(p) {
+    const row = el("div", "prow" + (p.id === state.project.id ? " on" : ""));
+    const top = el("div", "prow-top");
+    top.appendChild(el("span", "prow-name", p.name || p.productName || "未命名项目"));
+    top.appendChild(el("span", "tag " + platformMeta(p.platform).cls,
+      platformMeta(p.platform).short));
+    if (p.standard === "lenient") top.appendChild(el("span", "tag gray", "宽松"));
+    row.appendChild(top);
+
+    const st = p.stats || {};
+    const meta = el("div", "prow-meta");
+    meta.textContent = [
+      p.productName || "",
+      "不符合 " + (st.nonconform || 0),
+      "已改 " + (p.overrides || 0),
+      p.policyChars ? p.policyChars + " 字" : "",
+    ].filter(Boolean).join(" · ");
+    row.appendChild(meta);
+
+    const bot = el("div", "prow-bot");
+    bot.appendChild(el("span", "mini", fmtTime(p.updatedAt)));
+    const open = el("button", "btn ghost sm", "打开");
+    open.onclick = async (e) => {
+      e.stopPropagation();
+      try {
+        const r = await getJson("/projects/" + encodeURIComponent(p.id));
+        if (!r.ok) throw new Error(r.error || "读取失败");
+        applyProject(r.project);
+      } catch (err) { toast("打开失败：" + err.message, true); }
+    };
+    const del = el("button", "btn ghost sm danger", "删除");
+    del.onclick = async (e) => {
+      e.stopPropagation();
+      if (!confirm("删除项目「" + (p.name || p.id) + "」？该操作不可恢复。")) return;
+      try {
+        await postJson("/projects/" + encodeURIComponent(p.id) + "/delete", {});
+        if (state.project.id === p.id) state.project = { id: "", name: "" };
+        await loadProjects();
+      } catch (err) { toast("删除失败：" + err.message, true); }
+    };
+    bot.appendChild(open);
+    bot.appendChild(del);
+    row.appendChild(bot);
+    row.onclick = () => open.onclick(new Event("click"));
+    return row;
+  }
+
+  /* ── 模型接入 ──────────────────────────────────────── */
+
+  function loadModelSettings() {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(LS_MODEL) || "{}"); } catch (e) { saved = {}; }
+    return {
+      provider: saved.provider || "deepseek",
+      baseUrl: saved.baseUrl || "",
+      apiKey: saved.apiKey || "",
+      model: saved.model || "",
+    };
+  }
+
+  function saveModelSettings() {
+    localStorage.setItem(LS_MODEL, JSON.stringify({
+      provider: $("provider").value,
+      baseUrl: $("baseUrl").value,
+      apiKey: $("apiKey").value,
+      model: $("model").value,
+    }));
+  }
+
+  function applyProvider(name) {
+    const p = state.providers[name];
+    if (!p) return;
+    $("providerNote").textContent = p.note || "";
+    if (name !== "custom") {
+      $("baseUrl").value = p.baseUrl || "";
+      if (p.models && p.models.length) $("model").value = p.models[0];
+    }
+    const list = $("modelList");
+    list.innerHTML = "";
+    (p.models || []).forEach((m) => {
+      const o = el("option");
+      o.value = m;
+      list.appendChild(o);
+    });
+    saveModelSettings();
+  }
+
+  async function testConnection() {
+    const out = $("testResult");
+    out.className = "mini";
+    out.textContent = "正在连接…";
+    $("btnTest").disabled = true;
+    try {
+      const res = await postJson("/test-model", {
+        baseUrl: $("baseUrl").value.trim(),
+        apiKey: $("apiKey").value.trim(),
+        model: $("model").value.trim(),
+      });
+      if (res.ok) {
+        out.className = "mini ok";
+        out.textContent = "连接正常 · " + res.model + " 回复：" + (res.reply || "(空)");
+      } else {
+        out.className = "mini bad";
+        out.textContent = "失败：" + (res.error || "未知错误");
+      }
+    } catch (err) {
+      out.className = "mini bad";
+      out.textContent = "失败：" + err.message;
+    } finally {
+      $("btnTest").disabled = false;
+    }
+  }
+
+  /* ── 导入政策 ──────────────────────────────────────── */
+
+  function readFile(file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = String(reader.result || "");
+      const base64 = text.includes(",") ? text.slice(text.indexOf(",") + 1) : text;
+      state.policy = { fileName: file.name, fileBase64: base64, text: "" };
+      $("fileName").textContent = file.name + " · " + Math.round(file.size / 1024) + " KB";
+      if (/\.(txt|md)$/i.test(file.name)) {
+        try {
+          const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+          $("policyText").value = new TextDecoder("utf-8").decode(bytes);
+        } catch (e) { /* 保留空文本即可 */ }
+      } else {
+        // docx/pdf 不在前端解，交给后端解析，这里只清空避免误用旧文本
+        $("policyText").value = "";
+      }
+      $("analyzeNote").textContent = "";
+      scheduleSave("file");
+    };
+    reader.readAsDataURL(file);
+  }
+
+  /* ── 检测 ──────────────────────────────────────────── */
+
+  async function analyze() {
+    if (state.busy) return;
+    const text = $("policyText").value.trim();
+    const hasFile = state.policy && state.policy.fileBase64;
+    if (!text && !hasFile) {
+      toast("请先导入政策文件或粘贴正文", true);
+      return;
+    }
+    if (!$("productName").value.trim()) {
+      toast("请填检测对象名称（会出现在报告封面与文件名）", true);
+      return;
+    }
+    state.busy = "analyze";
+    $("btnAnalyze").disabled = true;
+    $("analyzeNote").textContent = "研判中…（97 项，未开 AI 时约 1 秒）";
+    state.overrides = {};
+    state.exported = null;
+    $("cardExport").classList.add("hidden");
+
+    const payload = {
+      platform: $("platform").value,
+      standard: $("standard").value,
+      useAi: $("useAi").checked && Boolean($("apiKey").value.trim()),
+      apiKey: $("apiKey").value.trim(),
+      baseUrl: $("baseUrl").value.trim(),
+      model: $("model").value.trim(),
+      productName: $("productName").value.trim(),
+      name: $("productName").value.trim(),
+    };
+    if (hasFile && !text) {
+      payload.fileBase64 = state.policy.fileBase64;
+      payload.fileName = state.policy.fileName;
+    } else {
+      payload.text = text;
+    }
+
+    try {
+      const res = await postJson("/analyze", payload);
+      if (res.ok === false || res.ok === undefined) {
+        toast("检测失败：" + (res.error || "未知错误"), true);
+        $("analyzeNote").textContent = res.detail ? String(res.detail).slice(-600) : "";
+        return;
+      }
+      state.result = res;
+      state.filter = "nonconform";
+      if (!state.project.name) {
+        const guess = $("projectName").value.trim() || $("productName").value.trim();
+        state.project.name = guess;
+        if (!$("projectName").value.trim() && guess) $("projectName").value = guess;
+      }
+      renderResult();
+      await flushSave("analyze");
+      $("cardResult").classList.remove("hidden");
+      $("cardExport").classList.remove("hidden");
+      $("cardResult").scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (err) {
+      toast("检测失败：" + err.message, true);
+    } finally {
+      state.busy = "";
+      $("btnAnalyze").disabled = false;
+      $("analyzeNote").textContent = "";
+    }
+  }
+
+  function effectiveRows() {
+    if (!state.result || !state.result.rows) return [];
+    return state.result.rows.map((row) => {
+      const ov = state.overrides[row.no];
+      return ov ? Object.assign({}, row, ov, { edited: true }) : row;
+    });
+  }
+
+  function counts() {
+    const out = { total: 0, nonconform: 0, pending: 0, conform: 0, na: 0, issue: 0, suggest: 0 };
+    effectiveRows().forEach((r) => {
+      out.total += 1;
+      if (r.conclusion === "不符合") {
+        out.nonconform += 1;
+        if (r.priority === "问题项") out.issue += 1; else out.suggest += 1;
+      } else if (r.conclusion === "待核实") out.pending += 1;
+      else if (r.conclusion === "不适用") out.na += 1;
+      else out.conform += 1;
+    });
+    return out;
+  }
+
+  /* ── 渲染 ──────────────────────────────────────────── */
+
+  function renderResult() {
+    const res = state.result;
+    const policy = res.policy || {};
+    $("resultNote").textContent =
+      "平台 " + platformMeta(res.platform).label +
+      " · 口径 " + (res.standard === "lenient" ? "宽松" : "严格") +
+      (policy.n_chars ? " · 政策 " + policy.n_chars + " 字" : "");
+
+    renderStats();
+    renderManual();
+    renderTabs();
+    renderItems();
+
+    const ai = res.ai || {};
+    $("exportNote").textContent = ai.used
+      ? "AI 研判已启用（" + (ai.model || "") + "）" + (ai.reason ? " · " + ai.reason : "")
+      : "纯规则引擎" + (ai.reason ? " · " + ai.reason : "");
+  }
+
+  function renderStats() {
+    const c = counts();
+    const wrap = $("stats");
+    wrap.innerHTML = "";
+    const cards = [
+      ["总数", c.total, ""],
+      ["不符合", c.nonconform, "bad"],
+      ["其中问题项", c.issue, "bad"],
+      ["建议项", c.suggest, "warn"],
+      ["待核实", c.pending, "warn"],
+      ["符合", c.conform, "ok"],
+      ["不适用", c.na, "gray"],
+    ];
+    cards.forEach(([k, v, cls]) => {
+      const d = el("div", "stat " + cls);
+      d.appendChild(el("div", "k", k));
+      d.appendChild(el("div", "v", String(v)));
+      wrap.appendChild(d);
+    });
+  }
+
+  function renderManual() {
+    const box = $("manualBox");
+    const wl = state.result.worklist || [];
+    const need = wl.filter((w) => w.needed);
+    box.innerHTML = "";
+    if (!need.length) {
+      box.classList.add("hidden");
+      return;
+    }
+    box.classList.remove("hidden");
+    const byKind = {};
+    need.forEach((w) => { (byKind[w.kind] = byKind[w.kind] || []).push(w); });
+    const h = el("h3", null,
+      "需要你本人完成 " + need.length + " 项：" +
+      Object.entries(byKind).map(([k, v]) => k + " " + v.length).join(" · "));
+    box.appendChild(h);
+    const ul = el("ul");
+    need.slice(0, 40).forEach((w) => {
+      const li = el("li");
+      li.appendChild(el("code", null, w.no + " "));
+      li.appendChild(document.createTextNode(w.title || ""));
+      li.appendChild(el("span", "how", " — " + w.kind + "：" + (w.hint || "")));
+      if (w.onsite && w.onsite.kind) li.appendChild(el("span", "tag gray", w.onsite.kind));
+      ul.appendChild(li);
+    });
+    if (need.length > 40) {
+      ul.appendChild(el("li", "how", "…… 其余 " + (need.length - 40) + " 项见下方「待人工」筛选"));
+    }
+    box.appendChild(ul);
+  }
+
+  function renderTabs() {
+    const c = counts();
+    const map = {
+      all: c.total, nonconform: c.nonconform, pending: c.pending,
+      manual: (state.result.worklistStats || {}).needed || 0,
+      conform: c.conform, na: c.na,
+    };
+    const wrap = $("tabs");
+    wrap.innerHTML = "";
+    FILTERS.forEach(([key, label]) => {
+      const n = map[key] || 0;
+      if (key === "na" && !n) return;
+      const b = el("button", "tab" + (state.filter === key ? " on" : ""), label + " " + n);
+      b.onclick = () => { state.filter = key; renderTabs(); renderItems(); };
+      wrap.appendChild(b);
+    });
+  }
+
+  function passFilter(row) {
+    if (state.onlyEdited && !row.edited) return false;
+    const kw = state.keyword.trim().toLowerCase();
+    if (kw) {
+      const hay = (row.no + " " + row.title + " " + row.group + " " + row.requirement).toLowerCase();
+      if (!hay.includes(kw)) return false;
+    }
+    if (state.filter === "all") return true;
+    if (state.filter === "nonconform") return row.conclusion === "不符合";
+    if (state.filter === "pending") return row.conclusion === "待核实";
+    if (state.filter === "conform") return row.conclusion === "符合";
+    if (state.filter === "na") return row.conclusion === "不适用";
+    if (state.filter === "manual") {
+      const w = (state.result.worklist || []).find((x) => x.no === row.no);
+      return Boolean(w && w.needed);
+    }
+    return true;
+  }
+
+  function renderItems() {
+    const wrap = $("items");
+    wrap.innerHTML = "";
+    const rows = effectiveRows().filter(passFilter);
+    if (!rows.length) {
+      wrap.appendChild(el("p", "mini", "当前筛选下没有条目。"));
+      return;
+    }
+    let lastGroup = null;
+    rows.forEach((row) => {
+      if (row.group !== lastGroup) {
+        wrap.appendChild(el("div", "group-hd", row.group || row.section || ""));
+        lastGroup = row.group;
+      }
+      wrap.appendChild(renderItem(row));
+    });
+  }
+
+  function renderItem(row) {
+    const open = state.expanded[row.no];
+    const box = el("div", "item");
+    const hd = el("div", "item-hd");
+    hd.appendChild(el("span", "item-no", row.no));
+    hd.appendChild(el("span", "item-title", row.title));
+
+    const meta = CONCLUSION[row.conclusion] || { tag: "gray", label: row.conclusion || "—" };
+    hd.appendChild(el("span", "tag " + meta.tag, meta.label));
+    hd.appendChild(el("span", "tag gray", row.priority || ""));
+    if (row.mode === "manual") {
+      // 默认人工项：要去号内操作/复核/截图后补结论；标了 capture 的还得抓包
+      hd.appendChild(el("span", "tag warn", row.capture ? "人工 · 需抓包" : "人工操作"));
+    }
+    if (row.edited) hd.appendChild(el("span", "tag edited", "已改"));
+    hd.onclick = () => {
+      state.expanded[row.no] = !state.expanded[row.no];
+      renderItems();
+    };
+    box.appendChild(hd);
+
+    if (!open) return box;
+    const bd = el("div", "item-bd");
+
+    const kv = (k, v) => {
+      const d = el("div", "kv");
+      d.appendChild(el("div", "k", k));
+      const val = el("div", "v");
+      if (Array.isArray(v)) {
+        const ul = el("ul");
+        v.forEach((x) => ul.appendChild(el("li", null, x)));
+        val.appendChild(ul);
+      } else {
+        val.textContent = v || "—";
+      }
+      d.appendChild(val);
+      return d;
+    };
+
+    bd.appendChild(kv("检测要求", row.requirement));
+    bd.appendChild(kv("分类 / 来源", (row.category || "") + " · " + (row.source || "")));
+    const w = (state.result.worklist || []).find((x) => x.no === row.no);
+    if (w && w.needed) bd.appendChild(kv("需要你做", w.kind + "：" + (w.hint || "")));
+    const on = row.onsite;
+    if (on) {
+      const openOn = state.expandedOnsite[row.no];
+      const head = el("div", "sublabel onsite-hd",
+        "现场校验（" + (on.kind || "界面操作") + "）" + (openOn ? " ▾" : " ▸"));
+      head.onclick = () => {
+        state.expandedOnsite[row.no] = !state.expandedOnsite[row.no];
+        renderItems();
+      };
+      bd.appendChild(head);
+      if (openOn) {
+        if (on.where) bd.appendChild(kv("去哪儿", on.where));
+        if (on.how && on.how.length) bd.appendChild(kv("怎么走", on.how));
+        if (on.look && on.look.length) bd.appendChild(kv("看什么", on.look));
+        if (on.shot) bd.appendChild(kv("截什么图", on.shot));
+        if (on.format) bd.appendChild(kv("写法", on.format));
+      }
+    }
+    if (row.evidence && row.evidence.length) bd.appendChild(kv("政策原文依据", row.evidence));
+    bd.appendChild(kv("检测标准规范", row.standard));
+
+    // 结论
+    const cLabel = el("div", "sublabel", "结论");
+    const sel = el("select");
+    Object.keys(CONCLUSION).forEach((k) => {
+      const o = el("option", null, k);
+      o.value = k;
+      if (k === row.conclusion) o.selected = true;
+      sel.appendChild(o);
+    });
+    sel.onchange = () => {
+      setOverride(row.no, { conclusion: sel.value });
+      renderStats(); renderTabs(); renderItems();
+    };
+    cLabel.appendChild(sel);
+    bd.appendChild(cLabel);
+
+    bd.appendChild(el("div", "sublabel", "测试过程（写进报告的正文）"));
+    const ta1 = el("textarea");
+    ta1.rows = 4;
+    ta1.value = row.process || "";
+    ta1.oninput = () => setOverride(row.no, { process: ta1.value }, true);
+    bd.appendChild(ta1);
+
+    bd.appendChild(el("div", "sublabel", "整改建议"));
+    const ta2 = el("textarea");
+    ta2.rows = 3;
+    ta2.value = row.advice || "";
+    ta2.oninput = () => setOverride(row.no, { advice: ta2.value }, true);
+    bd.appendChild(ta2);
+
+    box.appendChild(bd);
+    return box;
+  }
+
+  function setOverride(no, patch, quiet) {
+    const base = state.overrides[no] || {};
+    state.overrides[no] = Object.assign({}, base, patch);
+    scheduleSave("override");
+    if (!quiet) { renderStats(); renderTabs(); renderItems(); }
+  }
+
+  /* ── 导出 ──────────────────────────────────────────── */
+
+  async function doExport() {
+    if (state.busy) return;
+    state.busy = "export";
+    $("btnExport").disabled = true;
+    $("exportStatus").textContent = "生成中…";
+    try {
+      const rows = effectiveRows();
+      const res = await postJson("/export", {
+        platform: $("platform").value,
+        standard: $("standard").value,
+        productName: $("productName").value.trim(),
+        appName: $("productName").value.trim(),
+        info: {
+          name: $("productName").value.trim(),
+          type: $("i_type").value.trim(),
+          wechat_id: $("i_wechat_id").value.trim(),
+          cert_subject: $("i_cert_subject").value.trim(),
+          account_type: $("i_account_type").value.trim(),
+        },
+        rows: rows,
+      });
+      if (res.ok === false || !res.docx) {
+        $("exportStatus").textContent = "失败：" + (res.error || "未知错误");
+        toast("导出失败：" + (res.error || ""), true);
+        return;
+      }
+      state.exported = res;
+      $("exportStatus").textContent = "已生成 · " + new Date().toLocaleTimeString();
+      renderExportLinks();
+      scheduleSave("export");
+      toast("报告与汇总表已生成");
+    } catch (err) {
+      $("exportStatus").textContent = "失败：" + err.message;
+      toast("导出失败：" + err.message, true);
+    } finally {
+      state.busy = "";
+      $("btnExport").disabled = false;
+    }
+  }
+
+  function renderExportLinks() {
+    const wrap = $("exportLinks");
+    wrap.innerHTML = "";
+    const res = state.exported;
+    if (!res) return;
+    const box = el("div", "links");
+    [["报告", res.docx], ["汇总表", res.xlsx]].forEach(([label, item]) => {
+      if (!item) return;
+      const a = el("a", null, "下载" + label + " · " + Math.round(item.size / 1024) + " KB");
+      a.href = API + "/download?path=" + encodeURIComponent(item.path);
+      a.setAttribute("download", item.name);
+      box.appendChild(a);
+      box.appendChild(el("div", "path", item.path));
+    });
+    wrap.appendChild(box);
+  }
+
+  /* ── 初始化 ────────────────────────────────────────── */
+
+  async function boot() {
+    try {
+      const health = await getJson("/health");
+      state.health = health;
+      state.providers = health.providers || {};
+      const sel = $("provider");
+      Object.entries(state.providers).forEach(([k, p]) => {
+        const o = el("option", null, p.label || k);
+        o.value = k;
+        sel.appendChild(o);
+      });
+      const saved = loadModelSettings();
+      sel.value = Object.prototype.hasOwnProperty.call(state.providers, saved.provider)
+        ? saved.provider
+        : "deepseek";
+      sel.onchange = () => applyProvider(sel.value);
+      applyProvider(sel.value);
+      if (saved.apiKey) $("apiKey").value = saved.apiKey;
+      if (saved.baseUrl) $("baseUrl").value = saved.baseUrl;
+      if (saved.model) $("model").value = saved.model;
+      $("baseUrl").onchange = saveModelSettings;
+      $("model").onchange = saveModelSettings;
+      $("apiKey").onchange = saveModelSettings;
+
+      $("env").innerHTML =
+        "环境正常 · Python " + health.python +
+        "<br>导出目录 <b>" + health.outDir + "</b>";
+    } catch (err) {
+      $("env").innerHTML = '<span class="bad">服务未就绪：' + err.message + "</span>";
+    }
+
+    try {
+      const probe = await getJson("/probe");
+      const bad = (probe.checks || []).filter((c) => !c.ok);
+      if (bad.length) {
+        toast("环境缺件：" + bad.map((c) => c.name).join("、") +
+              "（导出会失败，请先 pip install -r requirements.txt）", true);
+      }
+    } catch (err) { /* 环境自检失败不阻断界面 */ }
+
+    $("btnTest").onclick = testConnection;
+    $("btnAnalyze").onclick = analyze;
+    $("btnExport").onclick = doExport;
+
+    const drop = $("drop");
+    drop.onclick = () => $("file").click();
+    $("file").onchange = (e) => readFile(e.target.files[0]);
+    ["dragover", "dragenter"].forEach((ev) =>
+      drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
+    ["dragleave", "drop"].forEach((ev) =>
+      drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
+    drop.addEventListener("drop", (e) => {
+      const f = e.dataTransfer.files && e.dataTransfer.files[0];
+      readFile(f);
+    });
+
+    // 任意表单项变化 → 防抖自动保存（政策正文/项目名/检测对象/元信息/判定档位）
+    ["projectName", "productName", "platform", "standard", "policyText",
+     "i_type", "i_wechat_id", "i_cert_subject", "i_account_type"].forEach((id) => {
+      const n = $(id);
+      if (!n) return;
+      n.addEventListener("input", () => scheduleSave("form"));
+      n.addEventListener("change", () => scheduleSave("form"));
+    });
+
+    $("btnProjects").onclick = openDrawer;
+    $("btnCloseDrawer").onclick = closeDrawer;
+    $("mask").onclick = closeDrawer;
+    $("btnNewProject").onclick = newProject;
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeDrawer();
+    });
+    window.addEventListener("beforeunload", flushOnUnload);
+
+    $("search").oninput = (e) => { state.keyword = e.target.value; renderItems(); };
+    $("onlyEdited").onchange = (e) => { state.onlyEdited = e.target.checked; renderItems(); };
+  }
+
+  document.addEventListener("DOMContentLoaded", boot);
+})();

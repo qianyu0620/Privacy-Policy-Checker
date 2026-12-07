@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>隐私合规检测工作台</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="logo">◆</span>
+    <div>
+      <h1>隐私合规检测工作台</h1>
+    </div>
+  </div>
+  <div class="top-right">
+    <span class="saveflag" id="saveFlag"></span>
+    <button class="btn ghost sm" id="btnProjects">项目栏</button>
+    <span class="env" id="env">检测环境…</span>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <!-- ① 模型配置 -->
+  <section class="card" id="card-model">
+    <div class="card-hd">
+      <span class="step">1</span>
+      <h2>模型接入</h2>
+    </div>
+    <div class="grid">
+      <label class="f">
+        <span>服务商</span>
+        <select id="provider"></select>
+      </label>
+      <label class="f grow">
+        <span>接口地址 baseUrl</span>
+        <input id="baseUrl" placeholder="https://api.deepseek.com" spellcheck="false">
+      </label>
+      <label class="f grow">
+        <span>API Key</span>
+        <input id="apiKey" type="password" placeholder="sk-..." spellcheck="false">
+      </label>
+      <label class="f">
+        <span>模型</span>
+        <input id="model" list="modelList" placeholder="deepseek-chat" spellcheck="false">
+        <datalist id="modelList"></datalist>
+      </label>
+    </div>
+    <p class="hint" id="providerNote"></p>
+    <div class="row">
+      <button class="btn ghost" id="btnTest">测试连通</button>
+      <span class="mini" id="testResult"></span>
+    </div>
+  </section>
+
+  <!-- ② 检测参数 + 导入 -->
+  <section class="card">
+    <div class="card-hd">
+      <span class="step">2</span>
+      <h2>导入隐私政策</h2>
+    </div>
+    <div class="grid">
+      <label class="f">
+        <span>项目名（自动保存）</span>
+        <input id="projectName" placeholder="如：XX信用卡服务号-2026Q1">
+      </label>
+      <label class="f">
+        <span>检测对象名称</span>
+        <input id="productName" placeholder="如：XX银行信用卡服务号">
+      </label>
+      <label class="f">
+        <span>平台口径</span>
+        <select id="platform">
+          <option value="weixin">微信服务号（97 项）</option>
+          <option value="gzghao">微信公众号（97 项）</option>
+          <option value="zhifubao">支付宝生活号（97 项）</option>
+          <option value="miniapp">微信小程序（182 项）</option>
+          <option value="harmony">鸿蒙元服务（182 项）</option>
+          <option value="app">Android / iOS 应用（191 项）</option>
+        </select>
+      </label>
+      <label class="f">
+        <span>判定标准</span>
+        <select id="standard">
+          <option value="strict">严格（正式报告口径）</option>
+          <option value="lenient">宽松（只看硬伤）</option>
+        </select>
+      </label>
+      <label class="f check">
+        <span>&nbsp;</span>
+        <label class="cb"><input type="checkbox" id="useAi" checked> 启用 AI 语义研判</label>
+      </label>
+    </div>
+    <div class="grid" style="margin-top:10px">
+      <label class="f">
+        <span>报告 2.1 表：类型</span>
+        <input id="i_type" placeholder="如：金融营销 / 信用卡服务">
+      </label>
+      <label class="f">
+        <span>微信号 / 原始ID</span>
+        <input id="i_wechat_id" placeholder="gh_xxxxxxxx">
+      </label>
+      <label class="f">
+        <span>认证主题</span>
+        <input id="i_cert_subject" placeholder="如：XX银行股份有限公司">
+      </label>
+      <label class="f">
+        <span>账号类型</span>
+        <input id="i_account_type" placeholder="如：企业认证">
+      </label>
+    </div>
+    <div class="drop" id="drop">
+      <input type="file" id="file" accept=".docx,.pdf,.txt,.md">
+      <p>拖拽或选择文件　<span class="mini" id="fileName"></span></p>
+    </div>
+    <textarea id="policyText" rows="6" placeholder="或直接把隐私政策正文粘贴到这里……"></textarea>
+    <div class="row">
+      <button class="btn primary" id="btnAnalyze">开始检测</button>
+      <span class="mini" id="analyzeNote"></span>
+    </div>
+  </section>
+
+  <!-- ③ 结果 -->
+  <section class="card hidden" id="cardResult">
+    <div class="card-hd">
+      <span class="step">3</span>
+      <h2>检测结果</h2>
+      <span class="note" id="resultNote"></span>
+    </div>
+    <div class="stats" id="stats"></div>
+    <div class="box" id="manualBox"></div>
+    <div class="tabs" id="tabs"></div>
+    <div class="filters">
+      <input id="search" placeholder="搜索编号 / 标题 / 关键词">
+      <label class="cb"><input type="checkbox" id="onlyEdited"> 只看我改过的</label>
+    </div>
+    <div id="items"></div>
+  </section>
+
+  <!-- ④ 导出 -->
+  <section class="card hidden" id="cardExport">
+    <div class="card-hd">
+      <span class="step">4</span>
+      <h2>导出报告</h2>
+      <span class="note" id="exportNote"></span>
+    </div>
+    <div class="row">
+      <button class="btn primary" id="btnExport">生成 Word + Excel</button>
+      <span class="mini" id="exportStatus"></span>
+    </div>
+    <div id="exportLinks"></div>
+  </section>
+
+</main>
+
+<aside class="drawer hidden" id="drawer">
+  <div class="drawer-hd">
+    <h2>项目栏</h2>
+    <button class="btn ghost sm" id="btnCloseDrawer">关闭</button>
+  </div>
+  <div class="drawer-tools">
+    <button class="btn ghost sm" id="btnNewProject">＋ 新建</button>
+    <span class="mini" id="projectDir"></span>
+  </div>
+  <div class="plist" id="plist"></div>
+</aside>
+<div class="mask hidden" id="mask"></div>
+
+<div class="toast" id="toast"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

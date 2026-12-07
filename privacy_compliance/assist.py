@@ -1,0 +1,182 @@
+# -*- coding: utf-8 -*-
+"""待办清单：告诉用户「哪些还得你亲自去做」。
+
+用户明确说过：抓包和软件测试仍由本人来做。所以工具的价值不是替用户测，
+而是把 97 项里**哪些能靠政策文本定论、哪些必须上手实测/抓包**分清，
+并把人要做的事写成可勾选的清单（带具体动作提示）。
+
+判定依据（三层）：
+1. 规则库的 mode
+   - policy  —— 纯文本可判
+   - hybrid  —— 文本齐了也得实测确认
+   - manual  —— 只能人工
+2. 规则库的 source
+   - 政策文本  —— 文本为唯一依据
+   - 两者结合  —— 文本 + 功能表现共同构成结论
+   - 功能实测  —— 必须有运行证据
+3. 结论是否需要人来收口
+   - 待核实(结论为空) —— 无论如何都要人补
+   - 已判不符合但属功能类 —— 需要用实测/抓包证据坐实，否则报告站不住
+"""
+import re
+from typing import Dict, List
+
+from .model import (Rule, Finding, PENDING, NONCONFORM, CONFORM, NA,
+                    SRC_POLICY, SRC_APP, SRC_BOTH)
+
+# 待办种类（前端按这个分组、上色）
+KIND_TEST = "功能测试"      # 需要在小程序/公众号里点
+KIND_CAPTURE = "抓包验证"   # 需要抓网络请求看 SDK/接口
+KIND_REVIEW = "人工复核"    # 结论冲突或证据不足，需人判断
+KIND_CONFIRM = "结论确认"   # 已判不符合但依赖功能表现，需实测坐实
+KIND_MANUAL = "人工操作"    # 用户指定的默认人工项：去号内操作、查历史信息、截图后补结论
+
+# 「这件事要怎么做」的动作提示，按编号前缀粗匹配；命中越具体越优先
+_HINT_RULES = [
+    (r"^5\.1\.1\.[23]$|^5\.1\.4\.[13]$",
+     "在微信/支付宝里实际打开该公众号/生活号，按真实入口路径查找隐私政策，"
+     "记录从进入账号到打开政策共几步、政策是否可正常打开、是否在固定路径展示，"
+     "并截图留证"),
+    (r"^5\.2\.[78]\.|^5\.3\.3\.|^5\.2\.5\.",
+     "运行小程序/公众号，触发对应功能（定位、拍照、录音、相册、通讯录等），"
+     "同时抓包观察是否在用户未主动触发时发起了采集请求；截图权限弹窗时机"),
+    (r"^5\.3\.1\.|^5\.3\.2\.|^5\.3\.4\.",
+     "逐项核对表单/授权弹窗实际索取的字段与场景，判断是否超出当前业务必要范围；"
+     "同时抓包看实际上报字段是否多于声称范围"),
+    (r"^5\.4\.",
+     "持续观察消息触达频率（模板消息/群发/客服消息），记录一天内条数与是否可退订；"
+     "测试拒绝授权后是否反复弹窗"),
+    (r"^5\.5\.2\.|^5\.5\.1\.",
+     "抓包比对：实际发起的第三方 SDK 请求 vs 隐私政策 SDK 清单，"
+     "核对是否存在清单外第三方、是否超范围传输个人信息"),
+    (r"^5\.6\.2\.|^5\.6\.3\.",
+     "实际走一遍注销/撤回同意/投诉路径，验证是否可达成、是否设置不合理条件、"
+     "是否有响应时限说明"),
+    (r"^5\.8\.4\.5$",
+     "拨打客服热线，记录接通率与平均等待时长，多次尝试"),
+    (r"^5\.8\.5\.|^5\.8\.4\.[12]$",
+     "检索该主体近期历史推文/活动页，核对是否存在违禁词、诱导分享、虚假宣传"),
+]
+
+_DEFAULT_HINT = "结合政策文本结论，运行实际功能确认行为与声明一致，并截图留证"
+
+
+# 只有抓包能看清的项：接口里究竟传了什么、传给了谁
+_CAPTURE_PATTERNS = r"^5\.5\.|^5\.2\.[78]\.|^5\.3\.3\.|^5\.2\.5\."
+
+
+def _hint_for(no: str) -> str:
+    for pattern, hint in _HINT_RULES:
+        if re.search(pattern, no):
+            return hint
+    return _DEFAULT_HINT
+
+
+def _kind_for(no: str, fallback: str, capture: bool = False) -> str:
+    """按编号分派「抓包」还是「点功能」，让清单能分两拨去做。
+
+    规则库显式标了 capture 的优先（各平台编号不同，显式标记比编号正则可靠）。
+    """
+    if capture or re.search(_CAPTURE_PATTERNS, no):
+        return KIND_CAPTURE
+    return fallback
+
+
+def _kind(rule: Rule, fallback: str) -> str:
+    return _kind_for(rule.no, fallback, bool(getattr(rule, "capture", False)))
+
+
+def classify(rule: Rule, finding: Finding) -> Dict:
+    """给单项打上「人要不要做、做什么」的标签。
+
+    返回 needed（人是否必须介入）、kind（做什么类活）、hint（怎么做）、
+    reason（为什么要做）。
+    """
+    mode = getattr(rule, "mode", "policy")
+    source = rule.source or SRC_POLICY
+    conclusion = finding.conclusion
+
+    # 对立项另一分支已判符合 → 本项不适用，人不用管
+    if conclusion == NA:
+        return {"needed": False, "kind": "", "hint": "",
+                "reason": "对立项已按另一分支判定，本项目不适用"}
+
+    # 纯文本项且已有确定结论 → 人不用管，工具直接出
+    text_only = (mode == "policy" and source == SRC_POLICY)
+    if text_only and conclusion in (CONFORM, NONCONFORM):
+        return {"needed": False, "kind": "", "hint": "",
+                "reason": "政策文本已可定论"}
+
+    # 已有结论但仍需功能证据 → 实测坐实（否则报告里这句站不住）
+    if conclusion == NONCONFORM:
+        return {"needed": True, "kind": _kind(rule, KIND_CONFIRM),
+                "hint": _hint_for(rule.no),
+                "reason": "已判不符合，但依据涉及实际功能表现，需实测/抓包坐实后再写进报告"}
+    if conclusion == CONFORM:
+        return {"needed": True, "kind": _kind(rule, KIND_CONFIRM),
+                "hint": _hint_for(rule.no),
+                "reason": "政策文本已齐，仍需实际功能表现与之一致才能判符合"}
+
+    # 用户指定的默认人工项：统一归「人工操作」（要抓包的归「抓包验证」）
+    if mode == "manual":
+        return {"needed": True, "kind": _kind(rule, KIND_MANUAL),
+                "hint": _hint_for(rule.no),
+                "reason": (finding.process or "本项目需人工操作后补充结论")[:200]}
+
+    # 待核实：工具判不了，全靠人
+    if conclusion == PENDING:
+        fallback = (KIND_TEST if source in (SRC_APP, SRC_BOTH) or mode == "hybrid"
+                    else KIND_REVIEW)
+        return {"needed": True, "kind": _kind(rule, fallback),
+                "hint": _hint_for(rule.no),
+                "reason": (finding.process or "本项目需人工实测后判定")[:200]}
+
+    # 兜底：结论缺失
+    return {"needed": True, "kind": _kind(rule, KIND_REVIEW),
+            "hint": _hint_for(rule.no),
+            "reason": (finding.process or "结论缺失，需人工确认")[:200]}
+
+
+def build_worklist(rules: List[Rule], findings: List[Finding],
+                   with_onsite: bool = True) -> List[Dict]:
+    """返回待办清单；needed=False 的项也返回，前端可折叠显示「无需人工」。
+
+    `with_onsite`：是否附带 `onsite`（现场校验指引 —— 去哪儿点、看什么、截什么图）。
+    指引来自 `privacy_compliance.onsite`，是**脱敏后的通用形态**，不含任何机构文案。
+    """
+    from . import onsite as _onsite
+
+    f_by_no = {f.no: f for f in findings}
+    out = []
+    for r in rules:
+        f = f_by_no.get(r.no)
+        if f is None:
+            continue
+        tag = classify(r, f)
+        rec = {
+            "no": r.no,
+            "title": r.title,
+            "category": r.category,
+            "priority": r.priority,
+            "conclusion": f.conclusion,
+            "source": r.source,
+            "mode": getattr(r, "mode", "policy"),
+            "capture": bool(getattr(r, "capture", False)),
+            **tag,
+        }
+        if with_onsite:
+            rec["onsite"] = _onsite.guide_for(r.no, r.source, getattr(r, "mode", "policy"))
+        out.append(rec)
+    return out
+
+
+def worklist_stats(worklist: List[Dict]) -> Dict:
+    """前端顶部的「你要做 N 件事」数字。"""
+    out = {"total": len(worklist), "needed": 0, "byKind": {}}
+    for w in worklist:
+        if not w["needed"]:
+            continue
+        out["needed"] += 1
+        k = w["kind"] or KIND_REVIEW
+        out["byKind"][k] = out["byKind"].get(k, 0) + 1
+    return out

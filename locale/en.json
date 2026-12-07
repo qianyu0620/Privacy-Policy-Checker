@@ -1,0 +1,14 @@
+{
+  "meta": {
+    "title": "Privacy Compliance Check",
+    "description": "Import a privacy policy, auto-assess 97 compliance checks, flag items that need manual testing or packet capture, then export the Word report and Excel summary."
+  },
+  "panel": {
+    "label": "Privacy Check",
+    "title": "Privacy Compliance Workbench",
+    "subtitle": "Import policy → auto-assess → review → export"
+  },
+  "nav": {
+    "entry": "Privacy Check"
+  }
+}

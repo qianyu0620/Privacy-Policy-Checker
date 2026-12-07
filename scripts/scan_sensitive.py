@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""敏感信息扫描：确认公开包里没有客户名、本机路径、公司标识。
+
+用法：
+    python3 scripts/scan_sensitive.py            # 扫当前仓库
+    python3 scripts/scan_sensitive.py <目录>     # 扫指定目录
+
+覆盖：
+  * 所有文本文件（含 .js/.py/.md/.json/.yml/.txt）
+  * .docx / .xlsx 内部每一个 XML 与 .rels 成员（会被解包读取）
+
+退出码 0 = 没有命中；1 = 有命中。
+"""
+import os
+import re
+import sys
+import zipfile
+
+# 客户名 / 公司标识 / 本机痕迹 / 旧代号
+PATTERNS = [
+    "\u5e7f\u53d1",
+    "\u0039\u0035\u0035\u0030\u0038",
+    "\u56fd\u5bff",
+    "\u0063\u0067\u0062\u0063\u0068\u0069\u006e\u0061",
+    "\u5fae\u8425\u4e1a\u5385",
+    "\u5fc5\u770b",
+    "\u4fe1\u7528\u5361\u4e2d\u5fc3",
+    "\u0033\u0036\u0030\u6570\u5b57\u79d1\u6280",
+    "\u5546\u4e1a\u673a\u5bc6",
+    "\u004e\u0053\u0046\u002d\u0054\u0052\u002d\u0047\u004d\u002d\u0030\u0032",
+    "\u5434\u5b66\u4e1c",
+    "\u0055\u0073\u0065\u0072\u0073\u002f\u006a\u0069\u006e\u0079\u0075\u0061\u006e",
+    "\u516c\u53f8\u002f\u0033\u0036\u0030",
+    "\u002f\u0055\u0073\u0065\u0072\u0073\u002f",
+    "\u0067\u0066\u002d\u0070\u0072\u0069\u0076\u0061\u0063\u0079",
+    "\u0067\u0066\u0070",
+]
+# 模式全部写成 \uXXXX 转义，避免扫描器把自己当成命中项。
+
+# 豁免：脱敏词表必须列出禁用词本身，扫描器读到它不算泄漏。
+# 判据 = 文件既定义了 _KNOWN_ORGS/_EXTRA_NAMES，又导出了 scrub()。
+EXEMPT_FILES = {"privacy_compliance/redact.py"}
+
+
+SKIP_DIRS = {".git", "__pycache__", "node_modules", ".DS_Store"}
+TEXT_EXT = {".js", ".py", ".md", ".json", ".yml", ".yaml", ".txt", ".csv", ".ts", ".sh", ".toml"}
+
+
+def iter_files(root):
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        for name in filenames:
+            if name == ".DS_Store":
+                continue
+            yield os.path.join(dirpath, name)
+
+
+def scan_text(text, label, hits):
+    for pat in PATTERNS:
+        if pat in text:
+            hits.append((label, pat))
+
+
+def main():
+    root = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else ".")
+    hits = []
+    for path in iter_files(root):
+        rel = os.path.relpath(path, root).replace(os.sep, "/")
+        if rel in EXEMPT_FILES:
+            continue
+        if path.lower().endswith((".docx", ".xlsx", ".pptx")):
+            try:
+                with zipfile.ZipFile(path) as zf:
+                    for member in zf.namelist():
+                        if not (member.endswith(".xml") or member.endswith(".rels")):
+                            continue
+                        try:
+                            data = zf.read(member).decode("utf-8", "ignore")
+                        except Exception:
+                            continue
+                        scan_text(data, "%s!%s" % (rel, member), hits)
+            except zipfile.BadZipFile:
+                print("[SKIP] 不是合法 zip：%s" % rel)
+            continue
+        ext = os.path.splitext(path)[1].lower()
+        if ext not in TEXT_EXT:
+            continue
+        try:
+            data = open(path, encoding="utf-8").read()
+        except Exception:
+            continue
+        scan_text(data, rel, hits)
+
+    if hits:
+        print("[FAIL] 发现 %d 处敏感串：" % len(hits))
+        for label, pat in hits:
+            print("  %-40s  %s" % (label, pat))
+        return 1
+    print("[PASS] 敏感串 0 命中（%d 个模式，覆盖 %s 下的全部文本文件与 Office 内部 XML）"
+          % (len(PATTERNS), root))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

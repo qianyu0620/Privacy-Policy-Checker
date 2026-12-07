@@ -1,0 +1,46 @@
+{
+ "sections": [
+  {
+   "section": "5.1收集使用规则",
+   "groups": 4,
+   "items": 25
+  },
+  {
+   "section": "5.2收集使用个人信息",
+   "groups": 9,
+   "items": 21
+  },
+  {
+   "section": "5.3最小必要原则",
+   "groups": 4,
+   "items": 12
+  },
+  {
+   "section": "5.4设置障碍、频繁骚扰用户",
+   "groups": 2,
+   "items": 6
+  },
+  {
+   "section": "5.5第三方收集管理",
+   "groups": 3,
+   "items": 10
+  },
+  {
+   "section": "5.6个人信息主体权利",
+   "groups": 3,
+   "items": 6
+  },
+  {
+   "section": "5.7特定类型个人信息",
+   "groups": 6,
+   "items": 6
+  },
+  {
+   "section": "5.8其他要求",
+   "groups": 5,
+   "items": 11
+  }
+ ],
+ "total_groups": 36,
+ "total_items": 97
+}

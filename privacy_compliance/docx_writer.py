@@ -1,0 +1,870 @@
+# -*- coding: utf-8 -*-
+"""docx 报告导出器：复制模板 → 文本外科手术 → 格式零漂移。
+
+设计原则
+--------
+模板 <包内>/templates/report_template.docx
+里 97 个检测项的「要求 / 分类 / 标准规范」文本量巨大且已定稿，绝不能重建。
+做法：把模板整份 copy 一份，然后只改动下面这些位置：
+
+  封面标题          P0010  'XXX 公众号'          → '{产品名} {平台词}'
+  概述计数          P0031  '本次对XXX公众号…共发现0个…' → 真实数字
+  概述条目          在三个分类引导段后插入正文条目（样式 245 + numId=16），末尾追加空段
+  2.1 基本信息表    P0041  6x2 表 → 实际信息
+  '检测结果汇总'表  P0080  5x5 表 → 实际统计
+  每项标题          Heading5 末尾 run → '{标题}（符合|不符合）（问题项|建议项）'
+  每项测试过程      item 表 row4 (idx 3) → 文字 + 可选图片
+  每项整改建议      item 表 row5 (idx 4) → 文字
+
+平台差异（支付宝 vs 微信）通过 platform profile 表达，不写死在逻辑里。
+"""
+import copy
+import os
+import re
+import shutil
+from typing import Dict, List, Optional
+
+import docx
+from docx.oxml.ns import qn
+from docx.shared import Emu
+from docx.text.paragraph import Paragraph
+from docx.table import Table
+from lxml import etree
+
+from .model import (CAT_POLICY, CAT_APP, CAT_OTHER, CONFORM, NONCONFORM, PENDING, NA,
+                    PRIO_ISSUE, PRIO_SUGGEST)
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# 模板随包放在 <包>/templates/ 下；如需使用自备模板，用环境变量覆盖即可。
+_TPL_DIR = os.path.join(HERE, "templates")
+TEMPLATE_DOCX = os.environ.get(
+    "PRIVACY_TEMPLATE_DOCX",
+    os.path.join(_TPL_DIR, "report_template.docx"),
+)
+TEMPLATE_XLSX = os.environ.get(
+    "PRIVACY_TEMPLATE_XLSX",
+    os.path.join(_TPL_DIR, "summary_template.xlsx"),
+)
+
+# 按平台区分的报告模板文件名（都在 templates/ 下）。
+# 环境变量 PRIVACY_TEMPLATE_DOCX / _XLSX 一旦设置，对**所有**平台生效（调试用）。
+PLATFORM_TEMPLATES = {
+    "weixin":    ("tpl_weixin_service.docx",   "tpl_summary_sns.xlsx"),
+    "gzghao":    ("tpl_weixin_official.docx",  "tpl_summary_sns.xlsx"),
+    "zhifubao":  ("tpl_zhifubao_life.docx",    "tpl_summary_sns.xlsx"),
+    "miniapp":   ("tpl_miniapp.docx",          "tpl_summary_app.xlsx"),
+    "harmony":   ("tpl_harmony.docx",          "tpl_summary_app.xlsx"),
+    "app":       ("tpl_app.docx",              "tpl_summary_app.xlsx"),
+}
+
+
+def template_paths(platform: str):
+    """返回 (docx 模板, xlsx 模板) 的绝对路径，缺失的按旧默认回退。"""
+    names = PLATFORM_TEMPLATES.get(platform)
+    docx_p = TEMPLATE_DOCX
+    xlsx_p = TEMPLATE_XLSX
+    if names:
+        cand = os.path.join(_TPL_DIR, names[0])
+        if os.path.exists(cand):
+            docx_p = cand
+        cand = os.path.join(_TPL_DIR, names[1])
+        if os.path.exists(cand):
+            xlsx_p = cand
+    return docx_p, xlsx_p
+
+W = qn  # 简写
+
+
+# 章节定位：老模板的章节标题带中文序号（「二、检测信息」），2026-11 以后的新模板
+# （小程序/鸿蒙/APP）**不带**（「检测信息」「检测详情」）。用「以关键词结尾」匹配，
+# 两种写法都能命中，也不用为每个平台维护一份文案。
+_CHAPTER_ALIASES = {
+    "overview": ("检测概述",),
+    "info":     ("检测信息",),
+    "content":  ("检测内容",),
+    "summary":  ("检测结果汇总",),
+    "details":  ("检测详情",),
+}
+
+
+def _find_chapter(doc, kind: str) -> int:
+    """按章节类型找标题段落下标，兼容带/不带中文序号两种模板。"""
+    names = _CHAPTER_ALIASES[kind]
+    for i, par in enumerate(doc.paragraphs):
+        t = par.text.strip()
+        if not t:
+            continue
+        for n in names:
+            if t == n or t.endswith("、" + n) or t.endswith(n):
+                return i
+    return -1
+
+
+def _chapter_para(doc, kind: str):
+    """返回章节标题的 XML 元素（插入/移动结点要的是元素不是 Paragraph）。"""
+    idx = _find_chapter(doc, kind)
+    if idx < 0:
+        return None
+    return doc.paragraphs[idx]._p
+
+# 「一、检测概述」里问题罗列条目用的段落样式：正文（首行缩进2字符），styleId=245。
+# 用正文而不是 Heading 5 —— 罗列项不该出现在 Word 导航窗格 / 自动目录里。
+OVERVIEW_ITEM_STYLE_ID = "245"
+
+
+# ---------------------------------------------------------------------------
+# 平台 Profile：报告里所有随平台变化的措辞都集中在这里
+# ---------------------------------------------------------------------------
+
+PLATFORM_PROFILES = {
+    "weixin": {
+        "platform_word": "服务号",          # 用于 3.1 说明段措辞（2026-11 模板已是服务号口径）
+        "app_type": "微信服务号",            # 汇总表 C 列
+        "overview_suffix": "服务号",         # 概述条目结尾 "；服务号"
+        "cover_placeholders": ("XXX 服务号", "XXX 公众号"),  # 封面占位段（新/旧模板都认）
+        "info_heading": "2.1 服务号基本信息",
+        "info_rows": [                       # (行标题, 占位符 key)
+            ("服务号名称", "name"),
+            ("类型", "type"),
+            ("微信号", "wechat_id"),
+            ("原始ID", "raw_id"),
+            ("认证主题", "cert_subject"),
+            ("账号类型", "account_type"),
+        ],
+        # 规则库（overlay JSON）里残留的「公众号」一律替换成「服务号」再写进报告，
+        # 与 2026-11 新模板的措辞保持一致。
+        "text_subs": (("公众号", "服务号"),),
+        "report_title": "{name}个人信息合规报告",
+        # 检测对象名称通常已经含应用类型（如「XX银行信用卡服务号」），
+        # 所以这里不能再拼一次，否则会重复。
+        "overview_product": "{name}",
+        "xlsx_problem_type_suffix": "",      # 微信版 D 列写 "隐私政策文本"（无"问题"）
+        "xlsx_item_col": "no",               # 微信版 E 列只写编号
+        "policies_extra": [],                # 法规清单是否增补（微信 == 模板，无需动）
+        "policies_drop": [],
+    },
+    "zhifubao": {
+        "platform_word": "生活号",
+        "app_type": "支付宝生活号",
+        "overview_suffix": "生活号",
+        "cover_placeholders": ("XXX 服务号", "XXX 公众号"),
+        "info_heading": "2.1 生活号基本信息",
+        # 真实 zfb 报告 5.8.5 组标题写「支付宝生活号运营合规要求」，而模板写
+        # 「微信{服务号|公众号}运营合规要求」——专指替换必须排在泛词替换之前。
+        "text_subs": (("微信公众号运营合规要求", "支付宝生活号运营合规要求"),
+                      ("微信服务号运营合规要求", "支付宝生活号运营合规要求"),
+                      ("公众号", "生活号"), ("服务号", "生活号")),
+        "info_rows": [
+            ("生活号名称", "name"),
+            ("类型", "type"),
+            ("认证主题", "cert_subject"),
+            ("账号类型", "account_type"),
+        ],
+        "report_title": "{name}个人信息合规报告",
+        # 检测对象名称通常已经含应用类型，这里统一用检测对象名称，
+        # 否则会重复拼一次应用类型。
+        "overview_product": "{name}",
+        "xlsx_problem_type_suffix": "问题",  # 支付宝版 D 列写 "隐私政策文本问题"
+        "xlsx_item_col": "no_title",         # 支付宝版 E 列写 "编号 标题"
+        "policies_extra": [
+            "《支付宝“生活”服务管理规范》",
+            "《用户信息处理规范》",
+            "《生活号数据使用规范》",
+            "《生活号（内容）平台运营规范》",
+        ],
+        "policies_drop": ["《微信公众平台运营规范》", "《微信开放平台数据开放指南》"],
+    },
+
+    # ---------------------------------------------------------------- 微信公众号
+    # 与「服务号」共用 97 项规则库，只有措辞差异：封面「XXX 公众号」、
+    # 2.1 表头「公众号基本信息」、概述条目结尾「；公众号」。
+    "gzghao": {
+        "platform_word": "公众号",
+        "app_type": "微信公众号",
+        "overview_suffix": "公众号",
+        "cover_placeholders": ("XXX 公众号", "XXX 服务号"),
+        "info_heading": "2.1 公众号基本信息",
+        "info_rows": [
+            ("公众号名称", "name"),
+            ("类型", "type"),
+            ("微信号", "wechat_id"),
+            ("原始ID", "raw_id"),
+            ("认证主题", "cert_subject"),
+            ("账号类型", "account_type"),
+        ],
+        "text_subs": (),
+        "report_title": "{name}个人信息合规报告",
+        "overview_product": "{name}",
+        "xlsx_problem_type_suffix": "",
+        "xlsx_item_col": "no",
+        "policies_extra": [],
+        "policies_drop": [],
+    },
+
+    # ---------------------------------------------------------------- 小程序
+    # 182 项规则库。封面「XXX 小程序」，2.1 表 6 行（软件名称/类型/包名/
+    # 软件大小/软件版本/签名信息），3.1 说明段措辞用「小程序」。
+    "miniapp": {
+        "platform_word": "小程序",
+        "app_type": "微信小程序",
+        "overview_suffix": "小程序",
+        "cover_placeholders": ("XXX 小程序",),
+        "info_heading": "2.1 应用基本信息",
+        "info_rows": [
+            ("软件名称", "name"),
+            ("类型", "type"),
+            ("包名", "package_name"),
+            ("软件大小", "app_size"),
+            ("软件版本", "version"),
+            ("签名信息", "signature"),
+        ],
+        "text_subs": (),
+        "report_title": "{name}个人信息合规报告",
+        "overview_product": "{name}",
+        "xlsx_problem_type_suffix": "",
+        "xlsx_item_col": "no",
+        "policies_extra": [],
+        "policies_drop": [],
+    },
+
+    # ---------------------------------------------------------------- 鸿蒙元服务
+    "harmony": {
+        "platform_word": "鸿蒙元服务",
+        "app_type": "鸿蒙元服务",
+        "overview_suffix": "鸿蒙元服务",
+        "cover_placeholders": ("XXX 鸿蒙元服务", "XXX 元服务", "XXX 小程序"),
+        "info_heading": "2.1 应用基本信息",
+        "info_rows": [
+            ("软件名称", "name"),
+            ("类型", "type"),
+            ("包名", "package_name"),
+            ("软件大小", "app_size"),
+            ("软件版本", "version"),
+            ("签名信息", "signature"),
+        ],
+        "text_subs": (),
+        "report_title": "{name}个人信息合规报告",
+        "overview_product": "{name}",
+        "xlsx_problem_type_suffix": "",
+        "xlsx_item_col": "no",
+        "policies_extra": [],
+        "policies_drop": [],
+    },
+
+    # ---------------------------------------------------------------- APP
+    # 184 项规则库。3.1 说明段用「应用」，报告标题写「个人信息合规报告」。
+    "app": {
+        "platform_word": "应用",
+        "app_type": "Android",
+        "overview_suffix": "APP",
+        "cover_placeholders": ("XXX APP", "XXX 应用"),
+        "info_heading": "2.1 应用基本信息",
+        "info_rows": [
+            ("软件名称", "name"),
+            ("类型", "type"),
+            ("包名", "package_name"),
+            ("软件大小", "app_size"),
+            ("软件版本", "version"),
+            ("签名信息", "signature"),
+        ],
+        "text_subs": (),
+        "report_title": "{name}个人信息合规报告",
+        "overview_product": "{name}",
+        "xlsx_problem_type_suffix": "",
+        "xlsx_item_col": "no",
+        "policies_extra": [],
+        "policies_drop": [],
+    },
+}
+
+
+def get_profile(platform: str) -> Dict:
+    return PLATFORM_PROFILES[platform]
+
+
+# ---------------------------------------------------------------------------
+# 小工具
+# ---------------------------------------------------------------------------
+
+# python-docx 的 `Paragraph.style` 每次都会去 styles 部件里做一次 xpath + default_for 枚举转换，
+# 一次报告构建里会被调用上万次（实测 0.33s / 总 0.70s）。样式名其实就写在 pPr/pStyle/@w:val 上，
+# 直接读属性即可绕开整条链。查不到 pStyle 时回退到 python-docx（少数继承默认样式的段落）。
+_STYLE_MAP = {}
+_PSTYLE = qn("w:pStyle")
+_VAL = qn("w:val")
+
+
+def _style_name(el, doc) -> str:
+    pPr = el.find(qn("w:pPr"))
+    if pPr is not None:
+        ps = pPr.find(_PSTYLE)
+        if ps is not None:
+            sid = ps.get(_VAL)
+            if sid:
+                # 用 style_id → name 的一次性映射，避免每次 lookup 触发 xpath（也避开弃用告警）
+                m = _STYLE_MAP.get(id(doc))
+                if m is None:
+                    m = {}
+                    try:
+                        for st in doc.styles:
+                            m[st.style_id] = st.name
+                    except Exception:
+                        pass
+                    _STYLE_MAP[id(doc)] = m
+                return m.get(sid) or sid
+    try:
+        return Paragraph(el, doc).style.name or ""
+    except Exception:
+        return ""
+
+
+def _body_children(doc):
+    return list(doc.element.body.iterchildren())
+
+
+def _is_p(el):
+    return el.tag == qn("w:p")
+
+
+def _is_tbl(el):
+    return el.tag == qn("w:tbl")
+
+
+def _para_text(el, doc):
+    return Paragraph(el, doc).text
+
+
+def _set_runs_text(p_el, doc, text):
+    """把段落内容替换成单个 run，保留原首个 run 的 rPr。"""
+    runs = p_el.findall(qn("w:r"))
+    if not runs:
+        par = Paragraph(p_el, doc)
+        par.add_run(text)
+        return
+    first = runs[0]
+    for r in runs[1:]:
+        p_el.remove(r)
+    for t in first.findall(qn("w:t")):
+        first.remove(t)
+    t = etree.SubElement(first, qn("w:t"))
+    t.text = text
+    t.set(qn("xml:space"), "preserve")
+
+
+def _set_cell_text(cell, text, keep_style_para=True):
+    """把单元格文本替换为 text，保留第一段的格式。支持 \n 分段。"""
+    lines = str(text).split("\n")
+    first_p = cell.paragraphs[0]
+    # 删除多余段落
+    for p in cell.paragraphs[1:]:
+        p._p.getparent().remove(p._p)
+    # 不用 `run.text = ...`：它每次都要跑 xpath 找 w:t、再经过枚举转换，
+    # 97 项 × 5 行 × 每行若干段落，累计是导出耗时的大头。直接操作 lxml 元素。
+    _set_paragraph_text(first_p._p, lines[0])
+    for extra in lines[1:]:
+        newp = copy.deepcopy(first_p._p)
+        first_p._p.getparent().append(newp)
+        _set_paragraph_text(newp, extra)
+
+
+def _set_paragraph_text(p_el, text):
+    """把段落第一段文字设为 text，删除其余 run；段落无 run 时补一个。"""
+    runs = p_el.findall(qn("w:r"))
+    if not runs:
+        r = etree.SubElement(p_el, qn("w:r"))
+        runs = [r]
+    first = runs[0]
+    for r in runs[1:]:
+        p_el.remove(r)
+    for child in list(first):
+        first.remove(child)          # 清掉旧 w:t / 图片引用等
+    t = etree.SubElement(first, qn("w:t"))
+    t.text = text if text else ""
+    t.set(qn("xml:space"), "preserve")
+
+
+def _clear_runs_except_first(par):
+    runs = par.runs
+    for r in runs[1:]:
+        r._element.getparent().remove(r._element)
+
+
+def _find_para(doc, predicate, start=0):
+    """返回第一个满足 predicate(Paragraph) 的 body 元素索引。"""
+    kids = _body_children(doc)
+    for i in range(start, len(kids)):
+        el = kids[i]
+        if _is_p(el):
+            if predicate(Paragraph(el, doc)):
+                return i
+    return -1
+
+
+def _make_overview_item_para(guide_el, doc, text_main, text_suffix):
+    """生成「一、检测概述」里的问题罗列条目。
+
+    这里**故意用正文样式，不用标题**。早先为了和旧报告逐字节对齐，条目抄成了
+    Heading 5（pStyle=8），结果这些罗列项会进 Word 导航窗格和自动目录，把概述区
+    撑成一棵标题树 —— 那只是旧模板的写法问题，不是想要的效果。
+
+    做法：拿引导段（'隐私政策文本问题：'，样式「正文（首行缩进2字符）」）当模板，
+    清空文字后重建成 2 个 run（主体 + '；平台'），保留 numId=16 的列表符号与悬挂缩进。
+    """
+    new = copy.deepcopy(guide_el)
+    for r in new.findall(qn("w:r")):
+        new.remove(r)
+
+    old_pPr = new.find(qn("w:pPr"))
+    if old_pPr is not None:
+        new.remove(old_pPr)
+    # pPr 子元素必须按 OOXML schema 顺序：pStyle → numPr → ind → rPr
+    pPr = etree.Element(qn("w:pPr"))
+    new.insert(0, pPr)
+
+    pStyle = etree.SubElement(pPr, qn("w:pStyle"))
+    pStyle.set(qn("w:val"), OVERVIEW_ITEM_STYLE_ID)
+
+    numPr = etree.SubElement(pPr, qn("w:numPr"))
+    ilvl = etree.SubElement(numPr, qn("w:ilvl"))
+    ilvl.set(qn("w:val"), "0")
+    numId = etree.SubElement(numPr, qn("w:numId"))
+    numId.set(qn("w:val"), "16")
+
+    # 正文样式自带首行缩进 2 字符，列表项要改回悬挂缩进，否则符号与文字错位
+    ind = etree.SubElement(pPr, qn("w:ind"))
+    for k, v in (("w:left", "425"), ("w:leftChars", "0"), ("w:hanging", "425"),
+                 ("w:firstLine", "0"), ("w:firstLineChars", "0")):
+        ind.set(qn(k), v)
+
+    rPr = etree.SubElement(pPr, qn("w:rPr"))
+    rFonts = etree.SubElement(rPr, qn("w:rFonts"))
+    for a in ("w:hint", "w:ascii", "w:hAnsi", "w:eastAsia", "w:cs"):
+        rFonts.set(qn(a), "eastAsia" if a == "w:hint" else "仿宋")
+    lang = etree.SubElement(rPr, qn("w:lang"))
+    lang.set(qn("w:eastAsia"), "zh-CN")
+    sz = etree.SubElement(rPr, qn("w:sz"))
+    sz.set(qn("w:val"), "24")
+
+    for txt in (text_main, text_suffix):
+        run = etree.SubElement(new, qn("w:r"))
+        run_rPr = etree.SubElement(run, qn("w:rPr"))
+        rfonts = etree.SubElement(run_rPr, qn("w:rFonts"))
+        for a in ("w:hint", "w:ascii", "w:hAnsi", "w:eastAsia", "w:cs"):
+            rfonts.set(qn(a), "eastAsia" if a == "w:hint" else "仿宋")
+        szr = etree.SubElement(run_rPr, qn("w:sz"))
+        szr.set(qn("w:val"), "24")
+        t = etree.SubElement(run, qn("w:t"))
+        t.text = txt
+        t.set(qn("xml:space"), "preserve")
+    return new
+
+
+# ---------------------------------------------------------------------------
+# 主流程
+# ---------------------------------------------------------------------------
+
+class ReportBuilder:
+    def __init__(self, platform: str = "weixin", template: Optional[str] = None):
+        self.platform = platform
+        self.profile = get_profile(platform)
+        # 平台专属模板优先；显式传 template 时以参数为准
+        self.template = template or template_paths(platform)[0]
+        if not os.path.exists(self.template):
+            raise FileNotFoundError("找不到报告模板：" + self.template)
+
+    def build(self, out_path: str, findings, rules_by_no: Dict, info: Dict,
+              product_name: str = "") -> str:
+        """findings: List[Finding]（97 项）；rules_by_no: 编号→Rule；info: 2.1 表内容。"""
+        shutil.copyfile(self.template, out_path)
+        doc = docx.Document(out_path)
+
+        p = self.profile
+        name = product_name or info.get("name") or "XXX"
+        self._build_cover(doc, name, p)
+        self._build_overview(doc, findings, rules_by_no, name, p)
+        self._build_info_table(doc, info, p)
+        self._build_toc(doc, p)
+        self._build_range_section(doc, p, name)
+        self._build_policies(doc, p)
+        self._build_summary_table(doc, findings, rules_by_no)
+        self._build_details(doc, findings, rules_by_no)
+
+        doc.save(out_path)
+        return out_path
+
+    # -- 封面 ------------------------------------------------------------
+    def _build_cover(self, doc, name, p):
+        """封面标题 = 检测对象名称（通常已经含应用类型）。
+
+        之前这里拼的是 name + app_type，用户把完整名称填进检测对象
+        时就会重复一遍应用类型。检测对象名称本身就是完整的展示名，
+        直接用它即可。
+        """
+        placeholders = p.get("cover_placeholders") or ("XXX 服务号", "XXX 公众号")
+        for el in _body_children(doc)[:40]:
+            if _is_p(el):
+                par = Paragraph(el, doc)
+                if par.text.strip() in placeholders:
+                    _set_runs_text(el, doc, name)
+                    break
+
+    # -- 一、检测概述 ----------------------------------------------------
+    def _build_overview(self, doc, findings, rules_by_no, name, p):
+        kids = _body_children(doc)
+
+        # 1) 计数段 '本次对XXX公众号进行个人信息合规检测，共发现0个…'
+        cnt_idx = _find_para(doc, lambda par: "共发现" in par.text and "问题如下" in par.text)
+        if cnt_idx < 0:
+            raise RuntimeError("模板里找不到概述计数段")
+        offenders = [f for f in findings if f.conclusion == NONCONFORM]
+        n_issue = sum(1 for f in offenders if rules_by_no[f.no].priority == PRIO_ISSUE)
+        n_suggest = sum(1 for f in offenders if rules_by_no[f.no].priority == PRIO_SUGGEST)
+        new_cnt = "本次对%s进行个人信息合规检测，共发现%d个问题点，%d个检测项分类问题项，%d个检测项分类建议项，问题如下：" % (
+            p["overview_product"].format(name=name), len(offenders), n_issue, n_suggest)
+        _set_runs_text(kids[cnt_idx], doc, new_cnt)
+
+        # 2) 概述条目：按三个分类插入
+        guide_map = [(CAT_POLICY, "隐私政策文本问题"),
+                     (CAT_APP, "应用功能设计问题"),
+                     (CAT_OTHER, "其他要求问题")]
+
+        guide_els = {}
+        for i in range(cnt_idx, len(kids)):
+            el = kids[i]
+            if _is_p(el):
+                t = Paragraph(el, doc).text.strip()
+                for cat, g in guide_map:
+                    if t.startswith(g):
+                        guide_els[cat] = el
+        if len(guide_els) != 3:
+            raise RuntimeError("模板里概述引导段不完整，找到 %d 个" % len(guide_els))
+
+        # 条目格式以「隐私政策文本问题：」引导段为样板（正文样式 + 符号列表），
+        # 不再借用详情区的 Heading 5 —— 概述罗列项不该是标题。
+        tmpl_item = guide_els[CAT_POLICY]
+
+        end_idx = _find_chapter(doc, "info")
+        if end_idx < 0:
+            raise RuntimeError("模板里找不到「检测信息」章节标题")
+        end_el = kids[end_idx]
+
+        # 3) 清空三个引导段之间的全部内容（保留 guide2/guide3 自身）
+        start_el = guide_els[CAT_POLICY]
+        keep_guide = {id(guide_els[CAT_APP]), id(guide_els[CAT_OTHER])}
+        removing = False
+        for el in list(_body_children(doc)):
+            if el is start_el:
+                removing = True
+                continue
+            if el is end_el:
+                break
+            if removing and id(el) not in keep_guide:
+                el.getparent().remove(el)
+
+        # 4) 逐分类插入条目 + 尾部空段
+        suffix = "；" + p["overview_suffix"]
+        for cat, _ in guide_map:
+            g_el = guide_els[cat]
+            prev = g_el
+            for f in offenders:
+                rule = rules_by_no[f.no]
+                if rule.category != cat:
+                    continue
+                main = "%s%s（%s）" % (f.no, rule.title, rule.priority)
+                new_el = _make_overview_item_para(tmpl_item, doc,
+                                                  _sub_platform(p, main), suffix)
+                prev.addnext(new_el)
+                prev = new_el
+
+        # 5) 参考产出里条目之间没有空段，只在最后（'其他要求问题：' 之后）留 2 个空段
+        node = guide_els[CAT_OTHER]
+        while node.getnext() is not None and node.getnext() is not end_el:
+            node = node.getnext()
+        for _ in range(2):
+            blank = copy.deepcopy(guide_els[CAT_OTHER])
+            for r in blank.findall(qn("w:r")):
+                blank.remove(r)
+            node.addnext(blank)
+            node = blank
+
+    # -- 二、2.1 基本信息表 ----------------------------------------------
+    def _build_info_table(self, doc, info, p):
+        idx = _find_para(doc, lambda par: par.text.strip().startswith("2.1"))
+        if idx < 0:
+            raise RuntimeError("模板里找不到 2.1 标题")
+        # 标题文字按平台改
+        _set_runs_text(_body_children(doc)[idx], doc, p["info_heading"])
+
+        kids = _body_children(doc)
+        tbl_el = None
+        for i in range(idx, len(kids)):
+            if _is_tbl(kids[i]):
+                tbl_el = kids[i]
+                break
+        if tbl_el is None:
+            raise RuntimeError("2.1 标题后找不到表格")
+        tbl = Table(tbl_el, doc)
+
+        wanted = p["info_rows"]
+        # 模板固定 6 行；支付宝只要 4 行 → 删多余行
+        while len(tbl.rows) > len(wanted):
+            tr = tbl.rows[-1]._tr
+            tr.getparent().remove(tr)
+        while len(tbl.rows) < len(wanted):
+            tbl_el.append(copy.deepcopy(tbl.rows[-1]._tr))
+
+        for r, (label, key) in zip(tbl.rows, wanted):
+            _set_cell_text(r.cells[0], label)
+            _set_cell_text(r.cells[1], str(info.get(key, "") or ""))
+
+    # -- 目录（TOC 缓存条目） -------------------------------------------
+    def _build_toc(self, doc, p):
+        """把目录里那条 '2.1 应用基本信息' 缓存文本改成平台实际标题。
+
+        Word 的目录是域（TOC field）的**缓存结果**：正文标题改了，目录里那行不会
+        自动跟着变，除非在 Word 里按 F9 更新。模板正文标题是「2.1 公众号基本信息」，
+        而目录缓存却写着「2.1 应用基本信息」—— 旧模板自己的错。这里顺手对齐，
+        免得导出的报告目录与正文标题不一致。
+        """
+        old = "2.1 应用基本信息"
+        new = p["info_heading"]
+        if old == new:
+            return
+        for t in doc.element.body.iter(qn("w:t")):
+            if t.text and old in t.text:
+                t.text = t.text.replace(old, new)
+        # 页码也是缓存值，正文一变就对不上；让 Word 打开时自动刷新域。
+        # CT_Settings 是 sequence：updateFields 必须排在 footnotePr/compat/rsids 等
+        # **之前**，乱插会被 Word 判定文档损坏。
+        settings = doc.settings.element
+        if settings.find(qn("w:updateFields")) is None:
+            upd = etree.Element(qn("w:updateFields"))
+            upd.set(qn("w:val"), "true")
+            later = {qn("w:hdrShapeDefaults"), qn("w:footnotePr"), qn("w:endnotePr"),
+                     qn("w:compat"), qn("w:docVars"), qn("w:rsids"),
+                     qn("w:mathPr"), qn("w:themeFontLang"), qn("w:clrSchemeMapping")}
+            anchor = None
+            for child in settings:
+                if child.tag in later:
+                    anchor = child
+                    break
+            if anchor is None:
+                settings.append(upd)
+            else:
+                anchor.addprevious(upd)
+
+    # -- 三、3.1 检测范围说明段 -----------------------------------------
+    def _build_range_section(self, doc, p, name):
+        idx = _find_para(doc, lambda par: par.text.strip().startswith("3.1"))
+        if idx < 0:
+            return
+        kids = _body_children(doc)
+        for i in range(idx + 1, len(kids)):
+            el = kids[i]
+            if _is_p(el):
+                par = Paragraph(el, doc)
+                if par.text.strip().startswith("本次") and "合规评估将依据" in par.text:
+                    t = par.text
+                    w = p["platform_word"]
+                    # 模板源文可能是"公众号"（旧版）或已是"服务号"（2026-11 新版），
+                    # 两个词都归一到当前平台词
+                    t = t.replace("公众号", w).replace("服务号", w)
+                    _set_runs_text(el, doc, t)
+                    break
+
+    # -- 3.2 法规清单 ---------------------------------------------------
+    def _build_policies(self, doc, p):
+        idx = _find_para(doc, lambda par: par.text.strip().startswith("3.2"))
+        if idx < 0:
+            return
+        kids = _body_children(doc)
+        # '3.2检测依据' 之后先是一个 Normal 说明段「凡是不注日期的引用文件…」，
+        # 然后才是连续的「列表段落1」法规清单。所以不能一遇到非列表段就停：
+        # 要先跳过前置说明段，找到第一条列表段落，再收集连续的那一批。
+        entries = []
+        started = False
+        for i in range(idx + 1, len(kids)):
+            el = kids[i]
+            if not _is_p(el):
+                if started:
+                    break
+                continue
+            par = Paragraph(el, doc)
+            if _style_name(par._p if hasattr(par, "_p") else par, doc) == "列表段落1":
+                started = True
+                entries.append(el)
+            elif started:
+                break
+        if not entries:
+            return
+        drop = set(p.get("policies_drop") or [])
+        extra = p.get("policies_extra") or []
+        # 删除需剔除的条目
+        kept = []
+        for el in entries:
+            t = Paragraph(el, doc).text.strip()
+            if t in drop:
+                el.getparent().remove(el)
+            else:
+                kept.append(el)
+        # 追加平台专有条目（复制最后一条的格式）
+        last = kept[-1] if kept else entries[-1]
+        prev = last
+        for txt in extra:
+            new = copy.deepcopy(last)
+            _set_runs_text(new, doc, txt)
+            prev.addnext(new)
+            prev = new
+
+    # -- 检测结果汇总表 --------------------------------------------------
+    def _build_summary_table(self, doc, findings, rules_by_no):
+        idx = _find_chapter(doc, "summary")
+        if idx < 0:
+            raise RuntimeError("模板里找不到「检测结果汇总」标题")
+        kids = _body_children(doc)
+        tbl_el = None
+        for i in range(idx, len(kids)):
+            if _is_tbl(kids[i]):
+                tbl_el = kids[i]
+                break
+        if tbl_el is None:
+            raise RuntimeError("「检测结果汇总」后找不到表格")
+        tbl = Table(tbl_el, doc)
+
+        cats = [(CAT_POLICY, "隐私政策文本"), (CAT_APP, "应用功能设计"), (CAT_OTHER, "其他问题")]
+        counts = {}
+        for cat, _ in cats:
+            counts[cat] = {"n": 0, "issue": 0, "suggest": 0}
+        for f in findings:
+            if f.conclusion != NONCONFORM:
+                continue
+            rule = rules_by_no[f.no]
+            c = counts.get(rule.category)
+            if c is None:
+                c = counts[CAT_OTHER]
+            c["n"] += 1
+            if rule.priority == PRIO_ISSUE:
+                c["issue"] += 1
+            else:
+                c["suggest"] += 1
+
+        # 表结构：表头 + 3 分类行 + 合计行
+        rows = tbl.rows
+        assert len(rows) >= 5, "汇总表应为 5 行，实际 %d" % len(rows)
+        total = {"n": 0, "issue": 0, "suggest": 0}
+        for (cat, label), row in zip(cats, rows[1:4]):
+            c = counts[cat]
+            # 序号列保持模板原有的 1/2/3
+            _set_cell_text(row.cells[1], label)
+            _set_cell_text(row.cells[2], str(c["n"]))
+            _set_cell_text(row.cells[3], str(c["issue"]))
+            _set_cell_text(row.cells[4], str(c["suggest"]))
+            for k in total:
+                total[k] += c[k]
+        row = rows[4]
+        _set_cell_text(row.cells[0], "")
+        _set_cell_text(row.cells[1], "合计")
+        _set_cell_text(row.cells[2], str(total["n"]))
+        _set_cell_text(row.cells[3], str(total["issue"]))
+        _set_cell_text(row.cells[4], str(total["suggest"]))
+
+    # -- 五、检测详情 ----------------------------------------------------
+    def _build_details(self, doc, findings, rules_by_no):
+        start = _find_chapter(doc, "details")
+        if start < 0:
+            raise RuntimeError("模板里找不到「检测详情」章节标题")
+        kids = _body_children(doc)
+
+        # 5.8.5 这类组级标题（Heading 3/4）也带平台词，按 profile 统一措辞。
+        for el in kids[start:]:
+            if not _is_p(el):
+                continue
+            st = _style_name(el, doc)
+            if st in ("Heading 3", "Heading 4"):
+                t = Paragraph(el, doc).text
+                t2 = _sub_platform(self.profile, t)
+                if t2 != t:
+                    _set_runs_text(el, doc, t2)
+
+        # 收集 (p_el, tbl_el) 对
+        items = []
+        i = start
+        while i < len(kids):
+            el = kids[i]
+            if _is_p(el) and _style_name(el, doc) == "Heading 5":
+                # 找随后的表
+                j = i + 1
+                tbl_el = None
+                while j < len(kids):
+                    if _is_tbl(kids[j]):
+                        tbl_el = kids[j]
+                        break
+                    if _is_p(kids[j]) and _style_name(kids[j], doc).startswith("Heading"):
+                        break
+                    j += 1
+                items.append((el, tbl_el))
+                i = j + 1
+            else:
+                i += 1
+
+        if len(items) != len(findings):
+            raise RuntimeError("模板检测项 %d 个，结果 %d 个，不匹配" % (len(items), len(findings)))
+
+        for (p_el, tbl_el), f in zip(items, findings):
+            rule = rules_by_no[f.no]
+            self._set_item_heading(p_el, doc, rule, f)
+            if tbl_el is None:
+                continue
+            tbl = Table(tbl_el, doc)
+            self._fill_item_table(tbl, rule, f)
+
+    def _set_item_heading(self, p_el, doc, rule, f):
+        """Heading5 段落整体重写为 '{编号}{空格?}{标题}（结论）（优先级）'。
+
+        模板里 Heading5 的编号不是 Word 自动编号（numId=0），而是**字面文本**，
+        且 run 切分极不均匀（实测 1~13 个），例如：
+          ['5.1.1.', '2', ' 公众号隐私政策无法正常访问', '（', '符合', '）', '（问题项）']       # 7 个
+          ['5.2.', '7', '.1未在用户知情的情况下主动触发敏感功能', '（', '符合', '）（', '建议项', '）']  # 编号被切成 3 段
+          ['5.1.2.1未声明公众号运营者的基本情况（符合）（建议项）']                              # 1 个！
+        所以不能保留「前 N 个 run 作编号」—— 5.2.7 这种会把 '.1' 丢掉。
+        正确做法：整段重写，只保留第一个 run 的 rPr，并沿用模板原有的「编号后有无空格」风格。
+        """
+        # 待核实项按「待人工核实」写进标题（导出的初稿给用户拿着去实测/截图）；
+        # 对立项收口后的「不适用」也如实写。不再把这两种状态兜底成（符合）。
+        disp = {PENDING: "待人工核实", NA: "不适用"}.get(f.conclusion, f.conclusion)
+        tail = "%s（%s）（%s）" % (rule.title, disp, rule.priority)
+
+        orig = Paragraph(p_el, doc).text
+        m = re.match(r"^\s*5(?:\.\d+)+(\s*)", orig)
+        lead = m.group(1) if m else ""
+        _set_runs_text(p_el, doc, f.no + lead + _sub_platform(self.profile, tail))
+
+    def _fill_item_table(self, tbl, rule, f):
+        """5x2 表：要求 / 分类 / 标准规范 / 测试过程 / 整改建议"""
+        rows = tbl.rows
+        if len(rows) < 5:
+            return
+        sub = lambda s: _sub_platform(self.profile, s)
+        # 前 3 行用规则库文本（统一平台措辞），只做空格归一
+        _set_cell_text(rows[0].cells[1], sub(_clean(rule.requirement)))
+        _set_cell_text(rows[1].cells[1], sub(_clean(rule.classification)))
+        _set_cell_text(rows[2].cells[1], sub(_clean(rule.standard)))
+        _set_cell_text(rows[3].cells[1], sub((f.process or "").strip()))
+        _set_cell_text(rows[4].cells[1], sub((f.advice or "无").strip()))
+
+
+def _run_text(r) -> str:
+    return "".join(t.text or "" for t in r.findall(qn("w:t")))
+
+
+def _clean(s: str) -> str:
+    """把模板里的不间断空格保留原样（模板本身保留了 \xa0）。"""
+    return s or ""
+
+
+def _sub_platform(p, s: str) -> str:
+    """按 profile 的 text_subs 统一平台措辞（公众号/服务号 → 当前平台词）。"""
+    for old, new in p.get("text_subs") or ():
+        if old and old in s:
+            s = s.replace(old, new)
+    return s

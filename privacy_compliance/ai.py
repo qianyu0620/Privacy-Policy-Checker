@@ -1,0 +1,585 @@
+# -*- coding: utf-8 -*-
+"""AI 语义研判：用 DeepSeek 的 OpenAI 兼容接口逐项判断隐私政策是否满足检测要求。
+
+为什么需要它
+------------
+关键词规则引擎（privacy_compliance/engine.py）只能回答「政策里有没有出现这个词」，
+判得出「未提及定向推送」，判不出「提了但说得不完整」「提了但自相矛盾」。
+真实报告里最费时间的正是后者——需要读懂整段话再下结论。
+所以这里把每条检测要求连同**政策里最相关的原文片段**一起送给大模型，
+让它按合规审查的思路给出 符合 / 不符合 / 待核实 三态结论和一句可入报告的理由。
+
+三条硬约束（对应报告里实际会遇到的情况）
+----------------------------------------
+1. **能判的只有文本**。功能行为（是否频繁弹窗、是否后台采集）和网络行为
+   （SDK 实际传了什么）模型看不到，必须让用户实测/抓包。这类项强制返回
+   「待核实」并写清「要测什么、要抓什么」，绝不臆造「符合」。
+2. **报告要能直接引用**。返回的 reason 组织成陈述句，拼上固定前缀即成为
+   「测试过程」单元格的正文，不需要人工再改一遍语序。
+3. **AI 挂掉不能毁掉整次分析**。任何网络/鉴权/解析失败都降级为规则引擎的
+   初判结果，并在 note 里标记 ai-fallback，用户能一眼看出哪些没走 AI。
+
+只用标准库 urllib，不引入 requests / openai SDK——这个工具要能在 DSH 自带的
+Python 运行时里原地跑起来，不让用户装依赖。
+"""
+import hashlib
+import json
+import re
+import sys
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from typing import Callable, Dict, Iterable, List, Optional
+
+from .model import (Check, Finding, Rule, CONFORM, NONCONFORM, PENDING,
+                    PRIO_ISSUE, PRIO_SUGGEST)
+
+DEFAULT_BASE_URL = "https://api.deepseek.com"
+DEFAULT_MODEL = "deepseek-chat"
+
+# 每批送几条检测项。8 条 ≈ 输入 3~5 千 token，输出 1 千以内：
+# 再大容易出现模型把相邻项的理由串味，再小则调用次数和费用都不划算。
+# 批次大小与并发数直接决定端到端耗时：97 项里有 76 项要送 AI，
+# 8/4 会拆成 10 批、跑 3 轮；16/8 只要 5 批、1 轮。实测单批提示 ≈9K token、
+# 输出 ≈1.5K token，仍在 4096 输出上限内，且远低于上下文窗口。
+BATCH_SIZE = 16
+
+# 只做文本判断时给模型的措辞。功能类/抓包类的判据在这里显式划清边界。
+SYSTEM_PROMPT = """你是一名个人信息保护合规检测工程师，正在对一份隐私政策做文本合规审查。
+
+你会收到若干条「检测项」，每条包含：编号、标题、检测要求、检测标准规范、整改优先级，
+以及我从这份隐私政策里检索到的**相关政策原文片段**。
+
+请对每一条独立判断，结论只能是以下三者之一：
+
+1. 「符合」——政策原文**明确、完整**地载明了该检测要求的内容。原文必须能直接支撑结论，
+   不能靠推测、不能靠"行业惯例通常如此"。若只是沾边、只提了半句、或说的和要求的不是
+   一回事，就不能判符合。
+
+2. 「不符合」——政策原文**缺失**该要求的内容，或所载明的内容与该要求**相矛盾/不完整**。
+   例如要求"应说明关闭个性化推送的方式"，原文只写了"我们会向您推荐可能感兴趣的内容"
+   而没有任何关闭途径，则判不符合。
+
+3. 「待核实」——该检测项的成立**取决于实际功能行为或网络行为**，仅凭文本无法判定。
+   例如"是否频繁弹窗索要授权""拒绝后是否仍后台采集""SDK 实际向哪些地址传输了什么"
+   "消息推送一天发几条""客诉电话能否接通"。这类一律判待核实，并在理由里写清
+   **具体要测什么功能、抓什么包**，不要因为文本里写了就当符合。
+
+判断纪律：
+- 宁严勿宽。证据不足就是不符合或待核实，不要为了凑"符合"而牵强解读。
+- 证据必须落在政策原文上。回复里的 evidence 要摘录原文，不要自己重写。
+- reason 写成一句通顺的**陈述句**，说清"政策里写了什么/没写什么"，20~120 字。
+  不要出现"我认为""根据以上分析""综上所述"这类废话。
+- advice 只对「不符合」和「待核实」填写，是要写进整改建议栏的可执行动作，
+  例如"应在隐私政策第四部分补充说明关闭个性化推送的具体路径"；「符合」填"无"。
+- confidence 是 0~1 的小数，表示你对该结论的把握。证据弱就给低分。"""
+
+# 宽松档的判定纪律。宽松档不是"放宽到什么都算符合"——只有两种情形才算「不符合」：
+# 这件事政策里**完全没提**，或者提了但**前后自相矛盾**。「提了但不够细/不够精确」放行。
+# 之所以必须另写一段而不是改几个字：模型被要求"宁严勿宽"时会本能地挑刺，
+# 宽松档下必须显式告诉它"挑刺不算问题"，否则两档的 AI 结果几乎没有差别。
+LENIENT_PROMPT = """你是一名个人信息保护合规检测工程师，正在用**宽松口径**对一份隐私政策做文本合规审查。
+
+本次口径与严格口径的唯一区别：只把下面两种情形判为「不符合」——
+1. 该检测要求指向的事情，政策通篇**完全没提**（一个字都没有）；
+2. 政策提了，但所载内容与该要求**相互矛盾**，或前后不一致（例如一边声明"不与第三方共享"，
+   一边在 SDK 清单里写明"SDK 方使用"）。
+
+除此之外，「提了但不够详细」「有说明但未逐项列明」「未单列专门章节」一律判「符合」，
+不要因为表述不够精确而挑刺——这是宽松口径存在的意义。
+其余规则（三态定义、待核实边界、evidence 必须摘原文、reason 20~120 字陈述句、
+advice 只对不符合/待核实填写、confidence 给分）与严格口径完全相同。"""
+
+
+class AiError(Exception):
+    """AI 调用失败（网络 / 鉴权 / 返回不可解析）。调用方负责降级。"""
+
+
+# ---------------------------------------------------------------------------
+# 客户端
+# ---------------------------------------------------------------------------
+
+class DeepSeekClient:
+    """极简 OpenAI 兼容客户端。只实现这一个用例需要的部分。"""
+
+    def __init__(self, api_key: str, base_url: str = DEFAULT_BASE_URL,
+                 model: str = DEFAULT_MODEL, timeout: int = 120):
+        if not api_key:
+            raise AiError("未提供 API Key")
+        self.api_key = api_key.strip()
+        self.base_url = (base_url or DEFAULT_BASE_URL).rstrip("/")
+        self.model = model or DEFAULT_MODEL
+        self.timeout = timeout
+        self.last_usage = {}
+
+    def chat(self, messages: List[Dict], temperature: float = 0.0,
+             max_tokens: int = 4096, json_mode: bool = True) -> str:
+        """一次对话补全，返回 message.content 文本。"""
+        url = self.base_url + "/chat/completions"
+        payload = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": False,
+        }
+        if json_mode:
+            # DeepSeek 支持 response_format，能显著降低"模型在 JSON 前后加废话"的概率
+            payload["response_format"] = {"type": "json_object"}
+
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            url, data=body, method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": "Bearer " + self.api_key,
+                "Accept": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                raw = resp.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", "replace")
+            except Exception:
+                pass
+            raise AiError("HTTP %s：%s" % (exc.code, (detail or str(exc))[:500]))
+        except urllib.error.URLError as exc:
+            raise AiError("网络错误：%s" % (str(exc.reason)[:300],))
+        except Exception as exc:
+            raise AiError("请求失败：%s" % (str(exc)[:300],))
+
+        try:
+            data = json.loads(raw)
+        except Exception:
+            raise AiError("响应不是合法 JSON：%s" % raw[:500])
+
+        if isinstance(data, dict) and data.get("error"):
+            raise AiError("上游返回错误：%s" % str(data["error"])[:500])
+        try:
+            content = data["choices"][0]["message"]["content"]
+        except Exception:
+            raise AiError("响应缺少 choices[0].message.content：%s" % raw[:500])
+
+        usage = data.get("usage") or {}
+        self.last_usage = usage
+        return content or ""
+
+
+# ---------------------------------------------------------------------------
+# 检索政策原文
+# ---------------------------------------------------------------------------
+
+def _topic_terms(rule: Rule) -> List[str]:
+    """该项要拿去政策里检索的词。规则库的 topic 优先，标题里的实词兜底。"""
+    terms: List[str] = []
+    for t in getattr(rule, "topic", []) or []:
+        if t and t not in terms:
+            terms.append(t)
+    # 从标题里抠一些两字以上的实词补充（标题如"未提供退出或关闭个性化推送/定向营销的选项"）
+    for part in re.split(r"[、，,。的及与和/／\s（）()]+", rule.title or ""):
+        part = part.strip()
+        if len(part) >= 3 and part not in terms and len(terms) < 14:
+            terms.append(part)
+    return terms[:14]
+
+
+def _policy_context(policy, rule: Rule, max_snips: int = 6) -> str:
+    """取该项最相关的政策原文片段。
+
+    命中太少时退化为「章节标题 + 全文开头」，保证模型至少看到政策框架，
+    不至于拿着空上下文硬猜。
+    """
+    terms = _topic_terms(rule)
+    snips: List[str] = []
+    seen = set()
+    for t in terms:
+        for s in policy.find([t], window=140):
+            key = s[:40]
+            if key in seen:
+                continue
+            seen.add(key)
+            snips.append(s)
+            if len(snips) >= max_snips:
+                break
+        if len(snips) >= max_snips:
+            break
+
+    heads = [h for h in policy.headings if any(t[:2] in h for t in terms)][:5]
+    if not heads:
+        heads = policy.headings[:5]
+
+    lines = []
+    if heads:
+        lines.append("政策章节结构：" + "；".join(heads))
+    if snips:
+        for i, s in enumerate(snips, 1):
+            lines.append("原文%d：%s" % (i, s))
+    else:
+        # 一条都没命中：给模型看政策开头，让它自己判断"是不是压根没写"
+        lines.append("（未检索到与本题直接相关的段落，以下为政策开头供参考）")
+        lines.append(policy.full_text[:2500])
+    return "\n".join(lines)
+
+
+def _item_block(rule: Rule, ctx: str) -> str:
+    return (
+        "【%s】\n"
+        "标题：%s\n"
+        "检测要求：%s\n"
+        "检测标准规范：%s\n"
+        "整改优先级：%s\n"
+        "%s\n"
+    ) % (
+        rule.no, rule.title, (rule.requirement or "")[:400],
+        (rule.standard or "")[:400], rule.priority, ctx,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 提示词
+# ---------------------------------------------------------------------------
+
+def _user_prompt(policy, batch: List[Rule]) -> str:
+    head = (
+        "本次审查的隐私政策：《%s》。请对下面 %d 条检测项逐一给出结论。\n\n"
+        % ((policy.name if policy is not None else "") or "隐私政策", len(batch))
+    )
+    body = "\n".join(_item_block(r, _policy_context(policy, r)) for r in batch)
+    tail = (
+        "\n\n请只返回一个 JSON 对象，格式严格如下（不要加解释文字、不要用 markdown 代码块）：\n"
+        '{"items":[{"no":"检测项编号","conclusion":"符合|不符合|待核实",'
+        '"reason":"一句陈述句理由，20~120字","evidence":"政策原文摘录，不超过120字，没有就留空",'
+        '"advice":"不符合/待核实时的整改或实测建议；符合填无","confidence":0.8}]}\n'
+        "items 必须覆盖上面的全部 %d 条，编号不能改、不能漏。" % len(batch)
+    )
+    return head + body + tail
+
+
+# ---------------------------------------------------------------------------
+# 解析模型输出
+# ---------------------------------------------------------------------------
+
+_FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
+
+
+def _extract_json(text: str) -> Dict:
+    """从模型输出里抠出 JSON。
+
+    json_mode 已经要求纯 JSON，但仍会遇到 ```json 围栏或前后带一句客套话，
+    所以做两层兜底：先剥围栏，再取第一个 { 到最后一个 }。
+    """
+    text = (text or "").strip()
+    if not text:
+        raise AiError("模型返回空内容")
+    try:
+        return json.loads(text)
+    except Exception:
+        pass
+    m = _FENCE.search(text)
+    if m:
+        try:
+            return json.loads(m.group(1).strip())
+        except Exception:
+            pass
+    lo, hi = text.find("{"), text.rfind("}")
+    if lo >= 0 and hi > lo:
+        try:
+            return json.loads(text[lo:hi + 1])
+        except Exception:
+            pass
+    raise AiError("无法从模型输出解析 JSON：%s" % text[:400])
+
+
+_VALID = {CONFORM, NONCONFORM, PENDING}
+
+
+def _normalize_conclusion(v) -> str:
+    s = str(v or "").strip()
+    if s in _VALID:
+        return s
+    # 模型偶尔写英文或带前后缀
+    if any(k in s for k in ("不符合", "不合规", "未满足", "no", "fail")):
+        return NONCONFORM
+    if any(k in s for k in ("待核实", "需实测", "待确认", "unknown", "pend")):
+        return PENDING
+    if any(k in s for k in ("符合", "合规", "满足", "yes", "pass")):
+        return CONFORM
+    return PENDING
+
+
+def _process_text(conclusion: str, reason: str) -> str:
+    """把模型给的理由组织成报告「测试过程」里的一句话。
+
+    真实报告的句式是"经核查，隐私政策……"。模型偶尔已经自带这个开头，
+    这里避免叠成"经核查，隐私政策经核查，……"。
+    """
+    reason = re.sub(r"\s+", " ", (reason or "").strip())
+    reason = reason.rstrip("。") + "。" if reason else ""
+    if not reason:
+        reason = "未获取到有效说明。"
+
+    if conclusion == CONFORM:
+        if reason.startswith("经核查"):
+            return reason
+        for pfx in ("隐私政策", "政策", "该政策"):
+            if reason.startswith(pfx):
+                return "经核查，" + reason
+        return "经核查，隐私政策" + reason
+    if conclusion == NONCONFORM:
+        if reason.startswith("经核查"):
+            return reason
+        for pfx in ("隐私政策", "政策", "该政策"):
+            if reason.startswith(pfx):
+                return "经核查，" + reason
+        return "经核查，隐私政策" + reason
+    # 待核实
+    if reason.startswith("待人工实测核实"):
+        return reason
+    return "待人工实测核实：" + reason
+
+
+def _clip(s: str, n: int) -> str:
+    s = (s or "").strip()
+    return s if len(s) <= n else s[:n - 1] + "…"
+
+
+# ---------------------------------------------------------------------------
+# 批次研判
+# ---------------------------------------------------------------------------
+
+def _judge_batch(client: DeepSeekClient, policy, batch: List[Rule],
+                 standard: str = "strict") -> Dict[str, Dict]:
+    system = LENIENT_PROMPT if standard == "lenient" else SYSTEM_PROMPT
+    msgs = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": _user_prompt(policy, batch)},
+    ]
+    raw = client.chat(msgs)
+    data = _extract_json(raw)
+    items = data.get("items")
+    if not isinstance(items, list):
+        raise AiError("模型输出缺少 items 数组：%s" % str(data)[:300])
+
+    wanted = {r.no for r in batch}
+    out: Dict[str, Dict] = {}
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        no = str(it.get("no") or "").strip()
+        if no not in wanted:
+            continue
+        conclusion = _normalize_conclusion(it.get("conclusion"))
+        reason = str(it.get("reason") or "").strip()
+        advice = str(it.get("advice") or "").strip()
+        evidence = str(it.get("evidence") or "").strip()
+        try:
+            conf = float(it.get("confidence"))
+        except Exception:
+            conf = 0.0
+        out[no] = {
+            "conclusion": conclusion,
+            "reason": reason,
+            "process": _clip(_process_text(conclusion, reason), 260),
+            "advice": "无" if conclusion == CONFORM else (advice or ""),
+            "evidence": _clip(evidence, 160) if evidence else "",
+            "confidence": max(0.0, min(1.0, conf)),
+        }
+    missing = wanted - set(out)
+    if missing:
+        # 模型漏项：不整批报废，漏的那几项掉回降级路径
+        raise AiError("模型漏答 %d 项：%s" % (len(missing), "、".join(sorted(missing))))
+    return out
+
+
+# 进程内缓存：同一次分析里重复跑（比如用户切了平台又切回来）不重复花钱
+_CACHE: Dict[str, Dict] = {}
+
+# 上一次 adjudicate 里失败的批次说明。上层用它判断「AI 到底有没有生效」——
+# 全部批次失败时必须如实说降级了，不能因为「有结论」就谎报成功。
+_LAST_FAILED: List[str] = []
+
+
+def last_failed_batches() -> List[str]:
+    return list(_LAST_FAILED)
+
+
+def _cache_key(policy, rule: Rule, model: str, standard: str = "strict") -> str:
+    # 档位必须进键：同一份政策在两档下结论不同，共用缓存等于第二档白跑一遍旧结果。
+    h = hashlib.sha1((policy.full_text or "").encode("utf-8")).hexdigest()[:16]
+    return "%s|%s|%s|%s" % (h, rule.no, model, standard)
+
+
+# ---------------------------------------------------------------------------
+# 对外主函数
+# ---------------------------------------------------------------------------
+
+def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]] = None,
+               api_key: Optional[str] = None, *,
+               base_url: str = DEFAULT_BASE_URL, model: str = DEFAULT_MODEL,
+               batch_size: int = BATCH_SIZE, max_workers: int = 8, timeout: int = 120,
+               progress: Optional[Callable[[int, int, str], None]] = None,
+               only_pending: bool = False, standard: str = "strict") -> List[Finding]:
+    """对 97 项做 AI 研判，返回与 rules 顺序一致的 Finding 列表。
+
+    base_findings：规则引擎初判。AI 判成功的项用 AI 结论，失败的项原样沿用初判，
+    这样即使 AI 半路挂掉，用户拿到的仍是"规则引擎 + 部分 AI"的可用结果。
+    standard：strict / lenient。宽松档换用 LENIENT_PROMPT，并把档位编进缓存键——
+    否则同一份政策先跑严格档、再跑宽松档会直接命中严格档的旧缓存，两档结果一样。
+    """
+    if not api_key:
+        raise AiError("未提供 API Key")
+    standard = "lenient" if str(standard or "").strip().lower() in (
+        "lenient", "loose", "宽松", "宽") else "strict"
+
+    client = DeepSeekClient(api_key, base_url=base_url, model=model, timeout=timeout)
+    rules = list(rules)
+    base = list(base_findings or [])
+    base_by_no = {f.no: f for f in base}
+
+    # 找出这次真的要送 AI 的项
+    todo: List[Rule] = []
+    for r in rules:
+        # 纯人工实测项（mode=manual）不送 AI：这些项用户要求亲自看/截图，
+        # AI 不该替他下结论（2026-11-19 用户定稿）。
+        if getattr(r, "mode", "") == "manual":
+            continue
+        if only_pending and r.no in base_by_no:
+            if base_by_no[r.no].conclusion != PENDING:
+                continue
+        todo.append(r)
+
+    # 缓存命中先摘出去
+    judged: Dict[str, Dict] = {}
+    cached_nos = set()
+    pending: List[Rule] = []
+    for r in todo:
+        k = _cache_key(policy, r, model, standard)
+        if k in _CACHE:
+            judged[r.no] = _CACHE[k]
+            cached_nos.add(r.no)
+        else:
+            pending.append(r)
+
+    batch_size = max(1, int(batch_size or BATCH_SIZE))
+    batches = [pending[i:i + batch_size] for i in range(0, len(pending), batch_size)]
+    total_steps = len(batches) + (1 if judged else 0)
+    done = 0
+    if progress:
+        progress(0, total_steps, "已命中缓存 %d 项" % len(judged) if judged else "准备中")
+
+    failed_batches: List[str] = []
+    _LAST_FAILED.clear()
+
+    def run_one(batch: List[Rule]):
+        try:
+            return batch, _judge_batch(client, policy, batch, standard), None
+        except AiError as exc:
+            return batch, None, exc
+        except Exception as exc:  # 任何意外都不能炸掉整次分析
+            return batch, None, AiError(str(exc))
+
+    if batches:
+        with ThreadPoolExecutor(max_workers=max(1, min(max_workers, len(batches)))) as pool:
+            futures = [pool.submit(run_one, b) for b in batches]
+            for fut in futures:
+                batch, result, err = fut.result()
+                done += 1
+                if result:
+                    for no, item in result.items():
+                        judged[no] = item
+                        _CACHE[_cache_key(policy, _rule_by_no(rules, no), model, standard)] = item
+                    label = "已完成 %d/%d 批" % (done, len(batches))
+                else:
+                    failed_batches.append(str(err or "")[:200])
+                    label = "第 %d 批失败，已降级：%s" % (done, str(err)[:80])
+                if progress:
+                    progress(done, total_steps, label)
+
+    # 装配最终结果
+    out: List[Finding] = []
+    for r in rules:
+        item = judged.get(r.no)
+        if item is None:
+            # 纯人工项不是"AI 失败"，是刻意没送 AI——原样保留初判（待人工核实）。
+            if getattr(r, "mode", "") == "manual":
+                src = base_by_no.get(r.no)
+                out.append(src or Finding(
+                    no=r.no, conclusion=PENDING,
+                    process="待人工核实：本项目需结合实际功能测试结果判定",
+                    advice="无", evidence=[], auto=True, note="manual"))
+                continue
+            out.append(_fallback_finding(r, base_by_no))
+            continue
+        conclusion = item["conclusion"]
+        advice = item["advice"] or ("无" if conclusion == CONFORM else
+                                    (r.advice or "建议补充完善隐私政策相关说明。"))
+        if conclusion == CONFORM:
+            advice = "无"
+        ev = [item["evidence"]] if item.get("evidence") else []
+        if not ev and r.no in base_by_no:
+            ev = list(base_by_no[r.no].evidence)[:2]
+        out.append(Finding(
+            no=r.no, conclusion=conclusion, process=item["process"],
+            advice=advice, evidence=ev, auto=True,
+            note=(AI_CACHED if r.no in cached_nos else AI_OK),
+        ))
+    _LAST_FAILED.extend(failed_batches)
+    return out
+
+
+AI_OK = "ai"
+AI_CACHED = "ai-cached"
+AI_FALLBACK = "ai-fallback"
+
+
+def _is_ai_note(note: str) -> bool:
+    """这条结论是不是真由模型给出的。
+
+    不能用「note 里没有 ai-fallback」来反推——人工项（mode=manual）的 note 是 manual，
+    那样会把 21 个必然待核实的项算进「AI 生效」，Key 无效时也能谎报成功。
+    """
+    parts = set((note or "").split("+"))
+    return AI_OK in parts or AI_CACHED in parts
+
+
+def _rule_by_no(rules: List[Rule], no: str) -> Rule:
+    for r in rules:
+        if r.no == no:
+            return r
+    raise KeyError(no)
+
+
+def _fallback_finding(rule: Rule, base_by_no: Dict[str, Finding]) -> Finding:
+    """AI 没判出来时，沿用初判；连初判都没有就只能标待核实。"""
+    src = base_by_no.get(rule.no)
+    if src is not None:
+        return Finding(
+            no=src.no, conclusion=src.conclusion,
+            process=src.process or "待人工核实：AI 研判不可用，需人工补充",
+            advice=src.advice, evidence=list(src.evidence),
+            auto=src.auto, note=(src.note + "+" + AI_FALLBACK).strip("+"),
+        )
+    return Finding(
+        no=rule.no, conclusion=PENDING,
+        process="待人工核实：AI 研判不可用，需人工补充", advice="无",
+        evidence=[], auto=True, note=AI_FALLBACK,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 供 CLI / Web 用的便捷入口
+# ---------------------------------------------------------------------------
+
+def test_connection(api_key: str, base_url: str = DEFAULT_BASE_URL,
+                    model: str = DEFAULT_MODEL, timeout: int = 30) -> Dict:
+    """连通性自检：发一句最短的话，确认 Key/网络/模型都对。"""
+    client = DeepSeekClient(api_key, base_url=base_url, model=model, timeout=timeout)
+    reply = client.chat(
+        [{"role": "user", "content": "只回复两个字：正常"}],
+        temperature=0.0, max_tokens=16, json_mode=False,
+    )
+    return {"ok": True, "reply": reply.strip()[:40], "model": client.model,
+            "usage": client.last_usage}

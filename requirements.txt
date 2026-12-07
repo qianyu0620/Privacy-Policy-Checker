@@ -1,0 +1,6 @@
+# 生成 Word / Excel 报告所必需（判定引擎本身只用标准库）
+python-docx>=1.1.0
+openpyxl>=3.1.0
+lxml>=4.9.0
+# 可选：读 PDF 版隐私政策。不装就只能导入 docx / txt / md。
+# pypdf>=3.0.0

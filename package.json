@@ -1,0 +1,86 @@
+{
+  "name": "privacy-policy-checker",
+  "version": "1.2.0",
+  "type": "module",
+  "description": "隐私合规检测工作台：导入隐私政策，自动判定 97 项检测项，标注需人工实测/抓包的项目，导出与模板一致的 Word 报告与 Excel 汇总表。可独立运行（本地 Web UI），也是 DeepSeek Harness 插件。",
+  "license": "MIT",
+  "homepage": "https://github.com/qianyu0620/Privacy-Policy-Checker#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/qianyu0620/Privacy-Policy-Checker.git"
+  },
+  "keywords": [
+    "privacy",
+    "compliance",
+    "personal-information",
+    "china",
+    "pipi",
+    "docx",
+    "xlsx",
+    "report",
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "openai-compatible"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "icon.svg",
+    "locale/",
+    "privacy_compliance/",
+    "data/",
+    "scripts/",
+    "templates/",
+    "skill/",
+    "examples/",
+    "assets/",
+    "screenshots.json",
+    "awesome-entry.yml",
+    "community-entry.json",
+    "README.md",
+    "PUBLISH.md",
+    "LICENSE",
+    "webui/",
+    "launcher.py",
+    "requirements.txt",
+    "start.sh",
+    "start.bat"
+  ],
+  "dsh": {
+    "engines": {
+      "dsh": ">=0.2.1-rc.3"
+    },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh": ">=0.2.1-rc.3",
+    "@deepseek-ai/dsh-client-ui-layout": "*",
+    "@deepseek-ai/dsh-client-ui-conversation": "*"
+  },
+  "bugs": {
+    "url": "https://github.com/qianyu0620/Privacy-Policy-Checker/issues"
+  }
+}

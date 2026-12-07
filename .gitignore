@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+out/
+.pc-work/
+*.egg-info/
+node_modules/
+
+# 本机的客户/项目真实实体词典，只留在本机
+data/redact_private.json

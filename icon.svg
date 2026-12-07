@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="隐私合规检测">
+  <defs>
+    <linearGradient id="pc-shield" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4c8dff"/>
+      <stop offset="1" stop-color="#2f5fd0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 盾牌：合规的含义 -->
+  <path d="M32 5.5 52.5 13v18.2c0 12.1-8.2 22.6-20.5 27.3C19.7 53.8 11.5 43.3 11.5 31.2V13z"
+        fill="url(#pc-shield)" stroke="none"/>
+
+  <!-- 盾内文档 -->
+  <path d="M24.5 17.5h11.6l6.4 6.4v19.6a2.4 2.4 0 0 1-2.4 2.4H24.5a2.4 2.4 0 0 1-2.4-2.4V19.9a2.4 2.4 0 0 1 2.4-2.4z"
+        fill="#ffffff" fill-opacity="0.96"/>
+  <path d="M35.6 17.9v5.2a1 1 0 0 0 1 1h5.2" fill="#cddcff"/>
+
+  <!-- 三行勾选，代表 97 项逐项核对 -->
+  <g stroke="#2f5fd0" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M26.6 28.6l1.7 1.7 3.1-3.4"/>
+    <path d="M33.6 29.6h5"/>
+    <path d="M26.6 35.2l1.7 1.7 3.1-3.4"/>
+    <path d="M33.6 36.2h5"/>
+  </g>
+
+  <!-- 最后一行是警示，代表唯一不符合项 -->
+  <g stroke="#ff7a45" stroke-width="1.9" stroke-linecap="round" fill="none">
+    <path d="M27.4 41.4l3.4 3.4M30.8 41.4l-3.4 3.4"/>
+  </g>
+  <path d="M34.4 43.1h4.4" stroke="#ff7a45" stroke-width="1.9" stroke-linecap="round" fill="none"/>
+</svg>

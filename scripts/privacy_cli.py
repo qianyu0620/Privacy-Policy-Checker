@@ -1,0 +1,373 @@
+# -*- coding: utf-8 -*-
+"""命令行入口：给 DSH Web 插件的 Host 半（Node）调用，JSON in / JSON out。
+
+每次调用都是一次性进程：Node 用 subprocess 把请求 JSON 写进 stdin，
+本脚本处理完把响应 JSON 写到 stdout（UTF-8）。日志一律写 stderr，
+避免污染 stdout 的 JSON。
+
+子命令
+------
+policy  解析隐私政策文件或裸文本       → 结构化摘要
+analyze 政策 + 规则引擎（+ 可选 AI）   → 97 项判定 + 统计 + 待办清单
+export  判定结果 → docx 报告 + xlsx 汇总表
+probe   环境自检（模板/数据/Python 库）→ 供插件启动时展示健康状态
+"""
+import argparse
+import io
+import json
+import os
+import sys
+import traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from privacy_compliance import engine as engine_mod  # noqa: E402
+from privacy_compliance import assist, onsite  # noqa: E402
+from privacy_compliance.model import Finding, CONFORM, NONCONFORM, PENDING  # noqa: E402
+from privacy_compliance.policy import load_policy  # noqa: E402
+
+
+# ---------------------------------------------------------------------------
+# 工具
+# ---------------------------------------------------------------------------
+
+def _read_stdin_json():
+    raw = sys.stdin.buffer.read()
+    if not raw:
+        return {}
+    return json.loads(raw.decode("utf-8"))
+
+
+def _emit(obj):
+    """把响应写成 UTF-8 JSON。ensure_ascii=False 保证中文可读。"""
+    data = json.dumps(obj, ensure_ascii=False)
+    sys.stdout.buffer.write(data.encode("utf-8"))
+    sys.stdout.buffer.flush()
+
+
+def _log(*args):
+    print(*args, file=sys.stderr)
+
+
+def _fail(msg, *, code="error", detail=None):
+    _emit({"ok": False, "error": msg, "code": code, "detail": detail})
+    return 1
+
+
+# ---------------------------------------------------------------------------
+# 把请求里的 policy 变成 Policy 对象
+# ---------------------------------------------------------------------------
+
+def _policy_from_request(req):
+    """请求可以给 text（裸文本），也可以给 path（本地文件）。"""
+    text = (req.get("text") or "").strip()
+    path = (req.get("path") or "").strip()
+    if path:
+        if not os.path.exists(path):
+            raise FileNotFoundError("政策文件不存在：" + path)
+        return load_policy(path)
+    if not text:
+        raise ValueError("缺少政策内容：请提供 text 或 path")
+    return _policy_from_text(text, req.get("name") or "")
+
+
+def _policy_from_text(text, name=""):
+    """裸文本伪装成 Policy：绕过 load_policy 的文件依赖，但仍做章节切分。"""
+    from privacy_compliance.policy import Policy, _split_sections, _norm
+    p = Policy(path="", name=name or "隐私政策")
+    p.full_text = text
+    p.n_chars = len(_norm(text))
+    p.paragraphs = [x.strip() for x in text.split("\n") if x.strip()]
+    p.sections, p.headings = _split_sections(p.paragraphs, False, [])
+    p.has_heading_styles = False
+    return p
+
+
+def _policy_summary(p):
+    d = p.summary()
+    d["headings"] = p.headings[:60]
+    d["sections"] = [s.heading for s in p.sections][:60]
+    d["preview"] = p.full_text[:1200]
+    return d
+
+
+# ---------------------------------------------------------------------------
+# analyze
+# ---------------------------------------------------------------------------
+
+def cmd_analyze(req):
+    platform = req.get("platform") or "weixin"
+    policy = _policy_from_request(req)
+    rules = engine_mod.load_rules(platform)
+    rules_by_no = {r.no: r for r in rules}
+
+    # 判定口径：strict（默认，正式报告口径）/ lenient（只报"完全没提"与"自相矛盾"）
+    standard = engine_mod.normalize_standard(req.get("standard"))
+
+    # 1) 规则引擎初判（纯本地，瞬时）
+    findings = engine_mod.analyze(policy, platform, standard)
+    ai_meta = {"used": False, "reason": ""}
+
+    # 2) 可选 AI 语义研判
+    if req.get("useAi"):
+        api_key = (req.get("apiKey") or "").strip()
+        if not api_key:
+            ai_meta = {"used": False, "reason": "未提供 DeepSeek API Key，已仅使用规则引擎"}
+        else:
+            try:
+                from privacy_compliance.ai import adjudicate  # 延迟导入：没装/没配也能跑纯规则
+                findings = adjudicate(
+                    policy, rules, base_findings=findings, api_key=api_key,
+                    base_url=req.get("baseUrl") or "https://api.deepseek.com",
+                    model=req.get("model") or "deepseek-chat",
+                    batch_size=int(req.get("batchSize") or 16),
+                    max_workers=int(req.get("maxWorkers") or 8),
+                    only_pending=bool(req.get("onlyPending")),
+                    # 档位必须传下去：宽松档的提示词不同（只报完全没提/自相矛盾），
+                    # 缓存键也带档位，否则切换档位会直接吃到另一档的旧结论。
+                    standard=standard,
+                )
+                # adjudicate() 内部对失败的批次是静默降级的，所以这里必须按 note 实际
+                # 统计「有多少项真是模型给的」，否则 Key 无效时会谎报"AI 已生效"。
+                # 不能用「note 里没有 ai-fallback」反推：21 个人工项的 note 是 manual，
+                # 那样算出来永远 > 0，假 Key 也能通过。
+                from privacy_compliance.ai import _is_ai_note, last_failed_batches
+                n_ai = sum(1 for f in findings if _is_ai_note(f.note))
+                n_fb = len(findings) - n_ai
+                failed_batches = last_failed_batches()
+                if n_ai == 0:
+                    hint = (failed_batches[0] if failed_batches else
+                            "模型未返回任何可用结论")
+                    ai_meta = {"used": False, "reason":
+                               "AI 研判全部失败，已降级为规则引擎结果。原因：" + hint +
+                               "（请检查 baseUrl / API Key / 模型名，或稍后重试）",
+                               "model": req.get("model") or "deepseek-chat",
+                               "baseUrl": req.get("baseUrl") or "https://api.deepseek.com",
+                               "aiCount": 0, "fallbackCount": n_fb,
+                               "failedBatches": failed_batches[:3]}
+                else:
+                    ai_meta = {"used": True,
+                               "reason": ("其中 %d 项 AI 未给出结论，已沿用规则引擎结果"
+                                          % n_fb) if n_fb else "",
+                               "model": req.get("model") or "deepseek-chat",
+                               "aiCount": n_ai, "fallbackCount": n_fb}
+            except Exception as exc:  # AI 挂了不能毁掉整次分析
+                ai_meta = {"used": False,
+                           "reason": "AI 研判失败，已降级为规则引擎结果：" + str(exc)[:300]}
+                _log("[analyze] AI 失败：", exc)
+
+    # 3) 用户手工覆盖（Web UI 里改过的结论要能带回来重算）
+    overrides = req.get("overrides") or {}
+    if overrides:
+        for f in findings:
+            ov = overrides.get(f.no)
+            if not ov:
+                continue
+            if ov.get("conclusion"):
+                f.conclusion = ov["conclusion"]
+            if ov.get("process") is not None:
+                f.process = ov["process"]
+            if ov.get("advice") is not None:
+                f.advice = ov["advice"]
+            f.auto = False
+            f.note = (f.note + "+manual").strip("+")
+
+    # 对立项最终收口：5.3.1.4 / 5.3.1.5 一项符合 → 另一项不适用。
+    # 放在 AI 与用户覆盖之后，保证报告里的对立关系始终自洽。
+    findings = engine_mod.apply_pair_rules(findings)
+
+    st = engine_mod.stats(findings, rules)
+    f_by_no = {f.no: f for f in findings}
+
+    # 4) 逐项装配成前端要的完整行
+    rows = []
+    for r in rules:
+        f = f_by_no[r.no]
+        rows.append({
+            "no": r.no,
+            "title": r.title,
+            "section": r.section,
+            "group": r.group,
+            "category": r.category,
+            "source": r.source,
+            "priority": r.priority,
+            "requirement": r.requirement,
+            "classification": r.classification,
+            "standard": r.standard,
+            "mode": getattr(r, "mode", "policy"),
+            "capture": bool(getattr(r, "capture", False)),
+            "standardLevel": standard,
+            "lenientDiffers": bool(getattr(r, "lenient", None)),
+            "conclusion": f.conclusion,
+            "process": f.process,
+            "advice": f.advice,
+            "evidence": f.evidence[:4],
+            "auto": f.auto,
+            "note": f.note,
+            # 现场校验指引：去哪儿点 / 看什么 / 截什么图（脱敏的通用形态）
+            "onsite": onsite.guide_for(r.no, r.source, getattr(r, "mode", "policy")),
+        })
+
+    worklist = assist.build_worklist(rules, findings)
+    return {
+        "ok": True,
+        "platform": platform,
+        "standard": standard,
+        "policy": _policy_summary(policy),
+        "stats": st,
+        "ai": ai_meta,
+        "rows": rows,
+        "worklist": worklist,
+        "worklistStats": assist.worklist_stats(worklist),
+    }
+
+
+# ---------------------------------------------------------------------------
+# export
+# ---------------------------------------------------------------------------
+
+def _findings_from_request(req, rules_by_no):
+    """前端回传的是行数组；还原成 Finding，缺失项按待核实兜底。"""
+    incoming = {r["no"]: r for r in (req.get("rows") or []) if r.get("no")}
+    out = []
+    for no in rules_by_no:
+        row = incoming.get(no) or {}
+        out.append(Finding(
+            no=no,
+            conclusion=row.get("conclusion") or PENDING,
+            process=row.get("process") or "",
+            advice=row.get("advice") or "无",
+            evidence=row.get("evidence") or [],
+            auto=bool(row.get("auto", True)),
+            note=row.get("note") or "",
+        ))
+    return out
+
+
+def cmd_export(req):
+    from privacy_compliance.docx_writer import ReportBuilder
+    from privacy_compliance.xlsx_writer import XlsxBuilder
+
+    platform = req.get("platform") or "weixin"
+    rules = engine_mod.load_rules(platform)
+    rules_by_no = {r.no: r for r in rules}
+    findings = _findings_from_request(req, rules_by_no)
+
+    out_dir = req.get("outDir") or os.path.join(ROOT, "out")
+    os.makedirs(out_dir, exist_ok=True)
+    product = (req.get("productName") or "").strip()
+    if not product:
+        raise ValueError("缺少检测对象名称（productName）")
+    app_name = (req.get("appName") or "").strip() or product
+    info = req.get("info") or {}
+    stamp = req.get("stamp") or ""
+
+    base = "%s_%s" % (_safe(product), stamp or "result")
+    # 宽松档属于「先摸硬伤」的试算口径，不能和正式交付的严格档产物混名，
+    # 否则同一目录下两份同名文件会互相覆盖，正式报告被悄悄顶掉。
+    if engine_mod.normalize_standard(req.get("standard")) == "lenient":
+        base += "_宽松口径"
+    docx_path = os.path.join(out_dir, base + "_隐私合规检测报告.docx")
+    xlsx_path = os.path.join(out_dir, base + "_检测结果汇总表.xlsx")
+
+    ReportBuilder(platform).build(docx_path, findings, rules_by_no, info, product)
+    XlsxBuilder(platform).build(xlsx_path, findings, rules_by_no, product, app_name)
+
+    return {
+        "ok": True,
+        "docx": {"path": docx_path, "name": os.path.basename(docx_path),
+                 "size": os.path.getsize(docx_path)},
+        "xlsx": {"path": xlsx_path, "name": os.path.basename(xlsx_path),
+                 "size": os.path.getsize(xlsx_path)},
+        "stats": engine_mod.stats(findings, rules)
+        if all(isinstance(f.conclusion, str) for f in findings) else {},
+    }
+
+
+def _safe(name):
+    """文件名里不能出现路径分隔符与空白。"""
+    bad = '/\\:*?"<>|\r\n\t '
+    return "".join("_" if c in bad else c for c in name).strip("_") or "report"
+
+
+# ---------------------------------------------------------------------------
+# policy / probe
+# ---------------------------------------------------------------------------
+
+def cmd_policy(req):
+    p = _policy_from_request(req)
+    return {"ok": True, "policy": _policy_summary(p)}
+
+
+def cmd_probe(_req):
+    """插件启动时调一次，把环境问题暴露在 UI 上而不是让用户猜。"""
+    from privacy_compliance.docx_writer import TEMPLATE_DOCX, TEMPLATE_XLSX
+    checks = []
+    for label, path in (("报告模板", TEMPLATE_DOCX), ("汇总表模板", TEMPLATE_XLSX)):
+        checks.append({"name": label, "path": path, "ok": os.path.exists(path)})
+    for mod in ("docx", "openpyxl", "lxml"):
+        try:
+            __import__(mod)
+            checks.append({"name": "Python 库 " + mod, "ok": True, "path": ""})
+        except Exception as exc:
+            checks.append({"name": "Python 库 " + mod, "ok": False,
+                           "path": str(exc)[:120]})
+    overlays = {}
+    # 已接好规则库 + items + 模板的平台；前端下拉应与这里一一对应。
+    # 新增平台先在 docx_writer.PLATFORM_TEMPLATES / PLATFORM_PROFILES 注册，再写进这里，
+    # 否则 /api/probe 不会报告它、也不能导出。
+    for plat in ("weixin", "gzghao", "zhifubao", "miniapp", "harmony", "app"):
+        rules = engine_mod.load_rules(plat)
+        overlays[plat] = {
+            "rules": len(rules),
+            "with_checks": sum(1 for r in rules if r.checks),
+        }
+    return {
+        "ok": True,
+        "python": sys.executable,
+        "root": ROOT,
+        "checks": checks,
+        "platforms": overlays,
+        "aiAvailable": os.path.exists(os.path.join(ROOT, "privacy_compliance", "ai.py")),
+    }
+
+
+# ---------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------
+
+COMMANDS = {
+    "analyze": cmd_analyze,
+    "export": cmd_export,
+    "policy": cmd_policy,
+    "probe": cmd_probe,
+}
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="privacy-compliance 命令行后端")
+    ap.add_argument("command", choices=sorted(COMMANDS))
+    args = ap.parse_args(argv)
+    try:
+        req = _read_stdin_json()
+    except Exception as exc:
+        return _fail("请求 JSON 解析失败：" + str(exc), code="bad-request")
+    try:
+        result = COMMANDS[args.command](req)
+        _emit(result)
+        return 0
+    except FileNotFoundError as exc:
+        return _fail(str(exc), code="not-found")
+    except ValueError as exc:
+        return _fail(str(exc), code="bad-request")
+    except Exception as exc:
+        _log(traceback.format_exc())
+        return _fail(str(exc), code="internal",
+                     detail=traceback.format_exc()[-1500:])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

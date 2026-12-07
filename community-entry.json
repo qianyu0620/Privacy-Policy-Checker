@@ -1,0 +1,11 @@
+{
+  "id": "privacy-policy-checker",
+  "name": "隐私合规检测",
+  "nameEn": "Privacy Compliance Check",
+  "author": "qianyu0620",
+  "description": "导入公众号/生活号隐私政策，自动对 97 项个人信息检测清单逐项判定符合/不符合/待核实，标注哪些项必须本人抓包或实测，导出与标准模板格式一致的 Word 检测报告和 Excel 结果汇总表。",
+  "descriptionEn": "Import a WeChat Official Account or Alipay Life Account privacy policy and adjudicate all 97 personal-information checklist items (pass / fail / needs verification), flag the items that only on-device testing or traffic capture can settle, and export a Word report plus an Excel summary that match the standard templates.",
+  "repo": "https://github.com/qianyu0620/Privacy-Policy-Checker",
+  "category": "security",
+  "subcategory": "policy"
+}
