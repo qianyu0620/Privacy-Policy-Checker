@@ -9,10 +9,9 @@
 <body>
 <header class="top">
   <div class="brand">
-    <span class="logo">◆</span>
-    <div>
-      <h1>隐私合规检测<span class="ver" id="appVersion"></span></h1>
-    </div>
+    <span class="logo" aria-hidden="true">检</span>
+    <h1>隐私合规检测工作台</h1>
+    <span class="ver" id="appVersion"></span>
   </div>
   <div class="top-right">
     <span class="saveflag" id="saveFlag"></span>
@@ -23,169 +22,179 @@
 
 <main class="wrap">
 
-  <section class="hero">
-    <p class="eyebrow">Privacy Compliance Workbench</p>
-    <h1 class="hero-title">个人信息合规检测工作台</h1>
-    <p class="hero-sub">导入隐私政策，逐项研判「符合 / 不符合 / 待核实」；需要本人抓包或实测的项目单独列出，改完直接导出与标准模板一致的 Word 报告与 Excel 汇总表。</p>
-    <div class="hero-rule"></div>
-  </section>
+  <p class="lead">把隐私政策交进来，逐项给出结论；该你亲手抓包、实测的项单独列出，最后导出与标准模板一致的 Word 报告和 Excel 汇总表。</p>
 
-  <!-- ① 模型配置 -->
-  <section class="card" id="card-model">
-    <div class="card-hd">
-      <span class="step">1</span>
-      <h2>模型接入</h2>
-      <span class="note">不填也能用规则引擎，填了才走 AI 语义研判</span>
+  <!-- AI 研判设置（可选，默认收起） -->
+  <details class="ai-strip" id="card-model">
+    <summary>
+      <span class="side">AI 语义研判</span>
+      <span class="mini">选填。填写任意 OpenAI 兼容接口的 Key 后参与研判；不填只用规则引擎。</span>
+    </summary>
+    <div class="ai-body">
+      <div class="grid">
+        <label class="f">
+          <span>服务商</span>
+          <select id="provider"></select>
+        </label>
+        <label class="f grow">
+          <span>接口地址 baseUrl</span>
+          <input id="baseUrl" placeholder="https://api.deepseek.com" spellcheck="false">
+        </label>
+        <label class="f grow">
+          <span>API Key</span>
+          <input id="apiKey" type="password" placeholder="sk-..." spellcheck="false">
+        </label>
+        <label class="f">
+          <span>模型</span>
+          <input id="model" list="modelList" placeholder="deepseek-chat" spellcheck="false">
+          <datalist id="modelList"></datalist>
+        </label>
+      </div>
+      <p class="hint" id="providerNote"></p>
+      <div class="row">
+        <button class="btn ghost" id="btnTest">测试连通</button>
+        <span class="mini" id="testResult"></span>
+      </div>
     </div>
-    <div class="grid">
-      <label class="f">
-        <span>服务商</span>
-        <select id="provider"></select>
-      </label>
-      <label class="f grow">
-        <span>接口地址 baseUrl</span>
-        <input id="baseUrl" placeholder="https://api.deepseek.com" spellcheck="false">
-      </label>
-      <label class="f grow">
-        <span>API Key</span>
-        <input id="apiKey" type="password" placeholder="sk-..." spellcheck="false">
-      </label>
-      <label class="f">
-        <span>模型</span>
-        <input id="model" list="modelList" placeholder="deepseek-chat" spellcheck="false">
-        <datalist id="modelList"></datalist>
-      </label>
-    </div>
-    <p class="hint" id="providerNote"></p>
-    <div class="row">
-      <button class="btn ghost" id="btnTest">测试连通</button>
-      <span class="mini" id="testResult"></span>
-    </div>
-  </section>
+  </details>
 
-  <!-- ② 检测参数 + 导入 -->
-  <section class="card">
-    <div class="card-hd">
-      <span class="step">2</span>
-      <h2>导入隐私政策</h2>
-      <span class="note">docx / pdf / txt / 直接粘贴</span>
+  <!-- 一、检测对象 -->
+  <section class="sheet">
+    <div class="side">
+      <span class="num" aria-hidden="true">一</span>
+      <h2>检测对象</h2>
+      <p class="side-note">名称会写进报告封面；平台口径决定用哪套检测清单。</p>
     </div>
-    <div class="grid cols2">
-      <label class="f">
-        <span>项目名（自动保存）</span>
-        <input id="projectName" placeholder="如：XX信用卡服务号-2026Q1">
-      </label>
-      <label class="f">
-        <span>检测对象名称</span>
-        <input id="productName" placeholder="如：XX银行信用卡服务号">
-      </label>
-      <label class="f">
-        <span>平台口径</span>
-        <select id="platform">
-          <option value="weixin">微信服务号（97 项）</option>
-          <option value="gzghao">微信公众号（97 项）</option>
-          <option value="zhifubao">支付宝生活号（97 项）</option>
-          <option value="miniapp">微信小程序（182 项）</option>
-          <option value="harmony">鸿蒙元服务（182 项）</option>
-          <option value="app">Android / iOS 应用（184 项）</option>
-        </select>
-      </label>
-      <label class="f">
-        <span>判定标准</span>
-        <select id="standard">
-          <option value="strict">严格（正式报告口径）</option>
-          <option value="lenient">宽松（只看硬伤）</option>
-        </select>
-      </label>
-    </div>
-    <details class="adv">
-      <summary>报告 2.1 表信息与判定微调（选填，不填也能导出）</summary>
-    <div class="grid">
-      <label class="f">
-        <span>报告 2.1 表：类型</span>
-        <input id="i_type" placeholder="如：金融营销 / 信用卡服务">
-      </label>
-      <label class="f">
-        <span>微信号 / 原始ID</span>
-        <input id="i_wechat_id" placeholder="gh_xxxxxxxx">
-      </label>
-      <label class="f">
-        <span>认证主题</span>
-        <input id="i_cert_subject" placeholder="如：XX银行股份有限公司">
-      </label>
-      <label class="f">
-        <span>账号类型</span>
-        <input id="i_account_type" placeholder="如：企业认证">
-      </label>
-    </div>
-    <div class="grid cols1">
-      <label class="f">
-        <span>服务类型（决定 5.3.1.4 / 5.3.1.5 哪一项适用）</span>
-        <select id="i_svc">
-          <option value="auto">自动：按上面「类型」栏判断是否属 39 种常见服务类型</option>
-          <option value="standard">属于常见服务类型（地图导航、网上购物、手机银行等）→ 判 5.3.1.4</option>
-          <option value="nonstandard">不属于常见服务类型（信用卡服务、金融营销等）→ 判 5.3.1.5</option>
-        </select>
-      </label>
-    </div>
-    </details>
-    <details class="adv">
-      <summary>第三方 SDK 清单（选填）——参与研判并逐个核对隐私政策是否披露</summary>
-    <div class="grid">
-      <label class="f" style="flex:1 1 100%">
-        <span>直接粘贴清单，或先填网址抓取：每行一个，如「极光推送：消息推送」</span>
-        <div class="row" style="margin-bottom:8px">
-          <input id="i_sdk_url" placeholder="https://… 第三方 SDK 共享清单网址（需公网可访问）">
+    <div class="body">
+      <div class="grid cols2">
+        <label class="f">
+          <span>项目名（自动保存）</span>
+          <input id="projectName" placeholder="如：XX信用卡服务号-2026Q1">
+        </label>
+        <label class="f">
+          <span>检测对象名称</span>
+          <input id="productName" placeholder="如：XX银行信用卡服务号">
+        </label>
+        <label class="f">
+          <span>平台口径</span>
+          <select id="platform">
+            <option value="weixin">微信服务号（97 项）</option>
+            <option value="gzghao">微信公众号（97 项）</option>
+            <option value="zhifubao">支付宝生活号（97 项）</option>
+            <option value="miniapp">微信小程序（182 项）</option>
+            <option value="harmony">鸿蒙元服务（182 项）</option>
+            <option value="app">Android / iOS 应用（184 项）</option>
+          </select>
+        </label>
+        <label class="f">
+          <span>判定标准</span>
+          <select id="standard">
+            <option value="strict">严格（正式报告口径）</option>
+            <option value="lenient">宽松（只看硬伤）</option>
+          </select>
+        </label>
+      </div>
+
+      <details class="adv">
+        <summary>报告 2.1 表信息与服务类型（选填）</summary>
+        <div class="grid cols2">
+          <label class="f">
+            <span>类型</span>
+            <input id="i_type" placeholder="如：金融营销 / 信用卡服务">
+          </label>
+          <label class="f">
+            <span>微信号 / 原始ID</span>
+            <input id="i_wechat_id" placeholder="gh_xxxxxxxx">
+          </label>
+          <label class="f">
+            <span>认证主题</span>
+            <input id="i_cert_subject" placeholder="如：XX银行股份有限公司">
+          </label>
+          <label class="f">
+            <span>账号类型</span>
+            <input id="i_account_type" placeholder="如：企业认证">
+          </label>
+          <label class="f span2">
+            <span>服务类型（决定 5.3.1.4 / 5.3.1.5 哪一项适用）</span>
+            <select id="i_svc">
+              <option value="auto">自动：按上面「类型」栏判断是否属 39 种常见服务类型</option>
+              <option value="standard">属于常见服务类型（地图导航、网上购物、手机银行等）→ 判 5.3.1.4</option>
+              <option value="nonstandard">不属于常见服务类型（信用卡服务、金融营销等）→ 判 5.3.1.5</option>
+            </select>
+          </label>
+        </div>
+      </details>
+
+      <details class="adv">
+        <summary>第三方 SDK 清单（选填）</summary>
+        <p class="hint" style="margin-top:0">填检测对象实际接入的第三方 SDK，每行一个。工具会拿它逐个核对隐私政策有没有披露。</p>
+        <div class="row" style="margin-top:0">
+          <input id="i_sdk_url" placeholder="https://… 清单网址（需公网可访问），或直接在下方粘贴">
           <button class="btn sm" id="btn_fetch_sdk" type="button">抓取清单</button>
         </div>
-        <textarea id="i_sdk" rows="4" placeholder="每行一个，如：极光推送：消息推送　或粘贴清单网页正文 / 表格"></textarea>
-      </label>
-    </div>
-    </details>
-    <div class="drop" id="drop">
-      <input type="file" id="file" accept=".docx,.pdf,.txt,.md">
-      <p>拖拽或选择文件　<span class="mini" id="fileName"></span></p>
-    </div>
-    <textarea id="policyText" rows="6" placeholder="或直接把隐私政策正文粘贴到这里……"></textarea>
-    <div class="row">
-      <button class="btn primary" id="btnAnalyze">开始检测</button>
-      <label class="cb"><input type="checkbox" id="useAi" checked> 启用 AI 语义研判</label>
-      <span class="mini" id="analyzeNote"></span>
+        <textarea id="i_sdk" rows="4" placeholder="每行一个，如：极光推送：消息推送"></textarea>
+      </details>
     </div>
   </section>
 
-  <!-- ③ 结果 -->
-  <section class="card hidden" id="cardResult">
-    <div class="card-hd">
-      <span class="step">3</span>
-      <h2>检测结果</h2>
-      <span class="note" id="resultNote"></span>
+  <!-- 二、隐私政策 -->
+  <section class="sheet">
+    <div class="side">
+      <span class="num" aria-hidden="true">二</span>
+      <h2>隐私政策</h2>
+      <p class="side-note">支持 docx、pdf、txt、md，或直接粘贴正文。</p>
     </div>
-    <div class="stats" id="stats"></div>
-    <div class="box" id="manualBox"></div>
-    <div class="tabs" id="tabs"></div>
-    <div class="filters">
-      <input id="search" placeholder="搜索编号 / 标题 / 关键词">
-      <label class="cb"><input type="checkbox" id="onlyEdited"> 只看我改过的</label>
+    <div class="body">
+      <div class="drop" id="drop">
+        <input type="file" id="file" accept=".docx,.pdf,.txt,.md">
+        <p>把隐私政策文件拖到这里，或点击选择　<span class="mini" id="fileName"></span></p>
+      </div>
+      <textarea id="policyText" rows="8" placeholder="也可以直接把隐私政策正文粘贴到这里……"></textarea>
+      <div class="row end">
+        <span class="mini" id="analyzeNote"></span>
+        <label class="cb"><input type="checkbox" id="useAi" checked> 用 AI 辅助研判</label>
+        <button class="btn primary" id="btnAnalyze">开始检测</button>
+      </div>
     </div>
-    <div id="items"></div>
   </section>
 
-  <!-- ④ 导出 -->
-  <section class="card hidden" id="cardExport">
-    <div class="card-hd">
-      <span class="step">4</span>
+  <!-- 三、检测结论 -->
+  <section class="sheet hidden" id="cardResult">
+    <div class="side">
+      <span class="num" aria-hidden="true">三</span>
+      <h2>检测结论</h2>
+      <div class="stamp" aria-hidden="true"><span>合规<br>检测</span><small id="stampDate"></small></div>
+    </div>
+    <div class="body">
+      <p class="note" id="resultNote"></p>
+      <div class="stats" id="stats"></div>
+      <div class="box" id="manualBox"></div>
+      <div class="tabs" id="tabs"></div>
+      <div class="filters">
+        <input id="search" placeholder="搜索编号、标题或关键词">
+        <label class="cb"><input type="checkbox" id="onlyEdited"> 只看我改过的</label>
+      </div>
+      <div id="items"></div>
+    </div>
+  </section>
+
+  <!-- 四、导出报告 -->
+  <section class="sheet hidden" id="cardExport">
+    <div class="side">
+      <span class="num" aria-hidden="true">四</span>
       <h2>导出报告</h2>
-      <span class="note" id="exportNote"></span>
+      <p class="side-note" id="exportNote"></p>
     </div>
-    <div class="row">
-      <button class="btn primary" id="btnExport">生成 Word + Excel</button>
-      <span class="mini" id="exportStatus"></span>
+    <div class="body">
+      <div class="row">
+        <button class="btn primary" id="btnExport">生成 Word 和 Excel</button>
+        <span class="mini" id="exportStatus"></span>
+      </div>
+      <div id="exportLinks"></div>
     </div>
-    <div id="exportLinks"></div>
   </section>
 
-  <p class="foot">本地运行 · 政策文本不出本机　<b>◆</b>　个人信息合规检测工作台</p>
+  <p class="foot">在本机运行，政策文本不会离开这台电脑　·　<a href="https://github.com/qianyu0620/Privacy-Policy-Checker" target="_blank" rel="noopener">by 槿鸢-qianyu0620</a></p>
 
 </main>
 

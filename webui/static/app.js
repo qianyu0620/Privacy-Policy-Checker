@@ -469,6 +469,11 @@ const state = {
       renderResult();
       await flushSave("analyze");
       $("cardResult").classList.remove("hidden");
+      const stamp = $("stampDate");
+      if (stamp) {
+        const d = new Date();
+        stamp.textContent = d.getFullYear() + "." + String(d.getMonth() + 1).padStart(2, "0") + "." + String(d.getDate()).padStart(2, "0");
+      }
       $("cardExport").classList.remove("hidden");
       $("cardResult").scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (err) {
@@ -530,6 +535,17 @@ const state = {
     const c = counts();
     const wrap = $("stats");
     wrap.innerHTML = "";
+    // 比例带：四种结论各占一段，宽度就是项数
+    const bar = el("div", "vbar");
+    [["不符合", c.nonconform, "bad"], ["待核实", c.pending, "warn"],
+     ["符合", c.conform, "ok"], ["不适用", c.na, "gray"]].forEach(([k, v, cls]) => {
+      if (!v) return;
+      const seg = el("span", "seg " + cls);
+      seg.style.flexGrow = String(v);
+      seg.title = k + " " + v;
+      bar.appendChild(seg);
+    });
+    wrap.appendChild(bar);
     const cards = [
       ["总数", c.total, ""],
       ["不符合", c.nonconform, "bad"],
@@ -652,16 +668,19 @@ const state = {
     hd.appendChild(el("span", "item-title", row.title));
 
     const meta = CONCLUSION[row.conclusion] || { tag: "gray", label: row.conclusion || "—" };
-    hd.appendChild(el("span", "tag " + meta.tag, meta.label));
-    hd.appendChild(el("span", "tag gray", row.priority || ""));
+    box.classList.add("c-" + meta.tag);
+    const tags = el("span", "tags");
+    tags.appendChild(el("span", "tag " + meta.tag, meta.label));
+    tags.appendChild(el("span", "tag gray", row.priority || ""));
     const w0 = (state.result.worklist || []).find((x) => x.no === row.no);
     if (row.mode === "manual") {
       // 默认人工项：要去号内操作/查历史/截图后补结论；标了 capture 的还得抓包
-      hd.appendChild(el("span", "tag warn", row.capture ? "人工 · 需抓包" : "人工操作"));
+      tags.appendChild(el("span", "tag warn", row.capture ? "人工 · 需抓包" : "人工操作"));
     } else if (w0 && w0.needed && (w0.group || "review") === "review") {
-      hd.appendChild(el("span", "tag gray", "带复核"));
+      tags.appendChild(el("span", "tag gray", "带复核"));
     }
-    if (row.edited) hd.appendChild(el("span", "tag edited", "已改"));
+    if (row.edited) tags.appendChild(el("span", "tag edited", "已改"));
+    hd.appendChild(tags);
     hd.onclick = () => {
       state.expanded[row.no] = !state.expanded[row.no];
       renderItems();
