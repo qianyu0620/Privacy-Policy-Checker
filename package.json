@@ -1,6 +1,6 @@
 {
   "name": "privacy-policy-checker",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "type": "module",
   "description": "隐私合规检测工作台：导入微信服务号/公众号、支付宝生活号、小程序、鸿蒙元服务、APP 的隐私政策，逐项判定符合/不符合/待核实，标注只能靠人工操作或抓包定案的项，导出与模板一致的 Word 报告与 Excel 汇总表。可独立运行（本地 Web UI），也是 DeepSeek Harness 插件。",
   "license": "MIT",

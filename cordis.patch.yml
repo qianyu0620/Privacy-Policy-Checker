@@ -1,3 +1,5 @@
 - insert:
-    - id: dsh-privacy-compliance
-      name: dsh-privacy-compliance
+    # name 必须与 package.json 的 name 一致：dsh plugin add <repo> 装进来的包叫这个名字，
+    # patch 里写别的名字会让插件行解析不到模块。
+    - id: privacy-policy-checker
+      name: privacy-policy-checker
