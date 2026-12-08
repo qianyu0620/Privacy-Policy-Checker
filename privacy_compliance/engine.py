@@ -10,6 +10,7 @@ from .model import (Rule, Check, Finding, CAT_POLICY, CAT_APP, CAT_OTHER,
                     SRC_POLICY, SRC_APP, SRC_BOTH,
                     STANDARD_STRICT, STANDARD_LENIENT, STANDARD_DEFAULT, STANDARDS)
 from .policy import Policy, _norm
+from .dates import date_finding, is_date_rule
 
 # 判定模式
 MODE_POLICY = "policy"    # 仅凭政策文本即可定论
@@ -86,6 +87,8 @@ def load_rules(platform: str) -> List[Rule]:
         r.capture = bool(ov.get("capture", False))
         # 宽松档的替代判据。没配就沿用严格档的判据（多数项两档结论相同）。
         r.lenient = _parse_lenient(ov.get("lenient"))
+        from .lenient_rules import alternatives
+        r.equivalents = [Check(**c) for c in alternatives(r.title)]
         rules.append(r)
     _RULES_CACHE[platform] = rules
     return rules
@@ -177,6 +180,8 @@ def eval_rule(rule: Rule, policy: Policy, standard: str = STANDARD_DEFAULT) -> F
                  没配 lenient 段的项，两档共用严格判据，结论一致。
     """
     mode = getattr(rule, "mode", MODE_POLICY)
+    if mode == MODE_POLICY and is_date_rule(rule):
+        return date_finding(rule, policy.full_text, standard)
     lenient_block = getattr(rule, "lenient", None) if standard == STANDARD_LENIENT else None
 
     if lenient_block:
@@ -194,6 +199,18 @@ def eval_rule(rule: Rule, policy: Policy, standard: str = STANDARD_DEFAULT) -> F
         ok, ev = eval_check(chk, policy)
         results.append((chk, ok))
         evidence.extend(ev)
+
+    # The detailed checks and their equivalents are alternative complete paths.
+    # Never combine partial evidence from the two or relax manual checks.
+    if (standard == STANDARD_LENIENT and mode != MODE_MANUAL and results
+            and not all(ok for _, ok in results) and getattr(rule, 'equivalents', None)):
+        alternative = [(c, eval_check(c, policy)) for c in rule.equivalents]
+        if all(ok for _, (ok, _) in alternative):
+            active_checks = rule.equivalents
+            results = [(c, ok) for c, (ok, _) in alternative]
+            evidence = [fragment for _, (_, parts) in alternative for fragment in parts]
+            active_pass_note = ''
+            used_lenient = True
 
     total = len(active_checks)
     weight_total = sum(c.weight for c in active_checks) or 1.0

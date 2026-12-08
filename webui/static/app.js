@@ -188,7 +188,8 @@ const state = {
     $("projectName").value = p.name || "";
     $("productName").value = p.productName || "";
     $("platform").value = p.platform || "weixin";
-    $("standard").value = p.standard || "strict";
+    // 新项目默认宽松；已保存项目若有明确口径则原样恢复
+    $("standard").value = p.standard || "lenient";
     $("policyText").value = p.policyText || "";
     const info = p.info || {};
     $("i_type").value = info.type || "";
@@ -224,6 +225,7 @@ const state = {
        "i_sdk", "i_sdk_url"]
       .forEach((id) => { $(id).value = ""; });
     $("fileName").textContent = "";
+    $("standard").value = "lenient";
     $("i_svc").value = "auto";
     $("cardResult").classList.add("hidden");
     $("cardExport").classList.add("hidden");
@@ -513,8 +515,9 @@ const state = {
     const res = state.result;
     const policy = res.policy || {};
     $("resultNote").textContent =
-      "平台 " + platformMeta(res.platform).label +
-      " · 口径 " + (res.standard === "lenient" ? "宽松" : "严格") +
+      "展开检测项可查看原文摘录和判定口径。「需人工操作」须补充实测证据；「带复核」须核对初判。" +
+      " 平台 " + platformMeta(res.platform).label +
+      " · 口径 " + (res.standard === "lenient" ? "宽松（只报硬伤）" : "严格（正式报告）") +
       (policy.n_chars ? " · 政策 " + policy.n_chars + " 字" : "") +
       (res.serviceType === "standard" ? " · 服务类型：常见类型（判 5.3.1.4）" : "") +
       (res.serviceType === "nonstandard" ? " · 服务类型：非常见类型（判 5.3.1.5）" : "") +
@@ -730,7 +733,11 @@ const state = {
         if (on.format) bd.appendChild(kv("写法", on.format));
       }
     }
-    if (row.evidence && row.evidence.length) bd.appendChild(kv("政策原文依据", row.evidence));
+    bd.appendChild(kv("政策原文摘录", row.evidence && row.evidence.length ? row.evidence :
+      "本项没有可展示的原文摘录。请核对政策全文；没有摘录不等于没有披露。"));
+    bd.appendChild(kv("本次判定口径", state.result.standard === "strict"
+      ? "严格：除完全未披露和前后矛盾外，也检查披露是否足够具体。"
+      : "宽松：重点检查完全未披露或前后矛盾；仅缺少细节不单独报为问题。"));
     // 符合项：告诉操作者截隐私政策的哪一段原文（含小标题）
     if (row.shotHint && row.conclusion !== "不符合") bd.appendChild(kv("截图指引", row.shotHint));
     bd.appendChild(kv("检测标准规范", row.standard));
@@ -780,6 +787,10 @@ const state = {
 
   async function doExport() {
     if (state.busy) return;
+    if (!state.result || state.result.standard !== $("standard").value || state.result.platform !== $("platform").value) {
+      toast("平台或判定口径已变更，请重新检测后再导出。", true);
+      return;
+    }
     state.busy = "export";
     $("btnExport").disabled = true;
     $("exportStatus").textContent = "生成中…";

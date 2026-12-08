@@ -25,7 +25,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from privacy_compliance import engine as engine_mod  # noqa: E402
-from privacy_compliance import assist, onsite  # noqa: E402
+from privacy_compliance import assist, onsite, dates  # noqa: E402
 from privacy_compliance.model import Finding, CONFORM, NONCONFORM, PENDING  # noqa: E402
 from privacy_compliance.policy import load_policy  # noqa: E402
 
@@ -228,7 +228,7 @@ def cmd_analyze(req):
             "mode": getattr(r, "mode", "policy"),
             "capture": bool(getattr(r, "capture", False)),
             "standardLevel": standard,
-            "lenientDiffers": bool(getattr(r, "lenient", None)),
+            "lenientDiffers": bool(getattr(r, "lenient", None) or getattr(r, "equivalents", None) or dates.is_date_rule(r)),
             "conclusion": f.conclusion,
             "process": f.process,
             "advice": f.advice,

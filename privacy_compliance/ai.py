@@ -31,6 +31,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Dict, Iterable, List, Optional
 
+from .dates import date_finding, is_date_rule
 from .model import (Check, Finding, Rule, CONFORM, NONCONFORM, PENDING,
                     PRIO_ISSUE, PRIO_SUGGEST)
 
@@ -458,6 +459,8 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
         # AI 不该替他下结论（2026-11-19 用户定稿）。
         if getattr(r, "mode", "") == "manual":
             continue
+        if is_date_rule(r):
+            continue  # 日期两栏由原文直接判定，不读取旧的 AI 缓存。
         if only_pending and r.no in base_by_no:
             if base_by_no[r.no].conclusion != PENDING:
                 continue
@@ -514,6 +517,9 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
     # 装配最终结果
     out: List[Finding] = []
     for r in rules:
+        if is_date_rule(r) and getattr(r, 'mode', 'policy') == 'policy':
+            out.append(base_by_no.get(r.no) or date_finding(r, policy.full_text, standard))
+            continue
         item = judged.get(r.no)
         if item is None:
             # 纯人工项不是"AI 失败"，是刻意没送 AI——原样保留初判（待人工核实）。

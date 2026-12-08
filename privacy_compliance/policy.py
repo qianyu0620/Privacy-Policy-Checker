@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """隐私政策解析：把 docx / txt / pdf 文本切成可检索的小节，并做结构统计。"""
 import os
+import unicodedata
+from array import array
 import re
 from dataclasses import dataclass, field
 from typing import List, Dict, Optional
@@ -39,13 +41,20 @@ class Policy:
     wm_text: str = ""            # 水印/页眉文本，仅用于展示
     _norm: str = field(default=None, repr=False, compare=False)
 
+    _offsets: object = field(default=None, repr=False, compare=False)
+
     # -- 检索工具 -------------------------------------------------------
     @property
     def norm_text(self) -> str:
         """去掉全部空白的全文。97 项 × 每项数个关键词都要用它，
         原来每次 find() 都重算一遍（12K 字 re.sub 约 15ms/次），必须先缓存。"""
         if self._norm is None:
-            self._norm = _norm(self.full_text)
+            chars, self._offsets = [], array("I")
+            for i, ch in enumerate(self.full_text):
+                part = _fold(ch)
+                chars.append(part)
+                self._offsets.extend([i] * len(part))
+            self._norm = "".join(chars)
         return self._norm
 
     def sentences(self) -> List[str]:
@@ -70,8 +79,8 @@ class Policy:
                 if i < 0:
                     break
                 start = i + len(nk)
-                # 映射回原文（norm 只做空白折叠，长度通常一致，用近似截取）
-                ctx = _raw_around(self.full_text, kw, i, window)
+                left, right = self._offsets[i], self._offsets[start - 1] + 1
+                ctx = self.full_text[max(0, left-window//3):right+window].strip()
                 key = ctx[:40]
                 if ctx and key not in seen:
                     seen.add(key)
@@ -97,30 +106,14 @@ class Policy:
                     has_heading_styles=self.has_heading_styles)
 
 
+def _fold(ch: str) -> str:
+    if ch.isspace() or ch in "\u200b\ufeff\u00ad":
+        return ""
+    return unicodedata.normalize("NFKC", ch).casefold() if ord(ch) < 128 or ord(ch) >= 0xff00 else ch
+
+
 def _norm(s: str) -> str:
-    return re.sub(r"\s+", "", s or "")
-
-
-def _raw_around(text: str, kw: str, approx_idx: int, window: int) -> str:
-    """在原文里找到 kw 真实位置并截取上下文。"""
-    # 先在近似位置附近搜索
-    lo = max(0, approx_idx - 200)
-    seg = text[lo: lo + 1200]
-    pos = seg.find(kw)
-    if pos < 0:
-        pos = text.find(kw)
-        if pos < 0:
-            return ""
-        seg = text
-        pos = pos
-        base = 0
-    else:
-        base = lo
-    start = max(0, pos - window // 3)
-    end = min(len(seg), pos + len(kw) + window)
-    snippet = seg[start:end]
-    snippet = re.sub(r"\s+", " ", snippet).strip()
-    return snippet
+    return "".join(_fold(ch) for ch in (s or ""))
 
 
 # ---------------------------------------------------------------------------
