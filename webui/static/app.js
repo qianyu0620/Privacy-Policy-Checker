@@ -35,6 +35,7 @@ const state = {
     onlyEdited: false,
     expanded: {},
     exported: null,
+    review: null, // { confirmed: false, generatedAdvice: {} }
     busy: "",
     project: { id: "", name: "" },  // 当前项目（自动保存的目标）
     projects: [],                    // 项目栏列表
@@ -157,6 +158,7 @@ const state = {
 
   /** 防抖：输入后 AUTOSAVE_MS 落盘一次。 */
   function scheduleSave(reason) {
+    if (["file", "form", "sdk"].includes(reason)) invalidateReview();
     if (state.saveTimer) clearTimeout(state.saveTimer);
     setSaveFlag("待保存…", "busy");
     state.saveTimer = setTimeout(() => {
@@ -183,7 +185,9 @@ const state = {
     return f;
   }
 
+  let viewGeneration = 0, reviewRevision = 0, overridePlatform = "";
   function applyProject(p) {
+    ++viewGeneration; ++state.saveSeq; invalidateReview(); overridePlatform = p.platform || "weixin";
     state.project = { id: p.id, name: p.name || "" };
     $("projectName").value = p.name || "";
     $("productName").value = p.productName || "";
@@ -215,6 +219,7 @@ const state = {
   }
 
   function newProject() {
+    ++viewGeneration; ++state.saveSeq; invalidateReview(); overridePlatform = "";
     state.project = { id: "", name: "" };
     state.result = null;
     state.overrides = {};
@@ -390,8 +395,10 @@ const state = {
 
   function readFile(file) {
     if (!file) return;
+    const generation = viewGeneration;
     const reader = new FileReader();
     reader.onload = () => {
+      if (generation !== viewGeneration) return;
       const text = String(reader.result || "");
       const base64 = text.includes(",") ? text.slice(text.indexOf(",") + 1) : text;
       state.policy = { fileName: file.name, fileBase64: base64, text: "" };
@@ -428,8 +435,9 @@ const state = {
     state.busy = "analyze";
     $("btnAnalyze").disabled = true;
     $("analyzeNote").textContent = "研判中…（97 项，未开 AI 时约 1 秒）";
-    state.overrides = {};
-    state.exported = null;
+    const project = state.project;
+    const generation = ++viewGeneration;
+    invalidateReview();
     $("cardExport").classList.add("hidden");
 
     const payload = {
@@ -456,6 +464,9 @@ const state = {
 
     try {
       const res = await postJson("/analyze", payload);
+      if (generation !== viewGeneration || project !== state.project) return;
+      if (overridePlatform && overridePlatform !== payload.platform && res.ok) state.overrides = {};
+      if (res.ok) overridePlatform = payload.platform;
       if (res.ok === false || res.ok === undefined) {
         toast("检测失败：" + (res.error || "未知错误"), true);
         $("analyzeNote").textContent = res.detail ? String(res.detail).slice(-600) : "";
@@ -763,6 +774,7 @@ const state = {
     ta1.rows = 4;
     ta1.value = row.process || "";
     ta1.oninput = () => setOverride(row.no, { process: ta1.value }, true);
+    ta1.onpaste = (ev) => pasteScreenshots(ev, row.no, "processImages");
     bd.appendChild(ta1);
 
     bd.appendChild(el("div", "sublabel", "整改建议"));
@@ -770,33 +782,129 @@ const state = {
     ta2.rows = 3;
     ta2.value = row.advice || "";
     ta2.oninput = () => setOverride(row.no, { advice: ta2.value }, true);
+    ta2.onpaste = (ev) => pasteScreenshots(ev, row.no, "adviceImages");
     bd.appendChild(ta2);
+    [["processImages", "测试过程截图"], ["adviceImages", "整改建议截图"]].forEach(([field, label]) => {
+      const cur = normalizeImages(row[field]);
+      bd.appendChild(el("div", "sublabel", label + "（可在对应文本框粘贴或选择文件；最多4张，大图自动压缩）"));
+      const inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/png,image/jpeg"; inp.multiple = true;
+      inp.onchange = () => { addImages(row.no, field, inp.files); inp.value = ""; }; bd.appendChild(inp);
+      const grid = el("div", "image-grid");
+      cur.forEach((src, i) => { const wrap = el("div", "image-thumb"); const im = document.createElement("img"); im.src = src; im.alt = label + " " + (i + 1); wrap.appendChild(im); const rm = el("button", "btn sm ghost", "删除"); rm.type = "button"; rm.onclick = () => removeImage(row.no, field, i); wrap.appendChild(rm); grid.appendChild(wrap); });
+      bd.appendChild(grid);
+    });
 
     box.appendChild(bd);
     return box;
   }
 
+  const IMAGE_LIMIT = 4, IMAGE_MAX = 512 * 1024, IMAGE_TOTAL = 3 * 1024 * 1024;
+  function validImageDataUrl(s) { return typeof s === "string" && /^data:image\/(png|jpe?g);base64,[A-Za-z0-9+/=]+$/i.test(s); }
+  function imageBytes(s) { if (!validImageDataUrl(s)) return 0; const b = s.slice(s.indexOf(",") + 1); return Math.floor(b.length * 3 / 4) - (b.endsWith("==") ? 2 : b.endsWith("=") ? 1 : 0); }
+  function normalizeImages(arr) {
+    const out = [], seen = new Set(); let total = 0;
+    (Array.isArray(arr) ? arr : []).forEach((s) => {
+      if (!validImageDataUrl(s) || seen.has(s) || out.length >= IMAGE_LIMIT) return;
+      const n = imageBytes(s); if (n > IMAGE_MAX || total + n > IMAGE_TOTAL) return;
+      seen.add(s); out.push(s); total += n;
+    });
+    return out;
+  }
+  function totalStoredImageBytes(exceptNo, exceptField) {
+    let n = 0;
+    Object.entries(state.overrides || {}).forEach(([k, ov]) => Object.entries(ov || {}).forEach(([f, arr]) => {
+      if (k === String(exceptNo) && f === exceptField) return;
+      if (f === "processImages" || f === "adviceImages") normalizeImages(arr).forEach((s) => { n += imageBytes(s); });
+    }));
+    return n;
+  }
+  async function prepareScreenshot(file) {
+    if (!file || !/^image\/(png|jpeg)$/.test(file.type)) throw Error("仅支持 PNG/JPEG 截图");
+    if (file.size > 24 * 1024 * 1024) throw Error("原图太大，请先缩小至 24MiB 以下");
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    try {
+      img.src = url;
+      await img.decode();
+      if (file.size <= IMAGE_MAX) return await new Promise((resolve, reject) => {
+        const r = new FileReader(); r.onload = () => resolve(r.result); r.onerror = () => reject(Error("读取失败")); r.readAsDataURL(file);
+      });
+      const canvas = document.createElement("canvas");
+      for (let scale = Math.min(1, 2400 / Math.max(img.width,img.height)); ; scale *= 0.75) {
+        canvas.width = Math.max(1, Math.round(img.width * scale)); canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext("2d"); ctx.fillStyle = "white"; ctx.fillRect(0,0,canvas.width,canvas.height); ctx.drawImage(img,0,0,canvas.width,canvas.height);
+        const data = canvas.toDataURL("image/jpeg", 0.84);
+        if (validImageDataUrl(data) && imageBytes(data) <= IMAGE_MAX) return data;
+        if (Math.max(canvas.width,canvas.height) <= 480) throw Error("压缩后仍超过 512KiB");
+      }
+    } finally { URL.revokeObjectURL(url); }
+  }
+  function pasteScreenshots(event, no, field) {
+    const items = Array.from(event.clipboardData?.items || []).filter(item => item.kind === "file" && item.type.startsWith("image/"));
+    if (!items.length) return; // 保留浏览器原生文本粘贴。
+    event.preventDefault();
+    return addImages(no, field, items.map(item => item.getAsFile()));
+  }
+  const pendingUploads = new Map();
+  async function addImages(no, field, files) {
+    const generation = viewGeneration, result = state.result;
+    const active = () => generation === viewGeneration && state.result === result && state.busy !== "analyze";
+    pendingUploads.set(generation, (pendingUploads.get(generation) || 0) + 1);
+    try {
+    const rejected = [];
+    for (const file of Array.from(files || [])) {
+      if (!active()) return;
+      try {
+        const data = await prepareScreenshot(file);
+        if (!active()) return;
+        const current = normalizeImages((state.overrides[no] || {})[field]);
+        if (!validImageDataUrl(data) || imageBytes(data) > IMAGE_MAX) throw Error("截图格式或大小不符合要求");
+        if (current.length >= IMAGE_LIMIT) throw Error("每字段最多 4 张");
+        if (current.includes(data)) throw Error("已存在相同截图");
+        if (totalStoredImageBytes() + imageBytes(data) > IMAGE_TOTAL) throw Error("项目图片合计不能超过 3MiB");
+        setOverride(no, { [field]: current.concat(data) }, true);
+        renderItems();
+      } catch (err) { rejected.push(err.message); }
+    }
+    if (active() && rejected.length) toast("未添加 " + rejected.length + " 张：" + [...new Set(rejected)].join("；"), true);
+    } finally {
+      const remaining = pendingUploads.get(generation) - 1;
+      if (remaining) pendingUploads.set(generation, remaining); else pendingUploads.delete(generation);
+    }
+  }
+  function removeImage(no, field, idx) { const base = state.overrides[no] || {}; const a = normalizeImages(base[field] || []); a.splice(idx, 1); setOverride(no, { [field]: a }, true); renderItems(); }
+
   function setOverride(no, patch, quiet) {
     const base = state.overrides[no] || {};
     state.overrides[no] = Object.assign({}, base, patch);
+    invalidateReview();
     scheduleSave("override");
     if (!quiet) { renderStats(); renderTabs(); renderItems(); }
   }
 
   /* ── 导出 ──────────────────────────────────────────── */
 
-  async function doExport() {
+  function invalidateReview() {
+    ++reviewRevision;
+    state.review = null; state.exported = null;
+    $("btnExport").textContent = "复核整改建议";
+    $("exportStatus").textContent = ""; $("reviewAdvice").replaceChildren(); renderExportLinks();
+  }
+  async function doExport(confirm = false) {
     if (state.busy) return;
+    if (pendingUploads.has(viewGeneration)) { toast("截图处理中，请稍后复核或导出", true); return; }
+    if (confirm && !state.review) return;
     if (!state.result || state.result.standard !== $("standard").value || state.result.platform !== $("platform").value) {
       toast("平台或判定口径已变更，请重新检测后再导出。", true);
       return;
     }
+    const revision = reviewRevision;
     state.busy = "export";
     $("btnExport").disabled = true;
     $("exportStatus").textContent = "生成中…";
     try {
-      const rows = effectiveRows();
-      const res = await postJson("/export", {
+      const rows = effectiveRows().map((r) => confirm ? r : ({ no: r.no, conclusion: r.conclusion, process: r.process || "", advice: r.advice || "" }));
+      const res = await postJson("/export", !confirm ? { reviewOnly: true, platform: $("platform").value, rows } : {
         platform: $("platform").value,
         standard: $("standard").value,
         productName: $("productName").value.trim(),
@@ -810,6 +918,24 @@ const state = {
         },
         rows: rows,
       });
+      if (revision !== reviewRevision) return;
+      if (!res.ok) throw Error(res.error || "复核或导出失败");
+      if (!confirm) {
+        if (!res.generatedAdvice || typeof res.generatedAdvice !== "object" || Array.isArray(res.generatedAdvice) || !Number.isInteger(res.nonconformCount)) throw Error("复核响应格式错误");
+        const entries = Object.entries(res.generatedAdvice);
+        const validNos = new Set(rows.filter(r => r.conclusion === "不符合").map(r => String(r.no)));
+        if (entries.some(([no,a]) => !validNos.has(no) || typeof a !== "string" || !a.trim())) throw Error("复核建议编号或内容错误");
+        const list = $("reviewAdvice"); list.replaceChildren();
+        for (const [no, advice] of entries) {
+          state.overrides[no] = Object.assign({}, state.overrides[no], { advice });
+          list.appendChild(el("li", null, no + "：" + advice));
+        }
+        state.review = true;
+        if (entries.length) { renderItems(); renderStats(); renderTabs(); scheduleSave("review"); }
+        $("exportStatus").textContent = `不符合 ${res.nonconformCount} 项，${entries.length ? "本次补全 " + entries.length + " 条建议，请查看后确认。" : "没有需要补全的建议，请确认导出。"}`;
+        $("btnExport").textContent = "确认导出 Word 和 Excel";
+        return;
+      }
       if (res.ok === false || !res.docx) {
         $("exportStatus").textContent = "失败：" + (res.error || "未知错误");
         toast("导出失败：" + (res.error || ""), true);
@@ -821,6 +947,7 @@ const state = {
       scheduleSave("export");
       toast("报告与汇总表已生成");
     } catch (err) {
+      if (revision !== reviewRevision) return;
       $("exportStatus").textContent = "失败：" + err.message;
       toast("导出失败：" + err.message, true);
     } finally {
@@ -912,8 +1039,7 @@ const state = {
 
     $("btnTest").onclick = testConnection;
     $("btnAnalyze").onclick = analyze;
-    $("btnExport").onclick = doExport;
-
+    $("btnExport").onclick = () => doExport(Boolean(state.review));
     const drop = $("drop");
     drop.onclick = () => $("file").click();
     $("file").onchange = (e) => readFile(e.target.files[0]);

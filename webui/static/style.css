@@ -1,3 +1,4 @@
+.image-grid{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 12px}.image-thumb{display:flex;flex-direction:column;gap:4px;align-items:center}.image-thumb img{width:120px;height:84px;object-fit:cover;border:1px solid var(--rule);border-radius:4px}
 /* ────────────────────────────────────────────────────────────────
    隐私合规检测工作台 —— 「工作底稿」版式
    灵感来自合规报告本身：白纸、左侧栏目的表单、 hairline 分隔、

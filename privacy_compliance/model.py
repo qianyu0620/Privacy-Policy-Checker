@@ -90,6 +90,8 @@ class Finding:
     evidence: List[str] = field(default_factory=list)   # 政策原文摘录
     auto: bool = True                  # 是否由工具自动给出
     note: str = ""
+    processImages: List[str] = field(default_factory=list)
+    adviceImages: List[str] = field(default_factory=list)
 
     def to_dict(self):
         return asdict(self)

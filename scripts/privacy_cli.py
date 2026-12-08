@@ -293,12 +293,22 @@ def _findings_from_request(req, rules_by_no):
             evidence=row.get("evidence") or [],
             auto=bool(row.get("auto", True)),
             note=row.get("note") or "",
+            processImages=row.get('processImages', []),
+            adviceImages=row.get('adviceImages', []),
         ))
     return out
 
 
 def cmd_export(req):
-    req = _ensure_export_advice(req)
+    from privacy_compliance.final_review import review
+    from privacy_compliance.images import validate_images
+    rows = req.get('rows') or []
+    catalog = {r.no: r for r in engine_mod.load_rules(req.get('platform') or 'weixin')}
+    generated, count = review(rows, catalog)
+    if req.get('reviewOnly') is True:
+        return {'ok': True, 'generatedAdvice': generated, 'nonconformCount': count}
+    validate_images(rows)
+    req = dict(req, rows=[dict(row, advice=generated[row['no']]) if row.get('no') in generated else row for row in rows])
     from privacy_compliance.docx_writer import ReportBuilder
     from privacy_compliance.xlsx_writer import XlsxBuilder
 

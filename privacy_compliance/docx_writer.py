@@ -22,6 +22,8 @@ import copy
 import os
 import re
 import shutil
+import base64
+import io
 from typing import Dict, List, Optional
 
 import docx
@@ -850,7 +852,25 @@ class ReportBuilder:
         _set_cell_text(rows[1].cells[1], sub(_clean(rule.classification)))
         _set_cell_text(rows[2].cells[1], sub(_clean(rule.standard)))
         _set_cell_text(rows[3].cells[1], sub((f.process or "").strip()))
+        _append_images(rows[3].cells[1], getattr(f, "processImages", None))
         _set_cell_text(rows[4].cells[1], sub((f.advice or "无").strip()))
+        _append_images(rows[4].cells[1], getattr(f, "adviceImages", None))
+
+
+def _append_images(cell, images):
+    """Append validated PNG/JPEG data URLs to a table cell without mixing fields."""
+    if not images:
+        return
+    try:
+        from .images import decode_image
+        from docx.shared import Inches
+        p = cell.add_paragraph()
+        for value in images:
+            raw = decode_image(value)
+            run = p.add_run()
+            run.add_picture(io.BytesIO(raw), width=Inches(5.5))
+    except Exception as exc:
+        raise ValueError("插入图片失败") from exc
 
 
 def _run_text(r) -> str:

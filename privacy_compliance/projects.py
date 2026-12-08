@@ -67,6 +67,8 @@ def save(project: Dict) -> Dict:
     """整存一个项目，返回补好 id/时间戳的副本。"""
     _ensure_dir()
     rec = {k: project.get(k) for k in FIELDS if k in project}
+    from .images import validate_images
+    validate_images(list((rec.get('overrides') or {}).values()))
     pid = rec.get("id") or new_id()
     if not _ID_RE.match(pid):
         raise ValueError("非法项目 id")
