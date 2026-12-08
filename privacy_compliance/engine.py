@@ -144,31 +144,29 @@ def eval_check(chk: Check, policy: Policy) -> Tuple[bool, List[str]]:
             if not hit:
                 ok = False
                 break
-            ev.extend(policy.find([kw], 100)[:1])
+            ev.extend(policy.evidence([kw], max_items=1))
         return ok, ev
 
     if t == "kw_none":
         hit = any(policy.count(kw) > 0 for kw in chk.keywords)
-        return (not hit), ([] if not hit else policy.find(chk.keywords, 100)[:2])
+        return (not hit), ([] if not hit else policy.evidence(chk.keywords, max_items=2))
 
     if t == "section":
         ok = policy.has_section_about(chk.keywords)
         if ok:
-            for h in policy.headings:
-                if any(k in h for k in chk.keywords):
-                    return True, [h]
+            return True, policy.evidence(chk.keywords, max_items=1, prefer_section=True)
         return ok, []
 
     if t == "regex":
         m = re.search(chk.regex, policy.full_text)
         if m:
-            s = max(0, m.start() - 40)
-            return True, [policy.full_text[s:m.end() + 40]]
+            # Regex evidence is mapped to the owning paragraph/section too.
+            return True, policy.evidence([m.group(0)], max_items=1) or [m.group(0)]
         return False, []
 
     # 默认 kw_any
-    hits = policy.find(chk.keywords, 100)
-    return bool(hits), hits[:2]
+    hits = policy.evidence(chk.keywords, max_items=2)
+    return bool(hits), hits
 
 
 def eval_rule(rule: Rule, policy: Policy, standard: str = STANDARD_DEFAULT) -> Finding:

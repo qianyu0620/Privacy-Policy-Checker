@@ -89,6 +89,45 @@ class Policy:
                     return hits
         return hits
 
+    def evidence(self, kws: List[str], max_items: int = 3,
+                 max_chars: int = 1200, prefer_section: bool = True) -> List[str]:
+        """Return complete paragraph/section evidence around keyword hits.
+
+        A hit is mapped back to its owning paragraph; when available, the whole
+        section (heading plus paragraphs) is returned, bounded by ``max_chars``.
+        This avoids the old ``find`` snippets that cut sentences mid-paragraph.
+        """
+        wanted = [_norm(k) for k in kws if _norm(k)]
+        if not wanted:
+            return []
+        out, seen = [], set()
+        # Keep evidence finite even for policies containing repeated boilerplate.
+        for section in self.sections:
+            heading = (section.heading or "").strip()
+            paragraphs = [p.strip() for p in section.text.split("\n") if p.strip()]
+            for para in paragraphs:
+                npara = _norm(para)
+                if not any(k in npara for k in wanted):
+                    continue
+                section_body = "\n".join(([heading] if heading else []) + paragraphs).strip()
+                if prefer_section and len(section_body) <= max_chars and (heading or len(paragraphs) > 1):
+                    body = section_body
+                else:
+                    body = "\n".join(([heading] if heading else []) + [para]).strip()
+                if len(body) > max_chars:
+                    # Never cut a sentence in half. If the complete section is too
+                    # large, fall back to the complete matching paragraph (still
+                    # allowed to exceed the soft display budget).
+                    body = (heading + "\n" + para).strip() if heading else para
+                    # A pathological single paragraph is still returned whole;
+                    # the UI wraps it and offers a native copy action.
+                key = body[:80]
+                if body and key not in seen:
+                    seen.add(key); out.append(body)
+                    if len(out) >= max_items:
+                        return out
+        return out
+
     def count(self, *kws: str) -> int:
         n = self.norm_text
         return sum(n.count(_norm(k)) for k in kws if k)

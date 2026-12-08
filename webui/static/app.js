@@ -579,44 +579,9 @@ const state = {
 
   function renderManual() {
     const box = $("manualBox");
-    const wl = (state.result.worklist || []).filter((w) => w.needed);
-    box.innerHTML = "";
-    if (!wl.length) {
-      box.classList.add("hidden");
-      return;
-    }
-    box.classList.remove("hidden");
-    // 两拨分开列（用户 2026-12-07 定稿）：
-    //   需人工操作 —— 默认人工项，工具不下结论，必须本人操作/抓包后补；
-    //   带复核     —— 工具已给结论，但要对照实际功能复核后才能写进报告。
-    const groups = [
-      ["manual", "需人工操作", "工具不下结论，需本人到号内操作、查历史信息或抓包截图后补结论"],
-      ["review", "带复核", "已有初判结论，需对照实际功能 / 渠道复核后确认"],
-    ];
-    groups.forEach(([g, title, desc]) => {
-      const items = wl.filter((w) => (w.group || "review") === g);
-      if (!items.length) return;
-      const byKind = {};
-      items.forEach((w) => { (byKind[w.kind] = byKind[w.kind] || []).push(w); });
-      const h = el("h3", null,
-        title + " " + items.length + " 项：" +
-        Object.entries(byKind).map(([k, v]) => k + " " + v.length).join(" · "));
-      box.appendChild(h);
-      box.appendChild(el("p", "mini", desc));
-      const ul = el("ul");
-      items.slice(0, 60).forEach((w) => {
-        const li = el("li");
-        li.appendChild(el("code", null, w.no + " "));
-        li.appendChild(document.createTextNode(w.title || ""));
-        li.appendChild(el("span", "how", " — " + w.kind + "：" + (w.hint || "")));
-        if (w.onsite && w.onsite.kind) li.appendChild(el("span", "tag gray", w.onsite.kind));
-        ul.appendChild(li);
-      });
-      if (items.length > 60) {
-        ul.appendChild(el("li", "how", "…… 其余 " + (items.length - 60) + " 项见下方「" + title + "」筛选"));
-      }
-      box.appendChild(ul);
-    });
+    const strict = state.result.standard === "strict";
+    box.replaceChildren(el("strong", null, "项目判定口径：" + (strict ? "严格" : "宽松")), el("span", null, strict ? "检查是否披露、是否一致，以及说明是否具体。" : "重点检查未披露和前后矛盾；功能问题仍须实测。"));
+    box.className = "review-standard";
   }
 
   function renderTabs() {
@@ -647,6 +612,7 @@ const state = {
     }
     if (state.filter === "all") return true;
     if (state.filter === "nonconform") return row.conclusion === "不符合";
+    if (state.filter === "pending") return row.conclusion === "待核实";
     if (state.filter === "conform") return row.conclusion === "符合";
     if (state.filter === "na") return row.conclusion === "不适用";
     if (state.filter === "manual" || state.filter === "review") {
@@ -677,7 +643,8 @@ const state = {
   function renderItem(row) {
     const open = state.expanded[row.no];
     const box = el("div", "item");
-    const hd = el("div", "item-hd");
+    const hd = el("button", "item-hd");
+    hd.type = "button"; hd.setAttribute("aria-expanded", String(Boolean(open)));
     hd.appendChild(el("span", "item-no", row.no));
     hd.appendChild(el("span", "item-title", row.title));
 
@@ -693,6 +660,7 @@ const state = {
     } else if (w0 && w0.needed && (w0.group || "review") === "review") {
       tags.appendChild(el("span", "tag gray", "带复核"));
     }
+    tags.appendChild(el("span", "tag standard-tag", state.result.standard === "strict" ? "严格口径" : "宽松口径"));
     if (row.edited) tags.appendChild(el("span", "tag edited", "已改"));
     hd.appendChild(tags);
     hd.onclick = () => {
@@ -719,40 +687,28 @@ const state = {
       return d;
     };
 
-    bd.appendChild(kv("检测要求", row.requirement));
-    bd.appendChild(kv("分类 / 来源", (row.category || "") + " · " + (row.source || "")));
-    const w = w0;
-    if (w && w.needed) {
-      bd.appendChild(kv((w.group || "review") === "manual" ? "需人工操作" : "带复核",
-        w.kind + "：" + (w.hint || "")));
-    }
-    const on = row.onsite;
-    if (on) {
-      const openOn = state.expandedOnsite[row.no];
-      const head = el("div", "sublabel onsite-hd",
-        "现场校验（" + (on.kind || "界面操作") + "）" + (openOn ? " ▾" : " ▸"));
-      head.onclick = () => {
-        state.expandedOnsite[row.no] = !state.expandedOnsite[row.no];
-        renderItems();
-      };
-      bd.appendChild(head);
-      if (openOn) {
-        if (on.where) bd.appendChild(kv("去哪儿", on.where));
-        if (on.how && on.how.length) bd.appendChild(kv("怎么走", on.how));
-        if (on.look && on.look.length) bd.appendChild(kv("看什么", on.look));
-        if (on.shot) bd.appendChild(kv("截什么图", on.shot));
-        if (on.format) bd.appendChild(kv("写法", on.format));
-      }
-    }
-    bd.appendChild(kv("政策原文摘录", row.evidence && row.evidence.length ? row.evidence :
-      "本项没有可展示的原文摘录。请核对政策全文；没有摘录不等于没有披露。"));
-    bd.appendChild(kv("本次判定口径", state.result.standard === "strict"
-      ? "严格：除完全未披露和前后矛盾外，也检查披露是否足够具体。"
-      : "宽松：重点检查完全未披露或前后矛盾；仅缺少细节不单独报为问题。"));
-    // 符合项：告诉操作者截隐私政策的哪一段原文（含小标题）
-    if (row.shotHint && row.conclusion !== "不符合") bd.appendChild(kv("截图指引", row.shotHint));
-    bd.appendChild(kv("检测标准规范", row.standard));
-
+    bd.appendChild(kv("本项判定要求", row.requirement));
+    const on = row.onsite || w0?.onsite;
+    if (on && w0?.needed) {
+      const steps = el("section", "field-guide");
+      steps.appendChild(el("h3", null, "现场操作 · " + (on.kind || w0.kind)));
+      if (on.where) steps.appendChild(kv("操作入口", on.where));
+      if (on.how?.length) steps.appendChild(kv("操作步骤", on.how));
+      if (on.look?.length) steps.appendChild(kv("判定要点", on.look));
+      if (on.shot) steps.appendChild(kv("留证位置", on.shot));
+      bd.appendChild(steps);
+    } else if (w0?.needed) bd.appendChild(kv("现场操作", w0.hint));
+    const source = el("details", "source-record");
+    source.appendChild(el("summary", null, "政策原文依据（" + (row.evidence || []).length + " 处）"));
+    (row.evidence || []).forEach(text => source.appendChild(el("blockquote", null, text)));
+    if (!row.evidence?.length) source.appendChild(el("p",null,"未定位到可引用的原文，不代表政策没有披露。"));
+    bd.appendChild(source);
+    const spec = el("details", "source-record");
+    spec.appendChild(el("summary", null, "检测规范与来源"));
+    spec.appendChild(kv("检测标准规范", row.standard));
+    spec.appendChild(kv("分类 / 来源", [row.category,row.source].filter(Boolean).join(" · ")));
+    if (row.shotHint && !w0?.needed) spec.appendChild(kv("截图指引", row.shotHint));
+    bd.appendChild(spec);
     // 结论
     const cLabel = el("div", "sublabel", "结论");
     const sel = el("select");
