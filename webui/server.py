@@ -264,7 +264,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, body, ctype, {"Content-Disposition": disp})
 
 
-VERSION = "1.6.1"
+VERSION = "1.7.0"
 OUT_DIR = DEFAULT_OUT
 
 
