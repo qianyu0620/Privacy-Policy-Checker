@@ -539,14 +539,9 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
             advice = "无"
         ev = []
         if item.get("evidence"):
-            # Re-anchor model excerpts to the source paragraph/section so the
-            # API never returns a clipped sentence when the policy contains it.
             raw_ev = str(item["evidence"]).strip()
-            ev = policy.evidence([raw_ev], max_items=1)
-            if not ev:
-                ev = policy.evidence([raw_ev[:40]], max_items=1)
-            if not ev:
-                ev = [raw_ev]
+            ev = policy.evidence([raw_ev], max_items=1) or policy.evidence([raw_ev[:40]], max_items=1)
+            if not ev: ev = [raw_ev]
         if not ev and r.no in base_by_no:
             ev = list(base_by_no[r.no].evidence)[:2]
         out.append(Finding(

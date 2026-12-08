@@ -97,36 +97,28 @@ class Policy:
         section (heading plus paragraphs) is returned, bounded by ``max_chars``.
         This avoids the old ``find`` snippets that cut sentences mid-paragraph.
         """
-        wanted = [_norm(k) for k in kws if _norm(k)]
-        if not wanted:
-            return []
-        out, seen = [], set()
-        # Keep evidence finite even for policies containing repeated boilerplate.
-        for section in self.sections:
-            heading = (section.heading or "").strip()
-            paragraphs = [p.strip() for p in section.text.split("\n") if p.strip()]
-            for para in paragraphs:
-                npara = _norm(para)
-                if not any(k in npara for k in wanted):
-                    continue
-                section_body = "\n".join(([heading] if heading else []) + paragraphs).strip()
-                if prefer_section and len(section_body) <= max_chars and (heading or len(paragraphs) > 1):
-                    body = section_body
-                else:
-                    body = "\n".join(([heading] if heading else []) + [para]).strip()
-                if len(body) > max_chars:
-                    # Never cut a sentence in half. If the complete section is too
-                    # large, fall back to the complete matching paragraph (still
-                    # allowed to exceed the soft display budget).
-                    body = (heading + "\n" + para).strip() if heading else para
-                    # A pathological single paragraph is still returned whole;
-                    # the UI wraps it and offers a native copy action.
-                key = body[:80]
-                if body and key not in seen:
-                    seen.add(key); out.append(body)
-                    if len(out) >= max_items:
-                        return out
-        return out
+        text = self.full_text
+        norm = self.norm_text
+        found = []
+        for kw in kws:
+            needle = _norm(kw)
+            if not needle: continue
+            pos = norm.find(needle)
+            if pos < 0: continue  # Never present an unverified model phrase as a quote.
+            lo, hi = self._offsets[pos], self._offsets[pos + len(needle) - 1] + 1
+            lo = text.rfind("\n", 0, lo) + 1
+            hi = text.find("\n", hi)
+            paragraph = text[lo:hi if hi >= 0 else None].strip()
+            quote = paragraph
+            if prefer_section:
+                for sec in self.sections:
+                    body = sec.text.strip()
+                    if paragraph in body and len(body) <= max_chars and sec.heading in self.headings:
+                        quote = body if body.startswith(sec.heading) else sec.heading + "\n" + body
+                        break
+            if quote and quote not in found: found.append(quote)
+            if len(found) >= max_items: break
+        return found
 
     def count(self, *kws: str) -> int:
         n = self.norm_text

@@ -411,3 +411,6 @@ details.adv[open] > summary { margin-bottom: 14px; }
 
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--rule-strong); border: 3px solid transparent; background-clip: content-box; }
+
+/* 检测底稿使用正文级字号，避免长标题与标签争抢同一行。 */
+.item-title{font:600 16px/1.55 var(--sans)} .item-hd{padding-block:14px}.item-bd .kv,.item-bd textarea,.source-record blockquote{font-size:15px}.item-bd .sublabel,.source-record summary{font-size:14px;color:var(--ink-2)}.field-guide h3,.review-standard strong{font:600 16px/1.55 var(--sans)}.review-standard,.item-hd>.tags{flex-wrap:wrap}.field-guide .kv .k{font-weight:600;color:#594827}

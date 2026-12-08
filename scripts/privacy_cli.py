@@ -232,7 +232,7 @@ def cmd_analyze(req):
             "conclusion": f.conclusion,
             "process": f.process,
             "advice": f.advice,
-            "evidence": f.evidence[:4],
+            "evidence": policy.evidence(f.evidence, max_items=4),
             "auto": f.auto,
             "note": f.note,
             # 现场校验指引：去哪儿点 / 看什么 / 截什么图（脱敏的通用形态）

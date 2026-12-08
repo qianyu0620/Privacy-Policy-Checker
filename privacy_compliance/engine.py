@@ -160,7 +160,6 @@ def eval_check(chk: Check, policy: Policy) -> Tuple[bool, List[str]]:
     if t == "regex":
         m = re.search(chk.regex, policy.full_text)
         if m:
-            # Regex evidence is mapped to the owning paragraph/section too.
             return True, policy.evidence([m.group(0)], max_items=1) or [m.group(0)]
         return False, []
 
