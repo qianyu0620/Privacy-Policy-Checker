@@ -220,6 +220,24 @@ python -m compileall privacy_compliance scripts
 
 欢迎提交 Bug、规则改进和界面改进。提交内容前请确认你拥有相应权利，并不要上传真实客户数据、个人信息、密钥或内部文件。提交到仓库的内容可能按项目许可证公开，若贡献包含独立版权或特殊许可，请在 Pull Request 中明确说明。
 
+## v2.0.0-beta：授权包解析（默认关闭）
+
+v2 beta 在不改变旧版分析/导出结论的前提下，提供可选的 APK / wxapkg 离线解析与证据链增强：
+
+- 通过 `BETA_PACKAGE_ANALYSIS_ENABLED=true` 显式开启；默认关闭时不注册解析路由、不加载 worker 或知识库。
+- 解析仅读取 ZIP/头部/字符串元数据，不执行 DEX 或 JavaScript，不联网；输入与解压大小、目录项、路径穿越均有限额。
+- DSH 路由：`POST /api/dsh-privacy-compliance/artifact/parse`，正文可传 `path` 或 `dataBase64`；仅在 beta 开启时出现。
+- Agent 工具：`beta_package_analysis_parse`（同一开关控制）。
+- 分析请求可在 beta 开启后带 `evidenceChain: true`，结果行新增只读 `evidence_chain`，不会改写 `conclusion/verdict/process`；抓包和实机功能验证仍由检测人员完成。
+- SQLite 异步 JobStore 与 worker API 位于 `beta_package_analysis/`，默认不创建数据库；用于后续异步任务接入。
+
+### v2 beta 验证
+
+```bash
+python3 -m unittest tests.beta.test_async_jobs
+BETA_PACKAGE_ANALYSIS_ENABLED=true python3 -m beta_package_analysis.worker
+```
+
 ## 版本记录
 
 | 版本 | 主要修改 |

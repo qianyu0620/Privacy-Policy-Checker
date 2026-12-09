@@ -323,7 +323,43 @@ function persistUpload(fileName, base64) {
   return target;
 }
 
-function makeRoutes(ctx, logger) {
+function betaEnabled(config = {}) {
+  const value = config.betaPackageAnalysisEnabled ?? process.env.BETA_PACKAGE_ANALYSIS_ENABLED;
+  return value === true || value === 1 || String(value).toLowerCase() === "true";
+}
+
+function runBetaPython(script, payload, cfg) {
+  try {
+    const result = spawnSync(cfg.python || detectPython(), ["-c", script], {
+      cwd: cfg.projectRoot,
+      input: JSON.stringify(payload || {}),
+      encoding: "utf8",
+      timeout: 120000,
+      env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
+    });
+    if (result.error) return { ok: false, error: result.error.message, code: "spawn-failed" };
+    const out = String(result.stdout || "").trim();
+    if (!out) return { ok: false, error: String(result.stderr || "beta parser returned no output").trim(), code: "empty-output" };
+    return JSON.parse(out);
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error), code: "beta-failed" };
+  }
+}
+
+const BETA_PARSE_SCRIPT = `import json,sys
+from beta_package_analysis.api import analyze_bytes, analyze_file
+p=json.load(sys.stdin)
+try:
+  if p.get('path'):
+    result=analyze_file(p['path'], p.get('options'))
+  else:
+    import base64
+    result=analyze_bytes(base64.b64decode(p.get('dataBase64','')), p.get('name','artifact'))
+  print(json.dumps({'ok':True,'result':result}, ensure_ascii=False))
+except Exception as e:
+  print(json.dumps({'ok':False,'error':str(e),'code':'parse-failed'}, ensure_ascii=False))`;
+
+function makeRoutes(ctx, logger, pluginConfig = {}) {
   const guard = (handler) => async (req, res) => {
     if (!isLoopbackRequest(req)) {
       writeJson(res, 403, { ok: false, error: "forbidden: loopback-only" });
@@ -512,8 +548,22 @@ function makeRoutes(ctx, logger) {
     writeJson(res, 200, result);
   });
 
+  const betaParse = guard(async (req, res) => {
+    if (!betaEnabled(pluginConfig)) {
+      writeJson(res, 404, { ok: false, error: "beta package analysis disabled" });
+      return;
+    }
+    const body = await readBody(req);
+    const cfg = runtimeConfig(body);
+    if (!body.path && !body.dataBase64) {
+      writeJson(res, 400, { ok: false, error: "path or dataBase64 is required" });
+      return;
+    }
+    writeJson(res, 200, runBetaPython(BETA_PARSE_SCRIPT, body, cfg));
+  });
+
   const health = guard(async (req, res) => {
-    // 面板里嵌的是本地版界面，它读 python / outDir / providers 来填顶栏与下拉；
+    // 面板里嵌的是本地版界面，它读 python / outDir / providers 来填顶栏与下拉;
     // 这里必须回同一份形状，否则界面上会显示 undefined。
     const cfg = runtimeConfig({});
     const info = await runCli("health", { outDir: cfg.outDir }, cfg, { timeoutMs: 30000 });
@@ -526,6 +576,7 @@ function makeRoutes(ctx, logger) {
 
   return [
     { kind: "exact", path: `${API_PREFIX}/health`, handler: health },
+    ...(betaEnabled(pluginConfig) ? [{ kind: "exact", path: `${API_PREFIX}/artifact/parse`, handler: betaParse }] : []),
     { kind: "exact", path: `${API_PREFIX}/probe`, handler: probe },
     { kind: "exact", path: `${API_PREFIX}/policy`, handler: policy },
     { kind: "exact", path: `${API_PREFIX}/analyze`, handler: analyze },
@@ -583,7 +634,7 @@ function summarizeAnalyze(result, limit = 12) {
   return lines.join("\n");
 }
 
-function makeTools(ctx, logger) {
+function makeTools(ctx, logger, pluginConfig = {}) {
   const commonParams = {
     projectRoot: {
       type: "string",
@@ -723,7 +774,20 @@ function makeTools(ctx, logger) {
     },
   };
 
-  const disposers = [probeTool, analyzeTool, exportTool].map((tool) => {
+  const betaTool = {
+    name: "beta_package_analysis_parse",
+    description: "Beta: parse APK/WXAPKG artifact metadata when explicitly enabled.",
+    parameters: { type: "object", additionalProperties: false, properties: {
+      path: { type: "string" }, dataBase64: { type: "string" }, name: { type: "string" }, ...commonParams,
+    } },
+    output: { schema: { type: "object", additionalProperties: true }, render(_args, value) { return textBlocks(JSON.stringify(value)); } },
+    async execute(args) {
+      if (!betaEnabled(pluginConfig)) return { ok: false, error: "beta package analysis disabled" };
+      const cfg = runtimeConfig(args || {}); const payload = { ...(args || {}) }; delete payload.projectRoot; delete payload.python;
+      return runBetaPython(BETA_PARSE_SCRIPT, payload, cfg);
+    },
+  };
+  const disposers = [probeTool, analyzeTool, exportTool, ...(betaEnabled(pluginConfig) ? [betaTool] : [])].map((tool) => {
     try {
       return ctx.tools.register(tool);
     } catch (error) {
@@ -747,7 +811,7 @@ export function apply(ctx, config = {}) {
   if (config?.python) DEFAULTS.python = String(config.python);
 
   ctx.effect(() => {
-    const disposers = makeRoutes(ctx, logger).map((route) => {
+    const disposers = makeRoutes(ctx, logger, config).map((route) => {
       try {
         return ctx.webServer.register(route);
       } catch (error) {
@@ -765,6 +829,6 @@ export function apply(ctx, config = {}) {
   }, `${PLUGIN_NAME}: http routes`);
 
   if (ctx.tools) {
-    ctx.effect(() => makeTools(ctx, logger), `${PLUGIN_NAME}: agent tools`);
+    ctx.effect(() => makeTools(ctx, logger, config), `${PLUGIN_NAME}: agent tools`);
   }
 }

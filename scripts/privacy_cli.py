@@ -211,6 +211,18 @@ def cmd_analyze(req):
     f_by_no = {f.no: f for f in findings}
 
     # 4) 逐项装配成前端要的完整行
+    # Beta evidence chains are opt-in and strictly additive: legacy output is
+    # byte-for-byte unchanged unless the caller explicitly enables the field.
+    import os
+    beta_gate = os.getenv("BETA_PACKAGE_ANALYSIS_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+    evidence_enabled = beta_gate and bool(req.get("evidenceChain") or req.get("evidence_chain"))
+    evidence_builder = None
+    if evidence_enabled:
+        try:
+            from beta_package_analysis.evidence import build_evidence_chain
+            evidence_builder = build_evidence_chain
+        except Exception:
+            evidence_enabled = False
     rows = []
     for r in rules:
         f = f_by_no[r.no]
@@ -240,6 +252,11 @@ def cmd_analyze(req):
             # 符合项：告诉操作者截隐私政策的哪一段原文
             "shotHint": enrich_mod.screenshot_hint(policy, f, r),
         })
+        if evidence_enabled and evidence_builder is not None:
+            try:
+                rows[-1]["evidence_chain"] = [x.to_dict() for x in evidence_builder(policy, r, f, evidence=rows[-1]["evidence"])]
+            except Exception as exc:
+                _log("[analyze] evidence chain skipped:", exc)
 
     worklist = assist.build_worklist(rules, findings)
     return {
