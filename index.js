@@ -323,18 +323,64 @@ function persistUpload(fileName, base64) {
   return target;
 }
 
+/**
+ * Beta 包解析的开关状态。
+ *
+ * 早先这里只看插件配置与环境变量，于是有两个毛病：
+ *   1. 用户在面板里切开关，另一侧（本地 Web 服务）看到的还是旧值；
+ *   2. 路由按开关状态条件注册，切完必须重启插件才生效。
+ * 现在状态落在 ~/.privacy-compliance/beta.json，由 Python 侧现读磁盘，
+ * 两个宿主进程共享同一份，路由恒注册、请求时再判。
+ *
+ * 这里保留一层本地缓存只是为了顶栏渲染不必每次发请求；
+ * 真正做准入判断的是 betaRefresh()，它每次都打后端。
+ */
+const BETA_TRUE = new Set(["1", "true", "yes", "on", "启用", "开"]);
+
+function betaFromConfig(config = {}) {
+  const raw = config?.betaPackageAnalysisEnabled;
+  if (raw === undefined || raw === null || raw === "") {
+    const env = process.env.BETA_PACKAGE_ANALYSIS_ENABLED;
+    if (env === undefined || env === "") return false;
+    return BETA_TRUE.has(String(env).trim().toLowerCase());
+  }
+  if (typeof raw === "boolean") return raw;
+  if (typeof raw === "number") return raw === 1;
+  return BETA_TRUE.has(String(raw).trim().toLowerCase());
+}
+
+/** 向后兼容的同步读取：只在启动时给 UI 一个初值，不作为准入依据。 */
 function betaEnabled(config = {}) {
-  const value = config.betaPackageAnalysisEnabled ?? process.env.BETA_PACKAGE_ANALYSIS_ENABLED;
-  return value === true || value === 1 || String(value).toLowerCase() === "true";
+  return betaFromConfig(config);
+}
+
+/**
+ * 跑一次 Python 读/写 Beta 开关。cfg 走与主流程相同的 detectPython 路径，
+ * 失败时如实返回 enabled:false 而不是抛错——开关读不出来就按关闭处理，
+ * 不能让一个读不出状态的功能变成默认放行。
+ */
+async function betaState(config = {}, enabled) {
+  const cfg = config || {};
+  const req = enabled === undefined ? {} : { enabled };
+  const result = await runCli("beta", req, cfg, { timeoutMs: 30000 });
+  if (!result || result.ok === false) {
+    return { ok: false, enabled: false, source: "unavailable",
+             error: (result && result.error) || "beta state unavailable" };
+  }
+  return result;
 }
 
 function runBetaPython(script, payload, cfg) {
+  // 带 AI 研判时要逐批走模型，几十项能跑几分钟；120s 会把好结果掐断。
+  // 不给一个很长的默认值：不带 AI 的解析本来就是秒级，超时说明解析器卡住，
+  // 早点失败让用户看到比干等有用。
+  const timeout = payload && payload.useAi ? 600000 : 120000;
   try {
     const result = spawnSync(cfg.python || detectPython(), ["-c", script], {
       cwd: cfg.projectRoot,
       input: JSON.stringify(payload || {}),
       encoding: "utf8",
-      timeout: 120000,
+      timeout,
       env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
     });
     if (result.error) return { ok: false, error: result.error.message, code: "spawn-failed" };
@@ -346,16 +392,14 @@ function runBetaPython(script, payload, cfg) {
   }
 }
 
+// 与本地 Web 版走同一段逻辑（privacy_cli.cmd_artifact_parse），
+// 否则同一个安装包在 DSH 面板和本地页面里会给出两套结果。
 const BETA_PARSE_SCRIPT = `import json,sys
-from beta_package_analysis.api import analyze_bytes, analyze_file
+from scripts.privacy_cli import cmd_artifact_parse
 p=json.load(sys.stdin)
+req={k:v for k,v in p.items() if k not in ('projectRoot','python')}
 try:
-  if p.get('path'):
-    result=analyze_file(p['path'], p.get('options'))
-  else:
-    import base64
-    result=analyze_bytes(base64.b64decode(p.get('dataBase64','')), p.get('name','artifact'))
-  print(json.dumps({'ok':True,'result':result}, ensure_ascii=False))
+  print(json.dumps(cmd_artifact_parse(req), ensure_ascii=False))
 except Exception as e:
   print(json.dumps({'ok':False,'error':str(e),'code':'parse-failed'}, ensure_ascii=False))`;
 
@@ -516,6 +560,13 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
     writeJson(res, 200, result);
   });
 
+  const listModels = guard(async (req, res) => {
+    const body = await readBody(req);
+    const cfg = runtimeConfig(body);
+    const result = await runCli("list_models", body, cfg, { timeoutMs: 60000 });
+    writeJson(res, 200, result);
+  });
+
   const projects = guard(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     const id = (url.searchParams.get("id") ?? "").trim();
@@ -549,17 +600,38 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
   });
 
   const betaParse = guard(async (req, res) => {
-    if (!betaEnabled(pluginConfig)) {
-      writeJson(res, 404, { ok: false, error: "beta package analysis disabled" });
+    // 准入判断放在请求里而不是注册时：用户切开关立刻生效，不用重启插件。
+    const cfg = runtimeConfig({});
+    const state = await betaState(cfg);
+    if (!state.enabled) {
+      writeJson(res, 404, {
+        ok: false, code: "beta-disabled",
+        error: "Beta 包解析未开启，请在设置里打开「Beta 包解析」开关",
+        enabled: false, source: state.source,
+      });
       return;
     }
     const body = await readBody(req);
-    const cfg = runtimeConfig(body);
     if (!body.path && !body.dataBase64) {
       writeJson(res, 400, { ok: false, error: "path or dataBase64 is required" });
       return;
     }
     writeJson(res, 200, runBetaPython(BETA_PARSE_SCRIPT, body, cfg));
+  });
+
+  const betaRoute = guard(async (req, res) => {
+    const cfg = runtimeConfig({});
+    let body = {};
+    if (req.method === "POST") {
+      body = await readBody(req) || {};
+      if (!("enabled" in body)) {
+        writeJson(res, 400, { ok: false, error: "缺少 enabled 字段" });
+        return;
+      }
+      writeJson(res, 200, await betaState(cfg, body.enabled));
+      return;
+    }
+    writeJson(res, 200, await betaState(cfg));
   });
 
   const health = guard(async (req, res) => {
@@ -576,7 +648,9 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
 
   return [
     { kind: "exact", path: `${API_PREFIX}/health`, handler: health },
-    ...(betaEnabled(pluginConfig) ? [{ kind: "exact", path: `${API_PREFIX}/artifact/parse`, handler: betaParse }] : []),
+    // 这两条恒注册：开关状态在 handler 内部判定，切完立即生效。
+    { kind: "exact", path: `${API_PREFIX}/beta`, handler: betaRoute },
+    { kind: "exact", path: `${API_PREFIX}/artifact/parse`, handler: betaParse },
     { kind: "exact", path: `${API_PREFIX}/probe`, handler: probe },
     { kind: "exact", path: `${API_PREFIX}/policy`, handler: policy },
     { kind: "exact", path: `${API_PREFIX}/analyze`, handler: analyze },
@@ -584,6 +658,7 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
     { kind: "exact", path: `${API_PREFIX}/download`, handler: download },
     { kind: "exact", path: `${API_PREFIX}/upload`, handler: uploadRoute },
     { kind: "exact", path: `${API_PREFIX}/test-model`, handler: testModel },
+    { kind: "exact", path: `${API_PREFIX}/models`, handler: listModels },
     { kind: "exact", path: `${API_PREFIX}/fetch-url`, handler: fetchUrl },
     { kind: "exact", path: `${API_PREFIX}/projects`, handler: projects },
     { kind: "exact", path: `${API_PREFIX}/projects/save`, handler: projectSave },
@@ -646,6 +721,48 @@ function makeTools(ctx, logger, pluginConfig = {}) {
     },
   };
 
+  const listModelsTool = {
+    name: "privacy_compliance_list_models",
+    description:
+      "查询某个模型服务商当前可用的模型列表（问它的 /models 接口），供用户挑选。拉不到时退回内置预置列表，任何情况下都不会报错中断。返回 models 数组与 source（remote=服务商真实返回 / preset=预置兜底 / empty=都没有）。",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        provider: {
+          type: "string",
+          description:
+            "服务商 id：deepseek/openai/moonshot/dashscope/zhipu/siliconflow/ollama/custom。只用来取预置 baseUrl 与兜底模型名。",
+        },
+        baseUrl: {
+          type: "string",
+          description: "接口地址；省略则用该 provider 的预置 baseUrl。",
+        },
+        apiKey: { type: "string", description: "服务商 API Key（多数服务商列模型也需要鉴权）。" },
+        ...commonParams,
+      },
+    },
+    output: {
+      schema: { type: "object", additionalProperties: true },
+      render(_args, value) {
+        const models = value?.models || [];
+        const src = value?.source === "remote" ? "服务商实时返回" : value?.source === "preset" ? "预置兜底" : "无";
+        const lines = [`来源：${src}　模型数：${models.length}`];
+        if (value?.note) lines.push(value.note);
+        if (value?.error) lines.push("原因：" + value.error);
+        if (models.length) lines.push("", models.map((m) => "· " + m).join("\n"));
+        return textBlocks(lines.join("\n"));
+      },
+    },
+    async execute(args) {
+      const cfg = runtimeConfig(args || {});
+      const payload = { ...(args || {}) };
+      delete payload.projectRoot;
+      delete payload.python;
+      return runCli("list_models", payload, cfg, { timeoutMs: 60000 });
+    },
+  };
+
   const probeTool = {
     name: "privacy_compliance_probe",
     description:
@@ -675,15 +792,15 @@ function makeTools(ctx, logger, pluginConfig = {}) {
   const analyzeTool = {
     name: "privacy_compliance_analyze",
     description:
-      "对一份公众号/生活号隐私政策做 97 项个人信息合规检测。可传本地文件路径或政策正文。platform 取 weixin/gzghao/zhifubao/miniapp/harmony/app 六种口径之一。返回逐项结论、统计、以及哪些项必须由人工实测/抓包才能定案。",
+      "对一份公众号/生活号/小程序/App 的隐私政策做逐项个人信息合规检测。可传本地文件路径或政策正文。platform 取 weixin/gzghao/zhifubao/miniapp/harmony/android/ios 七种口径之一（Android 与 iOS 规则库措辞不同，必须分开选）。返回逐项结论、统计、以及哪些项必须由人工实测/抓包才能定案。",
     parameters: {
       type: "object",
       additionalProperties: false,
       properties: {
         platform: {
           type: "string",
-          enum: ["weixin", "gzghao", "zhifubao", "miniapp", "harmony", "app"],
-          description: "平台口径：weixin=微信服务号、gzghao=微信公众号、zhifubao=支付宝生活号、miniapp/小程序、harmony/鸿蒙元服务、app/移动应用。默认 weixin。",
+          enum: ["weixin", "gzghao", "zhifubao", "miniapp", "harmony", "android", "ios"],
+          description: "平台口径：weixin=微信服务号（97 项）、gzghao=微信公众号（97 项）、zhifubao=支付宝生活号（97 项）、miniapp=微信小程序（182 项）、harmony=鸿蒙元服务（182 项）、android=Android 应用（184 项）、ios=iOS 应用（184 项）。Android 与 iOS 的规则库措辞不同（设备标识 / 相册与短信替代方案），必须按被测端选。默认 weixin。",
         },
         path: { type: "string", description: "隐私政策文件路径（docx/txt/md/pdf）。" },
         text: { type: "string", description: "或直接给政策正文纯文本。" },
@@ -692,8 +809,17 @@ function makeTools(ctx, logger, pluginConfig = {}) {
           type: "boolean",
           description: "是否用 DeepSeek 做语义研判（需要 apiKey）。不填则只用本地关键词规则。",
         },
-        apiKey: { type: "string", description: "DeepSeek API Key；useAi=true 时必填。" },
-        model: { type: "string", description: "模型名，默认 deepseek-chat。" },
+        apiKey: { type: "string", description: "服务商 API Key；useAi=true 时必填。" },
+        baseUrl: {
+          type: "string",
+          description:
+            "接口地址（OpenAI 兼容，到 /v1 为止）。默认 https://api.deepseek.com。用其他服务商（Kimi/通义/智谱/硅基流动/本地 Ollama 等）时填对应的 baseUrl。",
+        },
+        model: {
+          type: "string",
+          description:
+            "模型名。默认 deepseek-chat。可用 privacy_compliance_list_models 先查该服务商当前有哪些模型可选。",
+        },
         standard: {
           type: "string",
           enum: ["strict", "lenient"],
@@ -726,7 +852,11 @@ function makeTools(ctx, logger, pluginConfig = {}) {
       type: "object",
       additionalProperties: false,
       properties: {
-        platform: { type: "string", enum: ["weixin", "gzghao", "zhifubao", "miniapp", "harmony", "app"], description: "平台口径。" },
+        platform: {
+          type: "string",
+          enum: ["weixin", "gzghao", "zhifubao", "miniapp", "harmony", "android", "ios"],
+          description: "平台口径；Android 与 iOS 必须分开选（规则库措辞不同）。默认 weixin。",
+        },
         productName: {
           type: "string",
           description: "检测对象名称，如「XX银行信用卡服务号」，会出现在封面与文件名里。",
@@ -776,18 +906,62 @@ function makeTools(ctx, logger, pluginConfig = {}) {
 
   const betaTool = {
     name: "beta_package_analysis_parse",
-    description: "Beta: parse APK/WXAPKG artifact metadata when explicitly enabled.",
+    description: "Beta：解析 APK / IPA / WXAPKG 安装包，输出包名、版本、软件大小、签名证书主题、权限、组件、第三方 SDK 指纹等包内事实，并映射到当前平台的检测项，列出该去抓包实测的清单。结论一律「待核实」——静态解析只能证明「声明了什么」，证明不了「运行时有没有这么干」。传 useAi=true 可让模型基于这些包内事实逐项给出建议结论、引用依据，并说明还缺什么、该抓什么包。需要在设置里先打开「Beta 包解析」开关。签名信息的 sigValid 恒为 null：本工具不验签，有效性请用 apksigner/codesign 判定。",
     parameters: { type: "object", additionalProperties: false, properties: {
-      path: { type: "string" }, dataBase64: { type: "string" }, name: { type: "string" }, ...commonParams,
+      path: { type: "string", description: "安装包本地路径（.apk / .ipa / .wxapkg / .wxa）。" },
+      dataBase64: { type: "string", description: "安装包 base64，与 path 二选一。" },
+      name: { type: "string", description: "展示用的包名/文件名。" },
+      platform: { type: "string", enum: ["android", "ios", "miniapp"], description: "按哪个口径映射检测项。省略则按包格式自动推断（apk→android、ipa→ios、wxapkg→miniapp）。" },
+      policy: { type: "string", description: "隐私政策正文。给了就把「包内检出的第三方 SDK」和「政策里有没有披露它」交叉核对，对没披露的项倾向判不符合；不给则全为待实测。" },
+      standard: { type: "string", enum: ["strict", "lenient"], description: "判定口径，与政策分析一致。默认 strict。" },
+      useAi: { type: "boolean", description: "true = 让模型结合权限、Manifest 配置、敏感 API 引用、SDK 指纹、iOS 用途说明逐项研判，给出建议结论与依据。需要 apiKey，耗时数分钟。" },
+      apiKey: { type: "string", description: "DeepSeek API Key；useAi=true 时必填。" },
+      baseUrl: { type: "string", description: "接口地址，默认 https://api.deepseek.com" },
+      model: { type: "string", description: "模型名，默认 deepseek-chat" },
+      reportStandard: { type: "string", description: "报告判定要求摘录（如检测依据/判定标准原文）。给了模型会按这套要求判，而不是凭通用经验。" },
+      ...commonParams,
     } },
     output: { schema: { type: "object", additionalProperties: true }, render(_args, value) { return textBlocks(JSON.stringify(value)); } },
     async execute(args) {
-      if (!betaEnabled(pluginConfig)) return { ok: false, error: "beta package analysis disabled" };
-      const cfg = runtimeConfig(args || {}); const payload = { ...(args || {}) }; delete payload.projectRoot; delete payload.python;
-      return runBetaPython(BETA_PARSE_SCRIPT, payload, cfg);
+      const cfg = runtimeConfig(args || {});
+      // 同样在调用时判开关，而不是在注册时——开关状态变了立刻生效。
+      const state = await betaState(cfg);
+      if (!state.enabled) {
+        return { ok: false, code: "beta-disabled", enabled: false,
+                 error: "Beta 包解析未开启，请在设置里打开「Beta 包解析」开关" };
+      }
+      const payload = { ...(args || {}) };
+      delete payload.projectRoot;
+      delete payload.python;
+      const out = runBetaPython(BETA_PARSE_SCRIPT, payload, cfg);
+      // AI 结论是「建议」，必须在返回值里明说，否则调用方容易直接当结论写进报告。
+      if (out && out.ai && out.ai.used) {
+        out.aiNote = "ai 字段中的 conclusion 为模型建议，须经检测人确认（抓包/实测）后才能写入报告结论。";
+      }
+      return out;
     },
   };
-  const disposers = [probeTool, analyzeTool, exportTool, ...(betaEnabled(pluginConfig) ? [betaTool] : [])].map((tool) => {
+
+  const betaFlagTool = {
+    name: "beta_package_analysis_config",
+    description: "读 / 写 Beta 包解析开关。不带 enabled 参数=只查当前状态；带 enabled=true/false=设置。开关状态本机共享，DSH 插件与本地 Web 服务看到的是同一个。",
+    parameters: { type: "object", additionalProperties: false, properties: {
+      enabled: { type: "boolean", description: "省略即只查询，不修改。" },
+      ...commonParams,
+    } },
+    output: { schema: { type: "object", additionalProperties: true }, render(_args, value) {
+      if (!value || value.ok === false) return textBlocks("读取开关失败：" + (value?.error ?? "未知错误"));
+      return textBlocks(value.enabled ? "Beta 包解析：已开启" : "Beta 包解析：已关闭");
+    } },
+    async execute(args) {
+      const cfg = runtimeConfig(args || {});
+      return betaState(cfg, (args || {}).enabled);
+    },
+  };
+
+  // 两个 beta 工具恒注册：未开启时工具自己回 beta-disabled，
+  // 这样模型能直接告诉用户去开开关，而不是发现工具凭空不存在。
+  const disposers = [probeTool, analyzeTool, exportTool, listModelsTool, betaTool, betaFlagTool].map((tool) => {
     try {
       return ctx.tools.register(tool);
     } catch (error) {

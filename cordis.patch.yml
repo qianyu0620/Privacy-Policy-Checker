@@ -1,5 +1,8 @@
 - insert:
     # name 必须与 package.json 的 name 一致：dsh plugin add <repo> 装进来的包叫这个名字，
     # patch 里写别的名字会让插件行解析不到模块。
-    - id: privacy-policy-checker
-      name: privacy-policy-checker
+    # id 也必须与 name 一致，否则 profile 无法把这一行当作「可管理条目」——
+    # 表现是 plugin_manager 报 unaddressable，改完代码也重启不了插件行，
+    # 进程里一直跑着启动时加载的旧 index.js。
+    - id: dsh-privacy-compliance
+      name: dsh-privacy-compliance

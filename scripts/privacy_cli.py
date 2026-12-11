@@ -349,11 +349,18 @@ def cmd_export(req):
     # 否则同一目录下两份同名文件会互相覆盖，正式报告被悄悄顶掉。
     if engine_mod.normalize_standard(req.get("standard")) == "lenient":
         base += "_宽松口径"
+    # Android 与 iOS 共用同一套 184 项规则、同一个检测对象名，只靠 product 区分
+    # 会让「同一款 App 的安卓包和 iOS 包」两份报告撞名 —— 后导出的那份直接覆盖前一份。
+    # 只有这两个平台需要后缀，公众号/小程序口径本身互斥，不必也不该改动它们的文件名。
+    if platform in ("android", "ios"):
+        base += "_" + ("Android" if platform == "android" else "iOS")
     docx_path = os.path.join(out_dir, base + "_隐私合规检测报告.docx")
     xlsx_path = os.path.join(out_dir, base + "_检测结果汇总表.xlsx")
 
     ReportBuilder(platform).build(docx_path, findings, rules_by_no, info, product)
-    XlsxBuilder(platform).build(xlsx_path, findings, rules_by_no, product, app_name)
+    # info 必须传：「版本」列取自 info.version、2.1 表也靠它，
+    # 漏传会让汇总表该列整列空白（模板里就是空单元格，看不出来是漏传）。
+    XlsxBuilder(platform).build(xlsx_path, findings, rules_by_no, product, app_name, info)
 
     return {
         "ok": True,
@@ -370,6 +377,136 @@ def _safe(name):
     """文件名里不能出现路径分隔符与空白。"""
     bad = '/\\:*?"<>|\r\n\t '
     return "".join("_" if c in bad else c for c in name).strip("_") or "report"
+
+
+# ---------------------------------------------------------------------------
+# beta 包解析
+# ---------------------------------------------------------------------------
+
+def cmd_artifact_parse(req):
+    """解析安装包，返回事实 + 规则映射（Beta）。
+
+    两种入参：path（本地路径）或 dataBase64（前端上传）。base64 那条路会先
+    解到内存再解析，不落临时文件 —— 安装包可能含未公开的业务包名，
+    落盘就等于在磁盘上留了份副本。
+
+    第三个可选入参 policy（政策正文）：给了就做交叉核对 —— 包里检出某个 SDK、
+    政策里搜不到它的名字，「未告知所集成第三方SDK」这类结论才有方向性。
+    不给只出事实清单，方向一律「需实测」。
+    """
+    import base64
+    from beta_package_analysis.api import parse_bytes, parse_file
+    from beta_package_analysis import judge
+
+    name = (req.get("name") or "").strip()
+    if req.get("path"):
+        result = parse_file(req["path"])
+    elif req.get("dataBase64"):
+        blob = req["dataBase64"]
+        if isinstance(blob, str) and blob.startswith("data:"):
+            blob = blob.split(",", 1)[-1]
+        try:
+            raw = base64.b64decode(blob, validate=False)
+        except Exception as exc:
+            raise ValueError("dataBase64 解码失败：%s" % exc)
+        result = parse_bytes(raw, name or "artifact")
+    else:
+        raise ValueError("path 或 dataBase64 至少要给一个")
+
+    if name:
+        result["name"] = name
+
+    # 口径：用户显式指定优先；没指定就按包格式推，推不出来才回 android
+    wanted = (req.get("platform") or "").strip()
+    detected = _guess_platform(result)
+    platform = wanted or detected
+    result["platform"] = platform
+    result["detectedPlatform"] = detected
+    mismatch = judge.platform_mismatch(result, platform) if wanted else ""
+    if mismatch:
+        result["platformWarning"] = mismatch
+
+    policy = req.get("policy") or ""
+    try:
+        result["findings"] = judge.evaluate(result, platform, policy=policy or None)
+        result["judgeStats"] = judge.summarize(result["findings"])
+        result["crossChecked"] = bool(policy)
+    except Exception as exc:
+        _log("[artifact] judge failed:", exc)
+        result["findings"] = []
+        result["judgeStats"] = {"total": 0, "hit": 0, "error": str(exc)[:200]}
+        result["judgeError"] = str(exc)[:300]
+
+    # 可选：让模型基于包内事实逐条研判。
+    # 静态证据只能证明「有这个能力」，判不了「实际这么干」；但报告里要写的是
+    # 符合/不符合。这一层的价值是把多条事实合成一个可签字的判断，
+    # 代价是可能编造 —— 所以它输出的只是「建议」，且必须引用具体事实。
+    if req.get("useAi"):
+        result["ai"] = _artifact_ai(result, platform, req, sdk_brief if "sdk_brief" in dir() else "")
+
+    return {"ok": True, **result}
+
+
+def _artifact_ai(result, platform, req, _unused=""):
+    """跑 AI 研判并把结果合并进 findings。任何失败都如实返回，不假装成功。"""
+    from beta_package_analysis import ai_judge
+    from privacy_compliance import engine as engine_mod
+
+    api_key = (req.get("apiKey") or "").strip()
+    if not api_key:
+        return {"used": False, "reason": "未提供 DeepSeek API Key，仅输出静态证据"}
+    findings = result.get("findings") or []
+    if not findings:
+        return {"used": False, "reason": "没有可研判的检测项"}
+    try:
+        rules_by_no = {r.no: r for r in engine_mod.load_rules(platform)}
+        ai_judge.adjudicate(
+            result, platform, findings, rules_by_no,
+            api_key=api_key,
+            base_url=(req.get("baseUrl") or "https://api.deepseek.com"),
+            model=(req.get("model") or "deepseek-chat"),
+            standard=(req.get("standard") or "strict"),
+            policy_brief=(req.get("reportStandard") or ""),
+        )
+        stats = ai_judge.summarize(findings)
+        result["findings"] = findings
+        return {"used": stats["aiJudged"] > 0, **stats}
+    except Exception as exc:  # noqa: BLE001 - 降级必须如实上报
+        _log("[artifact] ai judge failed:", exc)
+        for f in findings:
+            f.setdefault("aiNote", "AI 研判失败，已保留静态证据")
+        return {"used": False, "reason": "AI 研判失败：%s" % str(exc)[:200]}
+
+
+
+def _guess_platform(result):
+    """按解析出的格式猜平台口径，用户没指定时用。"""
+    fmt = (result.get("format") or "").lower()
+    if fmt == "ipa":
+        return "ios"
+    if fmt in ("apk", "wxapkg", "zip"):
+        return "android" if fmt != "wxapkg" else "miniapp"
+    return "android"
+
+
+# ---------------------------------------------------------------------------
+# beta 包解析开关
+# ---------------------------------------------------------------------------
+
+def cmd_beta(req):
+    """读 / 写 Beta 包解析开关。
+
+    不带 enabled 字段 = 只读当前状态；带 enabled = 写入并回读。
+    状态落磁盘（~/.privacy-compliance/beta.json）而不是进程内存，
+    这样 DSH 插件与本地 Web 服务两个进程看到的是同一个开关，
+    切完也不用重启插件。
+    """
+    from privacy_compliance import flag as flag_mod
+    if "enabled" in req:
+        state = flag_mod.set_enabled(req.get("enabled"))
+    else:
+        state = flag_mod.is_enabled()
+    return {"ok": True, "enabled": bool(state.get("enabled")), **state}
 
 
 # ---------------------------------------------------------------------------
@@ -398,7 +535,10 @@ def cmd_probe(_req):
     # 已接好规则库 + items + 模板的平台；前端下拉应与这里一一对应。
     # 新增平台先在 docx_writer.PLATFORM_TEMPLATES / PLATFORM_PROFILES 注册，再写进这里，
     # 否则 /api/probe 不会报告它、也不能导出。
-    for plat in ("weixin", "gzghao", "zhifubao", "miniapp", "harmony", "app"):
+    # "app" 是历史的 Android/iOS 混排口径，保留只为兼容旧项目存档；
+    # 新报告用 android / ios 两个独立口径（规则库措辞按平台改写）。
+    for plat in ("weixin", "gzghao", "zhifubao", "miniapp", "harmony",
+                 "android", "ios", "app"):
         rules = engine_mod.load_rules(plat)
         overlays[plat] = {
             "rules": len(rules),
@@ -470,6 +610,61 @@ def cmd_test_model(req):
             "reply": (reply or "").strip()[:120]}
 
 
+def cmd_list_models(req):
+    """拉取该服务商当前可用的模型列表，供界面下拉选择。
+
+    分三层兜底，保证用户任何情况下都能选到东西：
+      1. 服务商 /models 真实返回    → source="remote"
+      2. 服务商没给（无此接口/无权限/网络不通）→ 退回 providers.py 预置 → source="preset"
+      3. 两边都没有（自定义网关）  → 空列表 + 明确提示手填 → source="empty"
+    """
+    from privacy_compliance.providers import PROVIDERS
+    from privacy_compliance.ai import list_models
+
+    base_url = (req.get("baseUrl") or "").strip().rstrip("/")
+    api_key = (req.get("apiKey") or "").strip()
+    provider = (req.get("provider") or "").strip()
+    preset = PROVIDERS.get(provider) or {}
+    if not base_url:
+        base_url = (preset.get("baseUrl") or "").strip()
+
+    preset_models = list(preset.get("models") or [])
+    if not base_url:
+        return {"ok": True, "models": preset_models, "source": "preset" if preset_models else "empty",
+                "note": "未填 baseUrl，只能给出预置模型名。"}
+
+    result = list_models(api_key, base_url=base_url,
+                         timeout=int(req.get("timeout") or 20))
+    if result.get("ok") and result.get("models"):
+        # 服务商返回的列表未必包含预置的特殊模型名（如 deepseek-reasoner 在老账号上），
+        # 合并去重后按字母序排，让用户既能选到新的也能选到惯用的。
+        merged = list(result["models"])
+        for m in preset_models:
+            if m not in merged:
+                merged.append(m)
+        return {"ok": True, "models": merged, "source": "remote",
+                "count": len(result["models"]), "baseUrl": base_url,
+                "note": "已从服务商拉取 %d 个模型。" % len(result["models"])}
+
+    # 拉取失败：给出预置列表，同时把失败原因带回去。
+    # 提示必须指向真实原因——网络不通和「没这个接口」是两种完全不同的处理方式，
+    # 一句话糊过去会让用户以为是服务商不支持。
+    err = result.get("error") or "服务商未返回模型列表"
+    out = {"ok": True, "models": preset_models,
+           "source": "preset" if preset_models else "empty",
+           "baseUrl": base_url, "error": err}
+    if not preset_models:
+        if "404" in err:
+            out["note"] = "该服务商没有 /models 接口，请直接在模型名里手填。"
+        elif "401" in err or "403" in err:
+            out["note"] = "Key 无效或没有列模型的权限，请直接手填模型名。"
+        else:
+            out["note"] = "拉不到模型列表（%s），请直接手填模型名。" % err[:80]
+    else:
+        out["note"] = "拉取失败，已列出预置模型名；也可直接手填。原因：%s" % err[:80]
+    return out
+
+
 def cmd_health(req):
     """界面启动时读一次：版本、解释器、导出目录、可选服务商。
 
@@ -535,6 +730,7 @@ COMMANDS = {
     "fetch_url": cmd_fetch_url,
     "upload": cmd_upload,
     "test_model": cmd_test_model,
+    "list_models": cmd_list_models,
     "health": cmd_health,
     "projects": cmd_projects,
     "project_get": cmd_project_get,
@@ -543,6 +739,8 @@ COMMANDS = {
     "export": cmd_export,
     "policy": cmd_policy,
     "probe": cmd_probe,
+    "beta": cmd_beta,
+    "artifact_parse": cmd_artifact_parse,
 }
 
 

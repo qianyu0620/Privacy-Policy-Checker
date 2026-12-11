@@ -22,27 +22,70 @@ RULES_DIR = os.path.join(DATA_DIR, "rules")
 
 
 def load_items(platform: str) -> List[Dict]:
-    """读取该平台的 97 项基础文本（编号/标题/要求/标准/分类等）。"""
-    fn = os.path.join(DATA_DIR, "items_%s.json" % platform)
+    """读取该平台的 97 项基础文本（编号/标题/要求/标准/分类等）。
+
+    Android / iOS 各有独立的 184 项文本（安卓专属的替代方案措辞不同），
+    但两者共享同一套 miniapp 结构编号，所以 items 文件是 items_app.json /
+    items_ios.json；harmony 与 miniapp 共用同一份。
+    """
+    fn = os.path.join(DATA_DIR, "items_%s.json" % _items_key(platform))
     with open(fn, "r", encoding="utf-8") as f:
         return json.load(f)["items"]
 
 
 def load_overlay(platform: str) -> Dict[str, Dict]:
-    """读取该平台的判定逻辑覆盖层（按编号索引）。"""
-    fn = os.path.join(RULES_DIR, "overlay_%s.json" % platform)
+    """读取该平台的判定逻辑覆盖层（按编号索引）。
+
+    ios 有独立的 overlay（设备标识、相册/短信替代方案已改成 iOS 口径），
+    android 与历史 "app" 共用 overlay_app.json。
+    """
+    fn = os.path.join(RULES_DIR, "overlay_%s.json" % _items_key(platform))
     if not os.path.exists(fn):
         return {}
     with open(fn, "r", encoding="utf-8") as f:
         return json.load(f)
 
 
+def _items_key(platform: str) -> str:
+    """平台 id → 数据文件名后缀。
+
+    只在这一个地方做归一，新增平台口径时改这里就够，
+    不用去改 load_items / load_overlay 的调用方。
+    """
+    if platform == "ios":
+        return "ios"
+    if platform in ("android", "app"):
+        return "app"
+    return platform
+
+
 _RULES_CACHE: Dict[str, List[Rule]] = {}
+
+# 缓存键附带数据文件的 (mtime, size)。长驻进程（Web 工作台一开就是几小时）里
+# 规则 JSON 改完不会自动重载，曾经导致「改了 items 但分析还是旧标题」——
+# 那种情况下界面上看不出任何异常，只有导出文档里才暴露。用 mtime+size 做指纹，
+# 文件一变指纹就变，缓存自然失效，不必重启进程。
+_RULES_STAMP: Dict[str, tuple] = {}
+
+
+def _data_stamp(platform: str) -> tuple:
+    """规则数据文件的指纹：(路径, mtime, size)。取不到就返回空指纹。"""
+    key = _items_key(platform)
+    parts = []
+    for path in (os.path.join(DATA_DIR, "items_%s.json" % key),
+                 os.path.join(RULES_DIR, "overlay_%s.json" % key)):
+        try:
+            st = os.stat(path)
+            parts.append((path, st.st_mtime_ns, st.st_size))
+        except OSError:
+            parts.append((path, 0, 0))
+    return tuple(parts)
 
 
 def clear_rules_cache():
     """规则文件变了（热更新/测试改写 overlay）后调用。"""
     _RULES_CACHE.clear()
+    _RULES_STAMP.clear()
 
 
 def load_rules(platform: str) -> List[Rule]:
@@ -51,9 +94,12 @@ def load_rules(platform: str) -> List[Rule]:
     每项要构造 Rule + 若干 Check 对象，实测单次约 9ms；并发时每个请求都重做一遍，
     既是纯浪费也增加 GC 压力。返回的列表必须当作**只读**用（eval_rule 不改 rule，
     只改它产出的 Finding），需要改动请 deepcopy。
+
+    缓存按「平台 + 数据文件指纹」失效，所以改完 JSON 不用重启进程。
     """
+    stamp = _data_stamp(platform)
     cached = _RULES_CACHE.get(platform)
-    if cached is not None:
+    if cached is not None and _RULES_STAMP.get(platform) == stamp:
         return cached
     items = load_items(platform)
     overlay = load_overlay(platform)
@@ -91,6 +137,7 @@ def load_rules(platform: str) -> List[Rule]:
         r.equivalents = [Check(**c) for c in alternatives(r.title)]
         rules.append(r)
     _RULES_CACHE[platform] = rules
+    _RULES_STAMP[platform] = stamp
     return rules
 
 
@@ -218,11 +265,17 @@ def eval_rule(rule: Rule, policy: Policy, standard: str = STANDARD_DEFAULT) -> F
     missing = [c for c, ok in results if not ok]
 
     if total == 0:
-        # 没有配置判定逻辑 → 只能人工
+        # 规则库里没给判定逻辑 → 工具对这条**没有任何可陈述的依据**。
+        # 从前这里回「待核实」，结果它会一直待在待办清单最上面，看起来像
+        # 「工具发现了问题待确认」；实际是规则库缺数据。现在如实说缺什么，
+        # 并把这个缺口单独标出来（note=no-check），免得被当成检测发现。
+        gap = ("本项目在规则库中尚未配置判定逻辑（既无政策判据，也无实测指引），"
+               "工具据此无法给出任何结论，需由检测人按 %s 的要求直接判定"
+               % (rule.standard or "对应标准"))
         return Finding(no=rule.no, conclusion=PENDING,
-                       process="待人工核实：" + (rule.fail_note or "本项目需结合功能实测判定"),
-                       advice=rule.advice or "无", evidence=[], auto=True,
-                       note="no-check")
+                       process="规则库缺口：" + gap,
+                       advice=rule.advice or "请按检测标准人工判定本项目并补充规则",
+                       evidence=[], auto=True, note="no-check")
 
     if mode == MODE_MANUAL:
         # 默认人工项：工具不下结论。政策文本的分析结果只作参考附在后面，

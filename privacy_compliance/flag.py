@@ -1,0 +1,103 @@
+"""Beta 包解析的开关存储。
+
+开关要能在**不重启插件**的情况下生效，所以状态放磁盘而不是放插件进程的内存里：
+  - DSH 插件与本地 Web 服务是两个独立进程，内存变量各存一份，用户在面板里
+    切了开关、另一侧看到的还是旧值；
+  - 路由若按开关状态条件注册，切完开关必须重启才生效（这正是原来的毛病）。
+
+因此这里只做一件事：把布尔状态落到 ~/.privacy-compliance/beta.json，
+读取时永远现读磁盘、不缓存。判定入口 is_enabled() 被 api 路由每次请求调用。
+
+优先级（从高到低）：
+  1. 磁盘状态文件（用户在前台的显式开关）
+  2. 环境变量 BETA_PACKAGE_ANALYSIS_ENABLED（部署层面的强制/兜底）
+  3. 默认关闭
+
+磁盘写坏了（手改 JSON、写了一半）不抛异常，退回下一优先级并在返回值里
+带 degraded 标记，避免一个坏文件让整个 Beta 功能起不来。
+"""
+from __future__ import annotations
+
+import json
+import os
+
+STATE_DIR = os.environ.get("PRIVACY_STATE_DIR") or os.path.join(
+    os.path.expanduser("~"), ".privacy-compliance")
+STATE_FILE = os.path.join(STATE_DIR, "beta.json")
+ENV_VAR = "BETA_PACKAGE_ANALYSIS_ENABLED"
+
+_TRUE = {"1", "true", "yes", "on", "启用", "开"}
+
+
+def _from_env():
+    raw = os.getenv(ENV_VAR)
+    if raw is None or str(raw).strip() == "":
+        return None
+    return str(raw).strip().lower() in _TRUE
+
+
+def _read_state():
+    """返回 (bool|None, degraded: bool)。"""
+    try:
+        with open(STATE_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return None, False
+    except (OSError, ValueError):
+        # 文件坏了：不抛，退回环境变量，同时如实告诉调用方
+        return None, True
+    val = data.get("enabled") if isinstance(data, dict) else None
+    if isinstance(val, bool):
+        return val, False
+    if isinstance(val, str):
+        return val.strip().lower() in _TRUE, False
+    return None, False
+
+
+def is_enabled(config: dict | None = None) -> dict:
+    """当前 Beta 开关状态。
+
+    返回 {"enabled": bool, "source": "state"|"env"|"default", "degraded": bool,
+          "updatedAt": str|None}，source 说明这个值是谁定的，便于前端提示。
+    """
+    updated = None
+    try:
+        if os.path.exists(STATE_FILE):
+            updated = _mtime(STATE_FILE)
+    except OSError:
+        pass
+
+    val, degraded = _read_state()
+    if val is not None:
+        return {"enabled": val, "source": "state", "degraded": degraded,
+                "updatedAt": updated}
+
+    env = _from_env()
+    if env is not None:
+        return {"enabled": env, "source": "env", "degraded": degraded,
+                "updatedAt": updated}
+
+    return {"enabled": False, "source": "default", "degraded": degraded,
+            "updatedAt": updated}
+
+
+def set_enabled(value) -> dict:
+    """写入开关状态并回读，保证「写了什么」与「读到什么」一致。"""
+    if isinstance(value, str):
+        value = value.strip().lower() in _TRUE
+    else:
+        value = bool(value)
+    os.makedirs(STATE_DIR, exist_ok=True)
+    tmp = STATE_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"enabled": value, "envVar": ENV_VAR,
+                   "note": "由隐私合规检测工作台写入，勿手改结构"},
+                  f, ensure_ascii=False, indent=1)
+    os.replace(tmp, STATE_FILE)
+    return is_enabled()
+
+
+def _mtime(path: str):
+    from datetime import datetime
+    ts = os.path.getmtime(path)
+    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")

@@ -98,7 +98,7 @@ window.__ModuleLoader__.load({
 
     const STYLE_ID = "dsh-privacy-compliance-style";
     const CSS = `
-.gfp-root {
+.pc-root {
   /* 面板宿主是 .centerCol：只有 flex，没有 position。绝对定位会一路上溯到
      含侧边栏的三栏框架，把左侧图标列表盖住，用户就切不走了。 */
   display: flex;
@@ -111,7 +111,7 @@ window.__ModuleLoader__.load({
   background: var(--dsw-alias-bg-base);
   color: var(--dsw-alias-label-primary);
 }
-.gfp-top {
+.pc-top {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -119,13 +119,13 @@ window.__ModuleLoader__.load({
   border-bottom: 1px solid rgba(127, 127, 127, 0.22);
   flex: 0 0 auto;
 }
-.gfp-title {
+.pc-title {
   font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.2px;
 }
-.gfp-spacer { flex: 1 1 auto; }
-.gfp-btn {
+.pc-spacer { flex: 1 1 auto; }
+.pc-btn {
   font: inherit;
   font-size: 12px;
   padding: 4px 10px;
@@ -136,15 +136,15 @@ window.__ModuleLoader__.load({
   cursor: pointer;
   line-height: 1.4;
 }
-.gfp-btn:hover { background: rgba(127, 127, 127, 0.12); }
-.gfp-link {
+.pc-btn:hover { background: rgba(127, 127, 127, 0.12); }
+.pc-link {
   font-size: 12px;
   opacity: 0.75;
   color: inherit;
   text-decoration: none;
 }
-.gfp-link:hover { opacity: 1; text-decoration: underline; }
-.gfp-frame {
+.pc-link:hover { opacity: 1; text-decoration: underline; }
+.pc-frame {
   flex: 1 1 auto;
   min-height: 0;
   width: 100%;
@@ -171,19 +171,72 @@ window.__ModuleLoader__.load({
 
     /* ───────────────────── 面板 ───────────────────── */
 
+    /**
+     * iframe 是独立文档，拿不到宿主的主题变量，只能靠 prefers-color-scheme，
+     * 而它跟的是操作系统、不是 DSH 主题。所以由这里量出宿主实际底色，
+     * 把 light/dark 传给 iframe（内层监听 pc-theme 消息，写到 data-theme）。
+     */
+    function hostIsDark() {
+      try {
+        const raw = getComputedStyle(document.documentElement)
+          .getPropertyValue("--dsw-alias-bg-base")
+          .trim();
+        const m = /^#?([0-9a-f]{6})$/i.exec(raw);
+        if (m) {
+          const n = parseInt(m[1], 16);
+          const lum = 0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255);
+          return lum < 128;
+        }
+        const rgb = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i.exec(raw);
+        if (rgb) {
+          const lum = 0.2126 * +rgb[1] + 0.7152 * +rgb[2] + 0.0722 * +rgb[3];
+          return lum < 128;
+        }
+      } catch (err) { /* 读不到就按浅色 */ }
+      return null;
+    }
+
     function Panel() {
+      const frameRef = React.useRef(null);
+
+      const push = () => {
+        const dark = hostIsDark();
+        const win = frameRef.current && frameRef.current.contentWindow;
+        if (!win || dark === null) return;
+        try {
+          win.postMessage({ type: "pc-theme", dark }, "*");
+        } catch (err) { /* 跨域或未加载，忽略 */ }
+      };
+
+      // 首帧 + 主题变化（宿主换主题不会通知插件，观察根节点属性即可）
+      React.useEffect(() => {
+        push();
+        const node = frameRef.current;
+        const onLoad = () => push();
+        if (node) node.addEventListener("load", onLoad);
+        let mo = null;
+        try {
+          mo = new MutationObserver(push);
+          mo.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
+        } catch (err) { /* 观察失败就只靠 load 一次 */ }
+        return () => {
+          if (node) node.removeEventListener("load", onLoad);
+          if (mo) mo.disconnect();
+        };
+      }, []);
+
       return h(
         "div",
-        { className: "gfp-root" },
+        { className: "pc-root" },
         h(
           "div",
-          { className: "gfp-top" },
-          h("span", { className: "gfp-title" }, "隐私合规检测工作台"),
-          h("span", { className: "gfp-spacer" }),
+          { className: "pc-top" },
+          h("span", { className: "pc-title" }, "隐私合规检测工作台"),
+          h("span", { className: "pc-spacer" }),
           h(
             "a",
             {
-              className: "gfp-link",
+              className: "pc-link",
               href: API + "/ui/",
               target: "_blank",
               rel: "noreferrer",
@@ -193,7 +246,7 @@ window.__ModuleLoader__.load({
           h(
             "button",
             {
-              className: "gfp-btn",
+              className: "pc-btn",
               type: "button",
               title: "回到 AI 对话",
               onClick: backToConversation,
@@ -202,7 +255,8 @@ window.__ModuleLoader__.load({
           ),
         ),
         h("iframe", {
-          className: "gfp-frame",
+          ref: frameRef,
+          className: "pc-frame",
           src: API + "/ui/",
           title: "隐私合规检测工作台",
         }),

@@ -56,7 +56,13 @@ PLATFORM_TEMPLATES = {
     "zhifubao":  ("tpl_zhifubao_life.docx",    "tpl_summary_sns.xlsx"),
     "miniapp":   ("tpl_miniapp.docx",          "tpl_summary_app.xlsx"),
     "harmony":   ("tpl_harmony.docx",          "tpl_summary_app.xlsx"),
+    # "app" 是历史的「App（Android/iOS 混排）」口径，保留只为兼容既有项目存档；
+    # 新报告一律走 android / ios —— 两者的检测清单措辞不同（设备标识、
+    # 相册替代方案、短信发送方式都是平台专属的），混在一份报告里
+    # 会让整改方不知道该改哪一端。
     "app":       ("tpl_app.docx",              "tpl_summary_app.xlsx"),
+    "android":   ("tpl_app.docx",              "tpl_summary_app.xlsx"),
+    "ios":       ("tpl_app.docx",              "tpl_summary_app.xlsx"),
 }
 
 
@@ -90,10 +96,20 @@ _CHAPTER_ALIASES = {
 
 
 def _find_chapter(doc, kind: str) -> int:
-    """按章节类型找标题段落下标，兼容带/不带中文序号两种模板。"""
+    """按章节类型找标题段落下标，兼容带/不带中文序号两种模板。
+
+    **返回的是 body 子元素下标，不是 doc.paragraphs 下标。**
+    body 里除了段落还有表格（App 模板有 187 个表），两个下标在第一个表之后
+    就分叉了：App 模板「检测信息」在 doc.paragraphs 里是 51，在 body 里是 56。
+    历史上这里返回的是段落下标、三个调用点却都拿它去索引 _body_children，
+    结果概述区清理少删 5 个元素、详情区从一个错误位置开始遍历。
+    微信模板恰好表都在章节标题之后且偏移为 0，所以这个 bug 长期没暴露。
+    """
     names = _CHAPTER_ALIASES[kind]
-    for i, par in enumerate(doc.paragraphs):
-        t = par.text.strip()
+    for i, el in enumerate(_body_children(doc)):
+        if not _is_p(el):
+            continue
+        t = Paragraph(el, doc).text.strip()
         if not t:
             continue
         for n in names:
@@ -107,7 +123,7 @@ def _chapter_para(doc, kind: str):
     idx = _find_chapter(doc, kind)
     if idx < 0:
         return None
-    return doc.paragraphs[idx]._p
+    return _body_children(doc)[idx]
 
 # 「一、检测概述」里问题罗列条目用的段落样式：正文（首行缩进2字符），styleId=245。
 # 用正文而不是 Heading 5 —— 罗列项不该出现在 Word 导航窗格 / 自动目录里。
@@ -141,7 +157,6 @@ PLATFORM_PROFILES = {
         # 所以这里不能再拼一次，否则会重复。
         "overview_product": "{name}",
         "xlsx_problem_type_suffix": "",      # 微信版 D 列写 "隐私政策文本"（无"问题"）
-        "xlsx_item_col": "no",               # 微信版 E 列只写编号
         "policies_extra": [],                # 法规清单是否增补（微信 == 模板，无需动）
         "policies_drop": [],
     },
@@ -167,7 +182,6 @@ PLATFORM_PROFILES = {
         # 否则会重复拼一次应用类型。
         "overview_product": "{name}",
         "xlsx_problem_type_suffix": "问题",  # 支付宝版 D 列写 "隐私政策文本问题"
-        "xlsx_item_col": "no_title",         # 支付宝版 E 列写 "编号 标题"
         "policies_extra": [
             "《支付宝“生活”服务管理规范》",
             "《用户信息处理规范》",
@@ -198,7 +212,6 @@ PLATFORM_PROFILES = {
         "report_title": "{name}个人信息合规报告",
         "overview_product": "{name}",
         "xlsx_problem_type_suffix": "",
-        "xlsx_item_col": "no",
         "policies_extra": [],
         "policies_drop": [],
     },
@@ -224,7 +237,6 @@ PLATFORM_PROFILES = {
         "report_title": "{name}个人信息合规报告",
         "overview_product": "{name}",
         "xlsx_problem_type_suffix": "",
-        "xlsx_item_col": "no",
         "policies_extra": [],
         "policies_drop": [],
     },
@@ -248,7 +260,6 @@ PLATFORM_PROFILES = {
         "report_title": "{name}个人信息合规报告",
         "overview_product": "{name}",
         "xlsx_problem_type_suffix": "",
-        "xlsx_item_col": "no",
         "policies_extra": [],
         "policies_drop": [],
     },
@@ -273,7 +284,63 @@ PLATFORM_PROFILES = {
         "report_title": "{name}个人信息合规报告",
         "overview_product": "{name}",
         "xlsx_problem_type_suffix": "",
-        "xlsx_item_col": "no",
+        "policies_extra": [],
+        "policies_drop": [],
+    },
+
+    # ------------------------------------------------- APP（Android / iOS 分列）
+    # 与 "app" 共用 184 项与同一套 docx/xlsx 模板，差异只有三处：
+    #   overview_suffix —— 概述条目结尾的「；Android」「；iOS」，
+    #                      让同一份报告里的整改项一眼能看出该改哪一端；
+    #   app_type        —— 汇总表 C 列「检测对象类型」；
+    #   cover_placeholders —— 封面占位段按平台提示。
+    # 规则库层面 android 走 items_app.json / overlay_app.json，
+    # ios 走 items_ios.json / overlay_ios.json（安卓专属替代方案已改写为
+    # CallKit / telp:// / PHPicker / MFMessageComposeViewController 口径）。
+    "android": {
+        "platform_word": "应用",
+        "app_type": "Android",
+        "overview_suffix": "Android",
+        "cover_placeholders": ("XXX APP", "XXX 应用"),
+        "info_heading": "2.1 应用基本信息",
+        "info_rows": [
+            ("软件名称", "name"),
+            ("类型", "type"),
+            ("包名", "package_name"),
+            ("软件大小", "app_size"),
+            ("软件版本", "version"),
+            ("签名信息", "signature"),
+        ],
+        "text_subs": (),
+        "report_title": "{name}个人信息合规报告",
+        "overview_product": "{name}",
+        "xlsx_problem_type_suffix": "",
+        "policies_extra": [],
+        "policies_drop": [],
+    },
+    "ios": {
+        "platform_word": "应用",
+        "app_type": "iOS",
+        "overview_suffix": "iOS",
+        "cover_placeholders": ("XXX APP", "XXX 应用"),
+        "info_heading": "2.1 应用基本信息",
+        # iOS 侧没有「包名」「签名信息」这类 Android 打包产物，
+        # 换成 App Store 上架时同样要写进报告的两项。
+        "info_rows": [
+            ("软件名称", "name"),
+            ("类型", "type"),
+            # 与 APP 模板、真实 iOS 报告一致：这一格是证书主题，不是最低系统版本。
+            # 曾经写成「最低支持系统」，导致 minOS 被塞进签名信息那一格，
+            # 而证书无处可放。模板第 3~6 行都是 包名/大小/版本/签名信息。
+            ("包名", "package_name"),
+            ("软件大小", "app_size"),
+            ("软件版本", "version"),
+            ("签名信息", "signature"),
+        ],
+        "text_subs": (),
+        "report_title": "{name}个人信息合规报告",
+        "overview_product": "{name}",
+        "xlsx_problem_type_suffix": "",
         "policies_extra": [],
         "policies_drop": [],
     },
@@ -281,7 +348,14 @@ PLATFORM_PROFILES = {
 
 
 def get_profile(platform: str) -> Dict:
-    return PLATFORM_PROFILES[platform]
+    # "app" 之外还有一批历史平台名可能从旧项目存档里读出来，
+    # 给个明确报错比 KeyError 好定位。
+    try:
+        return PLATFORM_PROFILES[platform]
+    except KeyError:
+        raise KeyError(
+            "未知平台 %r；可用：%s" % (platform, ", ".join(sorted(PLATFORM_PROFILES)))
+        ) from None
 
 
 # ---------------------------------------------------------------------------
@@ -668,9 +742,20 @@ class ReportBuilder:
                 if par.text.strip().startswith("本次") and "合规评估将依据" in par.text:
                     t = par.text
                     w = p["platform_word"]
+                    # App 模板这句写的是「App/小程序/公众号」三合一泛称。
+                    # App 口径（Android / iOS / 历史 app）下报告只覆盖单一平台，
+                    # 留着「小程序/公众号」会让整改方以为还要查另一端 ——
+                    # 必须在下面的平台词替换**之前**收口，否则「公众号」先被换成
+                    # 「应用」，这串就再也匹配不上了。
+                    if w == "应用":
+                        t = (t.replace("App/小程序/公众号", "App")
+                              .replace("App/小程序", "App")
+                              .replace("小程序/公众号", "App"))
                     # 模板源文可能是"公众号"（旧版）或已是"服务号"（2026-11 新版），
-                    # 两个词都归一到当前平台词
-                    t = t.replace("公众号", w).replace("服务号", w)
+                    # 两个词都归一到当前平台词。注意「小程序」只在
+                    # 微信/鸿蒙口径下才是平台词本身，App 口径下不能换。
+                    if w not in ("小程序", "鸿蒙元服务"):
+                        t = t.replace("公众号", w).replace("服务号", w)
                     _set_runs_text(el, doc, t)
                     break
 

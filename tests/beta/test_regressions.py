@@ -51,11 +51,24 @@ class BetaRegressionTests(unittest.TestCase):
     def test_zip_parser_skips_unsafe_names(self):
         data = io.BytesIO()
         with zipfile.ZipFile(data, "w") as z:
+            # 必须真的带 AndroidManifest.xml：解析器现在按内容判格式，
+            # 不带它的普通 zip 会回 format="zip" 而不是被硬当 APK 解。
+            z.writestr("AndroidManifest.xml", b"\x03\x00\x08\x00")
             z.writestr("../escape", b"x")
             z.writestr("ok.txt", b"x")
         result = analyze_bytes(data.getvalue())
         self.assertNotIn("../escape", result["entries"])
         self.assertIn("ok.txt", result["entries"])
+
+    def test_plain_zip_is_not_treated_as_apk(self):
+        """没有 Manifest 的 zip 不是安装包，不能被当成 APK 出一堆事实。"""
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as z:
+            z.writestr("ok.txt", b"x")
+        result = analyze_bytes(data.getvalue())
+        self.assertEqual(result["format"], "zip")
+        self.assertNotIn("entries", result)
+        self.assertTrue(result.get("error"))
 
 
 if __name__ == "__main__":

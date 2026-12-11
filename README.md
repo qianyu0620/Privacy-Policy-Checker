@@ -204,6 +204,26 @@ python -m compileall privacy_compliance scripts
 4. **不得删除人工复核边界**：抓包、页面操作、权限弹窗和真实功能验证必须由检测人员完成，二开版本仍应明确显示待办和证据来源。
 5. **提交前脱敏**：不要把客户名称、真实政策、号码、域名、截图、API Key 或内部模板提交到公开仓库。公开示例只能使用虚构数据。
 
+### 学习库只在本地生成
+
+`data/learned/` 里的句式库是从**真实交付报告**里提炼出来的，属于客户材料派生物，已在 `.gitignore` 排除，**不随仓库分发**。缺这份数据不影响功能：`learned.load()` 读不到就返回空表，测试过程退回内置的现场句式模板。
+
+想在自己的机器上复现句式学习：
+
+```bash
+# 只从你有权的报告里学；落盘前会过 redact.scrub + assert_clean，脏数据直接中止
+python3 scripts/learn_from_reports.py --src "<你的报告目录>" --dry   # 先看会学到什么
+python3 scripts/learn_from_reports.py --src "<你的报告目录>"
+```
+
+同理，`data/redact_private.json`（真实机构名/域名/热线词典）也不进仓库，只在本机存在。
+
+提交前自查：
+
+```bash
+python3 scripts/scan_sensitive.py    # 退出码 0 才算干净
+```
+
 ### 关于引用、署名和授权
 
 - **源代码**按仓库根目录 [`LICENSE`](LICENSE) 执行；当前许可证为 MIT。对 MIT 覆盖的代码进行修改、分发或集成时，应保留原版权和许可声明。
@@ -226,6 +246,10 @@ v2 beta 在不改变旧版分析/导出结论的前提下，提供可选的 APK 
 
 - 通过 `BETA_PACKAGE_ANALYSIS_ENABLED=true` 显式开启；默认关闭时不注册解析路由、不加载 worker 或知识库。
 - 解析仅读取 ZIP/头部/字符串元数据，不执行 DEX 或 JavaScript，不联网；输入与解压大小、目录项、路径穿越均有限额。
+- **报告 2.1 表后四格自动取值**：包名（APK `manifest/@package`、IPA `CFBundleIdentifier`）、软件大小（原文件字节换算，APK/IPA 均写 `95.6MB`）、软件版本（APK `versionName`、IPA `3.2.0（10）` 短版本+构建号）、签名信息（APK 取证书主题 `CN=…, OU=…, …, C=China`；IPA 取描述文件里开发者证书，口径为 DER 顺序、逗号不留空格 `C=China,…,CN=lsy`）。解析完在面板里自动填入，已手填的格子不会被覆盖。
+- 签名信息的取法：APK 优先读 APK Signing Block（v2/v3/v3.1），退回 `META-INF/*.RSA|DSA|EC` 的 PKCS#7（v1）；两种方案签同一张证书时按 SHA-256 去重但把两个方案名都记下。IPA 读 `Payload/<App>.app/embedded.mobileprovision` 里的 `DeveloperCertificates`。
+- **不验签**：`signature.sigValid` 恒为 `null`。证书内容可以伪造，是否有效请用 `apksigner verify` / `codesign` 判定，本工具不冒充它们。
+- 无描述文件的 App Store 包读不到证书 → 该格留空并在 `signature.error` 说明原因，不编造。
 - DSH 路由：`POST /api/dsh-privacy-compliance/artifact/parse`，正文可传 `path` 或 `dataBase64`；仅在 beta 开启时出现。
 - Agent 工具：`beta_package_analysis_parse`（同一开关控制）。
 - 分析请求可在 beta 开启后带 `evidenceChain: true`，结果行新增只读 `evidence_chain`，不会改写 `conclusion/verdict/process`；抓包和实机功能验证仍由检测人员完成。
@@ -242,6 +266,7 @@ BETA_PACKAGE_ANALYSIS_ENABLED=true python3 -m beta_package_analysis.worker
 
 | 版本 | 主要修改 |
 |---|---|
+| **v1.8.0** | 模型不再限定 DeepSeek chat：可一键拉取服务商当前可用模型列表（拉不到退回预置），面板与 `privacy_compliance_list_models` 工具同源；推理模型（deepseek-reasoner / o1 / QwQ）自动摘掉不被支持的 `response_format` / `temperature` 重试；AI 缓存改有上限 LRU、失败批次改线程隔离，修掉常驻进程内存增长与并发分析互相串味。 |
 | **v1.7.0** | 增加测试过程/整改建议的截图粘贴与上传；导出前自动复核“不符合”项并补齐两句话整改建议；逐项展示现场操作；政策证据改为完整自然段或完整章节。 |
 | **v1.6.0** | 重做工作台视觉与结果页布局；统一工作底稿风格、结论标识、统计区和项目抽屉。 |
 | **v1.5.1** | 优化表单与结果页交互；补充模型配置、项目资料和第三方 SDK 清单的折叠区域。 |

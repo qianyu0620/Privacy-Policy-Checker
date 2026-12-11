@@ -1,0 +1,363 @@
+"""IPA 解析 —— iOS 应用的只读事实提取。
+
+IPA 就是一个 zip，结构固定：
+
+    Payload/
+      <Name>.app/
+        Info.plist              ← 二进制或 XML plist，权限用途说明都在这里
+        <Name>                  ← 主二进制（Mach-O）
+        Frameworks/*.framework/ ← 静态/动态链接的第三方 SDK
+        PlugIns/*.appex/        ← 扩展
+        embedded.mobileprovision
+
+对隐私合规最有用的是 Info.plist 的 `NS*UsageDescription` 键：iOS 强制要求
+凡是要访问相机、相册、定位、通讯录等，必须在这一项里写明用途，否则上架
+审核会拒。所以「有没有这条键」本身就是「有没有同步告知用户目的」的直接证据 ——
+这比 Android 侧只能看权限声明更进一步。
+
+安全边界：只读内存与 zip 条目，不解压到磁盘、不执行二进制、条目路径做穿越校验。
+"""
+from __future__ import annotations
+
+import io
+import plistlib
+import zipfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from .limits import check_entries, check_entry_size, check_size
+from .safety import safe_name
+
+# Info.plist 里与个人信息收集相关的用途说明键。
+# 键名就是 iOS 的 API 门禁：少了对应说明，调用该 API 会直接崩，上架也会被拒。
+USAGE_KEYS: Dict[str, Dict[str, str]] = {
+    "NSCameraUsageDescription": {
+        "api": "AVCaptureDevice / 相机",
+        "info": "摄像头画面、拍摄的照片与视频",
+        "rule": "5.7.9.1",
+    },
+    "NSMicrophoneUsageDescription": {
+        "api": "AVAudioRecorder / 麦克风",
+        "info": "麦克风音频",
+        "rule": "5.7.9.1",
+    },
+    "NSPhotoLibraryUsageDescription": {
+        "api": "PHPhotoLibrary / 相册读取",
+        "info": "相册中的照片与视频",
+        "rule": "5.7.11.1",
+    },
+    "NSPhotoLibraryAddUsageDescription": {
+        "api": "PHPhotoLibrary / 相册写入",
+        "info": "向相册写入图片",
+        "rule": "5.7.11.1",
+    },
+    "NSLocationWhenInUseUsageDescription": {
+        "api": "CLLocationManager / 前台定位",
+        "info": "前台使用期间的位置信息",
+        "rule": "5.7.7.1",
+    },
+    "NSLocationAlwaysAndWhenInUseUsageDescription": {
+        "api": "CLLocationManager / 前后台定位",
+        "info": "含后台运行时的持续位置信息",
+        "rule": "5.7.7.1",
+    },
+    "NSLocationAlwaysUsageDescription": {
+        "api": "CLLocationManager / 后台定位（旧键）",
+        "info": "后台持续位置信息",
+        "rule": "5.7.7.1",
+    },
+    "NSContactsUsageDescription": {
+        "api": "CNContactStore / 通讯录",
+        "info": "联系人姓名、电话、邮箱",
+        "rule": "5.7.6.1",
+    },
+    "NSCalendarsUsageDescription": {
+        "api": "EKEventStore / 日历",
+        "info": "日历事件与日程",
+        "rule": "5.7.1.1",
+    },
+    "NSCalendarsFullAccessUsageDescription": {
+        "api": "EKEventStore / 日历（iOS 17+）",
+        "info": "日历事件与日程",
+        "rule": "5.7.1.1",
+    },
+    "NSRemindersUsageDescription": {
+        "api": "EKEventStore / 提醒事项",
+        "info": "提醒事项内容",
+        "rule": "5.7.1.1",
+    },
+    "NSHealthShareUsageDescription": {
+        "api": "HealthKit / 健康数据读取",
+        "info": "健康与健身数据",
+        "rule": "5.7.13.1",
+    },
+    "NSHealthUpdateUsageDescription": {
+        "api": "HealthKit / 健康数据写入",
+        "info": "健康与健身数据",
+        "rule": "5.7.13.1",
+    },
+    "NSBluetoothAlwaysUsageDescription": {
+        "api": "CoreBluetooth / 蓝牙",
+        "info": "周边蓝牙设备标识与信号",
+        "rule": "5.7.8.1",
+    },
+    "NSBluetoothPeripheralUsageDescription": {
+        "api": "CoreBluetooth / 蓝牙（旧键）",
+        "info": "周边蓝牙设备标识与信号",
+        "rule": "5.7.8.1",
+    },
+    "NSMotionUsageDescription": {
+        "api": "CoreMotion / 运动与健身",
+        "info": "步数、加速度、陀螺仪",
+        "rule": "5.7.12.1",
+    },
+    "NSSpeechRecognitionUsageDescription": {
+        "api": "Speech / 语音识别",
+        "info": "语音内容转写文本",
+        "rule": "5.7.9.1",
+    },
+    "NSFaceIDUsageDescription": {
+        "api": "LocalAuthentication / Face ID",
+        "info": "面容特征（本地校验）",
+        "rule": "5.7.10.1",
+    },
+    "NSUserTrackingUsageDescription": {
+        "api": "ATT / 广告跟踪",
+        "info": "跨应用跟踪标识（IDFA）",
+        "rule": "5.8.7.1",
+    },
+    "NSAppleMusicUsageDescription": {
+        "api": "MediaPlayer / 媒体库",
+        "info": "媒体库内容",
+        "rule": "5.7.11.1",
+    },
+    "NSLocalNetworkUsageDescription": {
+        "api": "Bonjour / 本地网络",
+        "info": "局域网内的设备与服务",
+        "rule": "5.7.8.1",
+    },
+}
+
+# 值得单独统计的框架（系统框架不算第三方 SDK）
+_SYSTEM_FRAMEWORK_PREFIX = (
+    "Foundation", "UIKit", "CoreFoundation", "CoreGraphics", "CoreLocation",
+    "AVFoundation", "CoreMedia", "CoreVideo", "CoreAudio", "CoreData",
+    "CoreText", "CoreImage", "CoreML", "CoreMotion", "CoreBluetooth",
+    "CoreTelephony", "CoreSpotlight", "CoreServices", "CoreNFC", "CoreHaptics",
+    "Security", "SystemConfiguration", "MobileCoreServices", "WebKit",
+    "JavaScriptCore", "Photos", "PhotosUI", "Contacts", "ContactsUI",
+    "EventKit", "EventKitUI", "HealthKit", "MapKit", "MessageUI", "SafariServices",
+    "Social", "StoreKit", "UserNotifications", "WatchConnectivity", "WidgetKit",
+    "SwiftUI", "Combine", "Network", "AuthenticationServices", "CryptoKit",
+    "LocalAuthentication", "Speech", "Vision", "ARKit", "RealityKit",
+    "SpriteKit", "SceneKit", "Metal", "MetalKit", "OpenGLES", "GLKit",
+    "Accelerate", "AudioToolbox", "AudioUnit", "MediaPlayer", "AVKit",
+    "PassKit", "MultipeerConnectivity", "ExternalAccessory", "AdSupport",
+    "AppTrackingTransparency", "BackgroundTasks", "CallKit", "CarPlay",
+    "ClassKit", "CloudKit", "DeviceCheck", "FileProvider", "GameKit",
+    "GameplayKit", "HealthKitUI", "HomeKit", "iAd", "IdentityLookup",
+    "Intents", "IntentsUI", "LinkPresentation", "MediaAccessibility",
+    "MetricKit", "MLCompute", "NaturalLanguage", "NearbyInteraction",
+    "NotificationCenter", "OSLog", "PDFKit", "PencilKit", "PushKit",
+    "QuickLook", "QuickLookThumbnailing", "ReplayKit", "ScreenTime",
+    "SensorKit", "SharedWithYou", "SoundAnalysis", "SpeechRecognition",
+    "StoreKitTest", "SystemExtensions", "TabularData", "ThreadNetwork",
+    "TVServices", "UniformTypeIdentifiers", "VideoSubscriberAccount",
+    "VideoToolbox", "Virtualization", "VisionKit", "WatchKit", "WeatherKit",
+    "WebKit", "WidgetKit", "XCTest", "libswift", "libobjc", "libSystem",
+)
+
+
+def _is_system(name: str) -> bool:
+    stem = name.split(".")[0]
+    return any(stem.startswith(p) for p in _SYSTEM_FRAMEWORK_PREFIX)
+
+
+def _parse_plist(blob: bytes) -> Optional[Dict[str, Any]]:
+    """plist 可能是二进制也可能是 XML，plistlib 两种都吃。"""
+    try:
+        out = plistlib.loads(blob)
+        return out if isinstance(out, dict) else None
+    except Exception:
+        return None
+
+
+def _find_app_root(names: List[str]) -> str:
+    """IPA 里应用目录是 `Payload/<X>.app/`，返回带尾斜杠的前缀。"""
+    for n in names:
+        if n.startswith("Payload/") and ".app/" in n:
+            head = n.split(".app/", 1)[0] + ".app/"
+            if head.count("/") == 2:
+                return head
+    return ""
+
+
+def _human_size(n: int) -> str:
+    """字节 → 报告里那种写法。与 api.py 的实现保持一致（那份供 APK 用）。"""
+    if n <= 0:
+        return ""
+    if n < 1024:
+        return "%dB" % n
+    val = float(n)
+    for unit in ("KB", "MB", "GB"):
+        val /= 1024.0
+        if val < 1024 or unit == "GB":
+            # 精度按量级走：真实报告里 95.6M 与 10.72MB 并存，
+            # 小包多给一位小数才有信息量，大包多一位只是噪声。
+            return ("%.2f%s" if val < 10 else "%.1f%s") % (val, unit)
+    return "%.1fGB" % val
+
+
+def parse_ipa(data: bytes, name: str = "artifact") -> Dict[str, Any]:
+    out: Dict[str, Any] = {
+        "format": "ipa",
+        "size": len(data),
+        "name": name,
+        "bundleId": "",
+        "versionName": "",
+        "versionCode": "",
+        # 报告 2.1 表 iOS 那格写「3.2.0（10）」：短版本 + 全角括号包构建号
+        "versionFull": "",
+        # 报告 2.1 表要的三格，Android 侧同名字段在 api.py 里也有
+        "appSize": _human_size(len(data)),
+        "signature": None,
+        "minOS": "",
+        "executable": "",
+        "entries": [],
+        "usage": [],
+        "missingUsage": [],
+        "frameworks": [],
+        "thirdPartyFrameworks": [],
+        "plugins": [],
+        "trackingEnabled": None,
+        "atsAllowsArbitraryLoads": None,
+        "error": "",
+    }
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        out["error"] = "not a valid zip: %s" % exc
+        return out
+
+    with zf:
+        infos = zf.infolist()
+        try:
+            check_entries(len(infos))
+        except ValueError as exc:
+            out["error"] = str(exc)
+            return out
+
+        names = [i.filename for i in infos]
+        out["entries"] = names
+        root = _find_app_root(names)
+        if not root:
+            out["error"] = "不是合法 IPA：找不到 Payload/*.app/"
+            return out
+
+        plist_path = root + "Info.plist"
+        plist: Optional[Dict[str, Any]] = None
+        for i in infos:
+            if i.filename == plist_path:
+                try:
+                    check_entry_size(i.file_size)
+                    plist = _parse_plist(zf.read(i))
+                except Exception as exc:
+                    out["error"] = "Info.plist 读取失败：%s" % exc
+                break
+        if plist is None:
+            out["error"] = out["error"] or "找不到或无法解析 %s" % plist_path
+        else:
+            out["bundleId"] = str(plist.get("CFBundleIdentifier") or "")
+            out["versionName"] = str(plist.get("CFBundleShortVersionString") or "")
+            out["versionCode"] = str(plist.get("CFBundleVersion") or "")
+            # 真实报告写「3.2.0（10）」；缺构建号时只写短版本
+            if out["versionName"] and out["versionCode"]:
+                out["versionFull"] = "%s（%s）" % (out["versionName"], out["versionCode"])
+            else:
+                out["versionFull"] = out["versionName"] or out["versionCode"]
+            out["minOS"] = str(plist.get("MinimumOSVersion") or "")
+            out["executable"] = str(plist.get("CFBundleExecutable") or "")
+
+            # 用途说明：键在=已声明（值就是给用户显示的那句话）
+            for key, meta in USAGE_KEYS.items():
+                val = plist.get(key)
+                if isinstance(val, str) and val.strip():
+                    out["usage"].append({
+                        "key": key, "api": meta["api"], "info": meta["info"],
+                        "rule": meta["rule"], "text": val.strip(),
+                    })
+                else:
+                    out["missingUsage"].append({
+                        "key": key, "api": meta["api"], "info": meta["info"],
+                        "rule": meta["rule"],
+                    })
+
+            # ATT：NSUserTrackingUsageDescription 在 + isAdvertiserTrackingEnabled
+            out["trackingEnabled"] = bool(plist.get("NSUserTrackingUsageDescription"))
+            ats = plist.get("NSAppTransportSecurity")
+            if isinstance(ats, dict):
+                out["atsAllowsArbitraryLoads"] = bool(ats.get("NSAllowsArbitraryLoads"))
+
+        # 隐私政策入口痕迹：主二进制 + Info.plist + 各类文本资源。
+        # 入口常放在内嵌 H5 或 JS 配置里，所以不能只扫主二进制。
+        try:
+            from .policy_scan import scan_zip
+            out["policyEntry"] = scan_zip(zf)
+        except Exception as exc:
+            out["policyEntry"] = {"hasEntry": False, "error": str(exc)[:200]}
+
+        # 敏感 API 引用痕迹（Objective-C 选择器口径）
+        try:
+            from .api_scan import scan_ios_zip
+            out["apiRefs"] = scan_ios_zip(zf)
+        except Exception as exc:
+            out["apiRefs"] = {"hits": [], "scanned": [], "error": str(exc)[:200]}
+
+        # 框架清单：Frameworks/*.framework
+        fw = set()
+        for n in names:
+            if not n.startswith(root):
+                continue
+            rest = n[len(root):]
+            if not rest.startswith("Frameworks/"):
+                continue
+            part = rest[len("Frameworks/"):].split("/", 1)[0]
+            if part.endswith(".framework"):
+                fw.add(part[: -len(".framework")])
+            elif part.endswith(".dylib"):
+                fw.add(part)
+        out["frameworks"] = sorted(fw)
+        out["thirdPartyFrameworks"] = sorted(x for x in fw if not _is_system(x))
+
+        # 扩展（通知服务、小组件等）也算潜在收集点
+        plugins = set()
+        for n in names:
+            if n.startswith(root + "PlugIns/") and n.endswith(".appex/"):
+                seg = n[len(root + "PlugIns/"):].split("/", 1)[0]
+                plugins.add(seg[: -len(".appex")])
+        out["plugins"] = sorted(plugins)
+
+        # iOS 签名信息：证书在 Payload/*.app/embedded.mobileprovision 里。
+        # App Store 包没有描述文件 → 留空并记 error，不编一个假证书。
+        try:
+            from .ipa_signing import extract_signature_ipa
+            out["signature"] = extract_signature_ipa(zf)
+        except Exception as exc:
+            out["signature"] = {
+                "signatureInfo": "", "certs": [], "primary": None,
+                "teamName": "", "expiration": "",
+                "error": "%s: %s" % (type(exc).__name__, exc),
+            }
+
+    return out
+
+
+def parse_ipa_file(path) -> Dict[str, Any]:
+    p = Path(path)
+    if not p.is_file():
+        raise ValueError("artifact path must be a regular file: %s" % path)
+    check_size(p.stat().st_size)
+    return parse_ipa(p.read_bytes(), p.name)
+
+
+__all__ = ["parse_ipa", "parse_ipa_file", "USAGE_KEYS"]

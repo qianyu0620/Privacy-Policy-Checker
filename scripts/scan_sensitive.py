@@ -40,10 +40,18 @@ PATTERNS = [
 
 # 豁免：脱敏词表必须列出禁用词本身，扫描器读到它不算泄漏。
 # 判据 = 文件既定义了 _KNOWN_ORGS/_EXTRA_NAMES，又导出了 scrub()。
-EXEMPT_FILES = {"privacy_compliance/redact.py"}
+EXEMPT_FILES = {
+    "privacy_compliance/redact.py",
+    # 本机私有词表：它存在的意义就是把那些名字列全，而且 .gitignore 已排除，
+    # 扫它只会天天报同一个假警，让人对真警麻木。
+    "data/redact_private.json",
+    "data/redact_private.example.json",
+}
 
 
-SKIP_DIRS = {".git", "__pycache__", "node_modules", ".DS_Store"}
+# out/ 是导出目录（.gitignore 已排除）：里面是按模板渲染的示例报告，
+# 正文带示例客户名是设计使然，不会进仓库。
+SKIP_DIRS = {".git", "__pycache__", "node_modules", ".DS_Store", "out"}
 TEXT_EXT = {".js", ".py", ".md", ".json", ".yml", ".yaml", ".txt", ".csv", ".ts", ".sh", ".toml"}
 
 

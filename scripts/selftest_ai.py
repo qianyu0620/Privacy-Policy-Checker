@@ -103,6 +103,10 @@ def main():
     check("初判 97 项齐全", len(base) == 97, str(len(base)))
     check("初判结论三态合法",
           all(f.conclusion in (CONFORM, NONCONFORM, PENDING) for f in base))
+    # 日期项（is_date_rule，当前 1 条：5.1.2.2）由 dates.py 直接读原文判定，
+    # note 固定是 policy-dates，既不走 AI 也不进批次。
+    from privacy_compliance.dates import is_date_rule
+    date_nos = {r.no for r in rules if is_date_rule(r)}
     # 2026-12-07 起用户指定 39 项默认人工（data/rules/manual_items.json），
     # 加上原有的纯实测项共 43 项：AI 与规则引擎都不下结论。
     n_manual = sum(1 for r in rules if getattr(r, "mode", "") == "manual")
@@ -134,14 +138,17 @@ def main():
         check("返回 97 项", len(res) == 97, str(len(res)))
         check("顺序与 rules 一致", [f.no for f in res] == [r.no for r in rules])
         manual_nos = {r.no for r in rules if getattr(r, "mode", "") == "manual"}
-        check("note 标记为 ai（人工项保持 manual）",
-              all((f.note == "ai") if f.no not in manual_nos
-                  else (f.note == "manual") for f in res),
+        check("note 标记为 ai（人工项 manual / 日期项 policy-dates）",
+              all((f.note == "ai") if f.no not in manual_nos and f.no not in date_nos
+                  else (f.note == "manual") if f.no in manual_nos
+                  else (f.note == "policy-dates") for f in res),
               str({f.note for f in res}))
         check("结论三态合法",
               all(f.conclusion in (CONFORM, NONCONFORM, PENDING) for f in res))
         check("progress 被调用", len(progress_calls) > 0, str(len(progress_calls)))
-        todo = [r for r in rules if getattr(r, "mode", "") != "manual"]
+        # 与 adjudicate 的筛选口径一致：人工项与日期项都不送 AI
+        todo = [r for r in rules if getattr(r, "mode", "") != "manual"
+                and not is_date_rule(r)]
         bs = ai_mod.BATCH_SIZE
         want = -(-len(todo) // bs)
         check("批次数 = ceil(%d/%d) = %d（人工项不送 AI）" % (len(todo), bs, want),
@@ -206,18 +213,22 @@ def main():
         check("失败仍返回 97 项", len(res4) == 97)
         check("失败沿用初判结论",
               [f.conclusion for f in res4] == [f.conclusion for f in base])
-        check("失败 note 含 ai-fallback（人工项除外）",
-              all("ai-fallback" in f.note for f in res4
-                  if f.no not in manual_nos),
+        # note 是 "+" 连接的来源标签（如 policy-ok-need-test+ai-fallback），
+        # 所以按分段判定，不能整串包含匹配。
+        check("失败 note 含 ai-fallback（人工项/日期项除外）",
+              all("ai-fallback" in (f.note or "").split("+") for f in res4
+                  if f.no not in manual_nos and f.no not in date_nos),
               str({f.note for f in res4}))
 
         print("[6] 无初判 + AI 失败")
         res5 = ai_mod.adjudicate(policy, rules, base_findings=None, api_key="sk-test")
-        check("无初判失败 → 全待核实",
-              all(f.conclusion == PENDING for f in res5))
-        check("无初判失败 process 有说明（人工项除外）",
+        # 日期项有自己的原文判定，不因 AI 失败而变待核实
+        check("无初判失败 → 全待核实（日期项除外）",
+              all(f.conclusion == PENDING for f in res5 if f.no not in date_nos),
+              str([(f.no, f.conclusion) for f in res5 if f.no in date_nos]))
+        check("无初判失败 process 有说明（人工项/日期项除外）",
               all("AI 研判不可用" in f.process for f in res5
-                  if f.no not in manual_nos))
+                  if f.no not in manual_nos and f.no not in date_nos))
         check("人工项 process 指向实测",
               all(("实测" in f.process or "功能测试" in f.process)
                   for f in res5 if f.no in manual_nos),
@@ -299,6 +310,65 @@ def main():
         ai_mod._CACHE.clear()
         ai_mod.adjudicate(policy, rules[:2], api_key="sk-test", standard="宽松")
         check("传中文「宽松」也走宽松提示词", "宽松口径" in seen.get("system", ""))
+
+        print("[12] 模型列表与推理模型适配")
+        import privacy_cli as _cli
+
+        # 前面几节把 chat() 整个打桩替换了；这一节要测 chat() 内部的降级逻辑，
+        # 必须先换回真方法，否则调用根本不会走到 _post_chat。
+        _stubbed_chat = ai_mod.DeepSeekClient.chat
+        ai_mod.DeepSeekClient.chat = orig
+
+        # 拉不到时要有预置兜底，且要如实说明「这是兜底不是真的」
+        lm = _cli.cmd_list_models({"provider": "deepseek", "baseUrl": "http://127.0.0.1:1"})
+        check("拉取失败仍返回 ok（界面才能显示兜底列表）", lm.get("ok") is True)
+        check("拉取失败标记为 preset", lm.get("source") == "preset")
+        check("兜底列表非空", bool(lm.get("models")))
+        check("兜底时明确告知用户", "拉取失败" in (lm.get("note") or ""))
+
+        # /models 解析要能吃下各家不同形状
+        for label, payload, want in (
+                ("OpenAI 形状", {"data": [{"id": "a"}, {"id": "b"}]}, ["a", "b"]),
+                ("嵌套 models", {"data": {"models": ["x"]}}, ["x"]),
+                ("裸数组", ["p", "q"], ["p", "q"]),
+                ("异常形状不抛异常", {"weird": 1}, [])):
+            check("解析 %s" % label,
+                  ai_mod.parse_models_payload(payload) == want)
+
+        # 推理模型：拒绝可选参数时应摘掉重试，而不是让用户换模型
+        orig_chat = ai_mod.DeepSeekClient._post_chat
+        calls = []
+
+        def strict_post(self, url, payload):
+            calls.append(dict(payload))
+            if "response_format" in payload:
+                raise ai_mod.AiError(
+                    'HTTP 400：{"error":{"message":"response_format is not supported"}}')
+            return '{"items":[]}'
+
+        ai_mod.DeepSeekClient._post_chat = strict_post
+        try:
+            client = ai_mod.DeepSeekClient("sk-test", model="deepseek-reasoner")
+            client.chat([{"role": "user", "content": "hi"}])
+            check("推理模型拒绝 response_format 时自动摘掉重试", len(calls) == 2)
+            check("重试后不再带 response_format", "response_format" not in calls[-1])
+        except Exception as exc:
+            check("推理模型拒绝 response_format 时自动摘掉重试", False, str(exc)[:80])
+
+        # 真错误不能被降级逻辑吞掉
+        def bad_model(self, url, payload):
+            raise ai_mod.AiError('HTTP 400：{"error":{"message":"Model Not Exist"}}')
+
+        ai_mod.DeepSeekClient._post_chat = bad_model
+        try:
+            ai_mod.DeepSeekClient("sk-test", model="nope").chat(
+                [{"role": "user", "content": "hi"}])
+            check("真错误原样抛出", False, "居然没抛")
+        except ai_mod.AiError as exc:
+            check("真错误原样抛出", "Model Not Exist" in str(exc))
+        finally:
+            ai_mod.DeepSeekClient._post_chat = orig_chat
+            ai_mod.DeepSeekClient.chat = _stubbed_chat
 
     finally:
         ai_mod.DeepSeekClient.chat = orig

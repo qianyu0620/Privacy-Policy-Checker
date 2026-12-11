@@ -8,3 +8,7 @@ node_modules/
 
 # 本机的客户/项目真实实体词典，只留在本机
 data/redact_private.json
+
+# 学习库是从真实交付报告里提炼的句子，属客户材料派生物，不进公开仓库。
+# 各人用 scripts/learn_from_reports.py 在本机自行生成。
+data/learned/

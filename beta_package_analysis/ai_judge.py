@@ -1,0 +1,476 @@
+"""把包内事实交给 AI 研判，产出对照报告标准的结论建议。
+
+为什么需要这一层
+----------------
+`judge.py` 只能把包内事实摊成「规则号 → 证据 + 方向」，它永远不产结论
+（`conclusion` 恒为「待核实」）。这是对的——静态证据证明不了运行时行为。
+但检测报告里真正要写的是「符合 / 不符合」，而这件事**静态工具做不到，
+人也能从这些事实里读出判断**。差别在于：人知道「申请了 READ_CONTACTS
+且代码里有 ContactsContract 查询、隐私政策里只写了『用于服务改进』」属于
+不符合，而规则引擎只会把三条事实并列摊开。
+
+这一层就是把这个判断过程交给模型，但**严格约束它的产出形态**：
+  * 它只能对**工具已经给出方向**的那些项给建议，不能凭空发明结论；
+  * 它必须引用具体事实（权限名、SDK 名、API 名）作为依据；
+  * 它产出的仍然只是「建议 + 理由」，最终 conclusion 由人确认——
+    因为报告是要签字的，工具不能替人签字。
+
+与 `ai.py` 的分工
+-----------------
+`ai.py` 研判**政策文本**是否写了某项要求。
+这里研判**包内事实**是否满足某项要求。
+两者互补：政策没写是「告知缺失」，包里真这么干是「行为违规」，
+同一条规则可能两边都有问题，也可能只有一边。
+
+缓存
+----
+键里必须带包指纹（包名+版本+文件大小）与平台口径。同一个包换平台口径
+结论完全不同（iOS 的 184 项和 Android 的 184 项措辞不一样），
+共用缓存等于把一份 Android 结论套到 iOS 报告上。
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Dict, List, Optional
+
+from . import judge as judge_mod
+
+# 单批条数：比政策研判小。包内证据每条都很长（权限名+API 名+SDK 采集清单），
+# 塞太多会让模型抓不住重点，也更容易漏项。
+BATCH_SIZE = 8
+MAX_WORKERS = 4
+MAX_FINDINGS = 60          # 超过这个数只研判方向最强的，控制成本
+
+SYSTEM_PROMPT = """你是一名移动应用个人信息保护合规检测工程师，正在根据**从安装包中静态提取的事实**，对一款 App 做合规判定。
+
+输入分两部分：
+1. 检测项的标题、检测要求、检测标准规范（这是判定依据，来自监管通报口径）；
+2. 从包里提取的客观事实：权限声明、Manifest 配置、dex/Mach-O 里的敏感 API 引用、第三方 SDK 指纹、iOS 用途说明、隐私政策入口有无。
+
+你要对每个检测项回答：**基于这些事实，这一项最可能的结论是什么**。
+
+判定纪律（必须严格遵守）：
+- 静态事实只能证明「包里存在这个能力/调用点」。它**证明不了**运行时是否真的采集、采集了什么、有没有上传、有没有超出频次。所以凡涉及「实际采集行为」的项，结论只能是「待核实」。
+- 只有当**事实本身即构成违规形态**时才能判「不符合」，例如：
+  * 权限声明了且代码里有明确调用点，而该能力明显与产品形态无关；
+  * Manifest 开了 debuggable、允许明文传输、导出了无权限保护的组件；
+  * iOS 用途说明写成「用于改善服务」这类套话（用户看到的就是这句，等于没告知目的）；
+  * 政策声称不收集某类信息，但包内存在该能力的明确调用点（政策与实现矛盾）。
+- 事实不足、或需要看界面/抓包才能定的，一律「待核实」，并在 reason 里写清**还缺什么**、该怎么测。这个字段会被原样放进报告的「测试过程」，所以要具体、可执行。
+- **不要为了凑结论而判不符合。** 一份报告里全是「不符合」等于没有结论。
+
+输出要求：
+- evidence 必须引用输入里的具体事实（权限名、类名、方法名、SDK 名称、布尔配置项），不许写「包内存在相关权限」这种空话。
+- reason 写成陈述句，可以直接进报告，20~100 字。
+- advice 只在不符合/待核实时给，写具体动作（去哪儿点、抓什么包、看什么字段），不要写「建议整改」。
+"""
+
+
+def _client(api_key: str, base_url: str = "https://api.deepseek.com",
+            model: str = "deepseek-chat", timeout: int = 120):
+    from privacy_compliance.ai import DeepSeekClient
+    return DeepSeekClient(api_key=api_key, base_url=base_url,
+                          model=model, timeout=timeout)
+
+
+def package_fingerprint(pkg: Dict[str, Any]) -> str:
+    """包指纹：判缓存的键。
+
+    只取稳定标识，不取 entries 数量之类会随打包工具变化的东西。
+    """
+    ident = (pkg.get("bundleId") or pkg.get("package")
+             or (pkg.get("manifest") or {}).get("package") or "")
+    ver = (pkg.get("versionName")
+           or (pkg.get("manifest") or {}).get("versionName") or "")
+    size = pkg.get("size") or 0
+    return "%s@%s#%s" % (ident, ver, size)
+
+
+def default_report_standard(platform: str) -> str:
+    """该口径下，报告判定所依据的法规清单（自动从规则库的 standard 字段抽取）。
+
+    为什么不让调用方每次都手填：检测依据是固定的，184 条的 standard
+    字段里已经逐条写了出处。让模型看到这份清单，它就不会拿通用常识
+    去判「这条该不该报」，而是按使用者实际写进报告的那套口径判。
+    """
+    try:
+        from privacy_compliance import engine as engine_mod
+        rules = engine_mod.load_rules(platform)
+    except Exception:
+        return ""
+    # 同一部规范在规则库里因排版差异存在多个写法
+    # （《信息安全技术 个人信息安全规范》有半角空格与不换行空格两种），
+    # 直接按原串去重会把同一部法规列两遍，还会把真·高频的那部挤出前列。
+    # 归一化只用于去重，展示仍用第一次出现的写法。
+    counter: Dict[str, int] = {}
+    shown: Dict[str, str] = {}
+    for r in rules:
+        for name in re.findall(r"《[^》]{2,40}》", getattr(r, "standard", "") or ""):
+            key = re.sub(r"\s+", "", name).replace("\u00a0", "")
+            counter[key] = counter.get(key, 0) + 1
+            shown.setdefault(key, name)
+    if not counter:
+        return ""
+    ranked = sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))
+    listed = "、".join(shown[k] for k, _ in ranked[:14])
+    return ("本报告判定所依据的法规与标准（按引用频次排序）：%s。\n"
+            "判定时以这些文件的具体条款为准；同一条事实若在不同文件下结论不同，"
+            "以更具体的条款为准，并在 reason 里点明依据的是哪一份。" % listed)
+
+
+def _facts_block(pkg: Dict[str, Any], platform: str) -> str:
+    """把包内事实压成模型能读的一段。
+
+    刻意不用 JSON：模型读 JSON 时会开始「解释字段」而不是「判断问题」，
+    而且大括号会让它忍不住在输出里也带一层结构。
+    """
+    m = pkg.get("manifest") or {}
+    lines: List[str] = []
+
+    # wxapkg 没有 bundleId/package，别让它显示「未知」——
+    # 模型看到「包名：未知」会弱化对整个上下文的信任。
+    ident = (pkg.get("bundleId") or m.get("package") or pkg.get("package")
+             or pkg.get("appId") or pkg.get("name") or "未知")
+    ver = pkg.get("versionName") or m.get("versionName") or ""
+    lines.append("包名：%s%s" % (ident, ("　版本：" + ver) if ver else ""))
+    lines.append("平台口径：%s" % platform)
+
+    perms = [str(p) for p in (pkg.get("permissions") or m.get("permissions") or []) if p]
+    if perms:
+        lines.append("声明权限 %d 项：%s" % (len(perms), "、".join(
+            p.rsplit(".", 1)[-1] for p in perms[:40])
+            + ("…" if len(perms) > 40 else "")))
+
+    flags = []
+    for key, label in (("debuggable", "debuggable=true"),
+                       ("allowBackup", "allowBackup=true"),
+                       ("usesCleartextTraffic", "usesCleartextTraffic=true"),
+                       ("atsAllowsArbitraryLoads", "ATS 允许任意明文加载")):
+        if pkg.get(key) or m.get(key):
+            flags.append(label)
+    if pkg.get("networkSecurityConfig") or m.get("networkSecurityConfig"):
+        flags.append("配置了 networkSecurityConfig")
+    if flags:
+        lines.append("危险配置：" + "、".join(flags))
+
+    comps = pkg.get("components") or m.get("components") or []
+    exported = [c for c in comps if c.get("exported") and not c.get("permission")]
+    if exported:
+        lines.append("导出且无权限保护的组件 %d 个：%s" % (
+            len(exported), "、".join(str(c.get("name")) for c in exported[:8])))
+
+    refs = (pkg.get("apiRefs") or {}).get("hits") or []
+    if refs:
+        lines.append("敏感 API 引用 %d 类：" % len(refs))
+        for r in refs[:30]:
+            lines.append("  · %s（%s），涉及%s，出现 %s 次"
+                         % (r.get("marker"), r.get("label"),
+                            r.get("info"), r.get("count")))
+
+    used = pkg.get("usage") or []
+    if used:
+        lines.append("iOS 用途说明 %d 条：" % len(used))
+        for u in used[:20]:
+            lines.append("  · %s：%s" % (u.get("key"), (u.get("text") or "")[:80]))
+    missing = pkg.get("missingUsage") or []
+    if missing:
+        lines.append("未声明的用途说明 %d 条：%s" % (
+            len(missing), "、".join(str(u.get("key")) for u in missing[:12])))
+
+    # 小程序：没有权限表也没有 Mach-O，事实是「代码里引用了哪些隐私接口」
+    # 与「app-config.json 声明了哪些 requiredPrivateInfos」。
+    # 这两者的差集才是小程序侧最有力的静态证据——引用了却没声明。
+    caps = pkg.get("capabilities") or []
+    if caps:
+        cfg_decl = [str(x) for x in (
+            (pkg.get("appConfig") or {}).get("requiredPrivateInfos") or [])]
+        if cfg_decl:
+            lines.append("隐私接口引用 %d 个；app-config 声明 requiredPrivateInfos：%s"
+                         % (len(caps), "、".join(cfg_decl)))
+        else:
+            lines.append("隐私接口引用 %d 个；app-config 未声明 requiredPrivateInfos"
+                         % len(caps))
+        for c in caps[:25]:
+            mark = {True: "已声明", False: "未声明", None: "无对照"}.get(
+                c.get("declared"), "无对照")
+            lines.append("  · %s（%s，出现 %s 次，%s）"
+                         % (c.get("api"), c.get("infoType"), c.get("count"), mark))
+
+    tp = pkg.get("thirdParty") or []
+    if tp:
+        lines.append("小程序三方库痕迹 %d 个：%s" % (
+            len(tp), "、".join(str(t.get("name")) for t in tp[:15])))
+
+    pages = pkg.get("policyPages") or []
+    if pages:
+        lines.append("政策页面：%s" % "、".join(str(x) for x in pages[:5]))
+    elif pkg.get("format") == "wxapkg":
+        lines.append("政策页面：包内未找到隐私政策页面")
+
+    cfg = pkg.get("appConfig") or {}
+    if cfg.get("pages"):
+        lines.append("页面数：%s；入口：%s" % (
+            len(cfg.get("pages") or []), cfg.get("entryPagePath") or "-"))
+    perm = cfg.get("permission") or {}
+    if perm:
+        lines.append("app-config permission 段：%s" % "、".join(list(perm)[:10]))
+
+    fws = pkg.get("thirdPartyFrameworks") or []
+    if fws:
+        lines.append("第三方框架：%s" % "、".join(fws[:20]))
+
+    entry = pkg.get("policyEntry") or {}
+    if entry and not entry.get("error"):
+        if entry.get("hasEntry"):
+            urls = entry.get("urls") or []
+            lines.append("隐私政策入口：包内检出（%s）"
+                         % ("、".join(urls[:3]) if urls else "含隐私政策字样，无链接"))
+        else:
+            lines.append("隐私政策入口：包内未检出任何痕迹")
+
+    sdks = judge_mod._detect_sdks(judge_mod._facts(pkg), platform)  # noqa: SLF001
+    if sdks:
+        lines.append("第三方 SDK %d 个：" % len(sdks))
+        for s in sdks[:25]:
+            lines.append("  · %s（%s，%s）采集：%s"
+                         % (s.get("name") or s.get("id"), s.get("vendor") or "-",
+                            s.get("category") or "-",
+                            "、".join((s.get("collects") or [])[:6]) or "未标注"))
+    return "\n".join(lines)
+
+
+def _item_block(f: Dict[str, Any]) -> str:
+    ev = f.get("evidence") or []
+    return ("【%s】%s\n"
+            "检测要求：%s\n"
+            "检测标准规范：%s\n"
+            "工具给出的方向：%s（置信度 %s）\n"
+            "已提取的事实：\n%s\n"
+            ) % (
+        f["no"], f.get("title") or "",
+        _clip(f.get("requirement") or "", 300),
+        _clip(f.get("standard") or "", 300),
+        f.get("suggested") or "需实测", f.get("confidence") or "-",
+        "\n".join("  - " + str(e) for e in ev[:6]) or "  - （无）",
+    )
+
+
+def _clip(s: str, n: int) -> str:
+    s = (s or "").strip()
+    return s if len(s) <= n else s[:n - 1] + "…"
+
+
+def _user_prompt(pkg: Dict[str, Any], platform: str,
+                 batch: List[Dict[str, Any]], policy_brief: str = "") -> str:
+    head = ("以下是安装包的静态提取事实，请对 %d 个检测项逐一判定。\n\n"
+            % len(batch))
+    body_facts = _facts_block(pkg, platform)
+    if policy_brief:
+        head += ("【合规检测报告要求摘录】\n" + _clip(policy_brief, 1500) + "\n\n")
+    body = "\n".join(_item_block(f) for f in batch)
+    tail = (
+        "\n\n只返回一个 JSON 对象，不要加解释、不要用 markdown 代码块：\n"
+        '{"items":[{"no":"检测项编号","conclusion":"符合|不符合|待核实",'
+        '"reason":"陈述句，20~100字","evidence":"引用的具体事实","advice":"整改或实测动作","confidence":0.7}]}\n'
+        "items 必须覆盖全部 %d 项，编号不能改、不能漏。" % len(batch)
+    )
+    return head + "【包内事实】\n" + body_facts + "\n\n【待判定检测项】\n" + body + tail
+
+
+def _cache_key(pkg: Dict[str, Any], platform: str, model: str, standard: str,
+               policy_brief: str = "") -> str:
+    # 判定要求变了结论就会变，必须进键——否则先按默认口径跑一遍，
+    # 之后补上自定义要求再跑，会直接吃到旧结论。
+    import hashlib
+    tag = hashlib.sha1((policy_brief or "").encode("utf-8")).hexdigest()[:10]
+    return "pkg|%s|%s|%s|%s|%s" % (
+        package_fingerprint(pkg), platform, model, standard, tag)
+
+
+_CACHE: Dict[str, Dict] = {}
+_LAST_FAILED: List[str] = []
+
+
+def last_failed_batches() -> List[str]:
+    return list(_LAST_FAILED)
+
+
+def _judge_batch(client, pkg, platform, batch, policy_brief="") -> Dict[str, Dict]:
+    from privacy_compliance.ai import AiError, _extract_json, _normalize_conclusion
+    msgs = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": _user_prompt(pkg, platform, batch, policy_brief)},
+    ]
+    raw = client.chat(msgs, max_tokens=4096)
+    data = _extract_json(raw)
+    items = data.get("items")
+    if not isinstance(items, list):
+        raise AiError("模型输出缺少 items 数组：%s" % str(data)[:300])
+
+    wanted = {f["no"] for f in batch}
+    out: Dict[str, Dict] = {}
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        no = str(it.get("no") or "").strip()
+        if no not in wanted:
+            continue
+        concl = _normalize_conclusion(it.get("conclusion"))
+        try:
+            conf = float(it.get("confidence"))
+        except Exception:
+            conf = 0.0
+        out[no] = {
+            "conclusion": concl,
+            "reason": _clip(str(it.get("reason") or ""), 200),
+            "evidence": _clip(str(it.get("evidence") or ""), 200),
+            "advice": _clip(str(it.get("advice") or ""), 240),
+            "confidence": max(0.0, min(1.0, conf)),
+            "by": "ai",
+        }
+    # 漏答不整批报废：模型通常只漏一两项，把已答的丢掉等于白花钱，
+    # 而且剩下那些项明明有结论却被降级，报告质量反而更差。
+    # 漏的那几项单独记账，由调用方标 aiNote。
+    missing = sorted(wanted - set(out))
+    return out, missing
+
+
+def adjudicate(pkg: Dict[str, Any], platform: str,
+               findings: List[Dict[str, Any]],
+               rules_by_no: Dict[str, Any],
+               api_key: str,
+               base_url: str = "https://api.deepseek.com",
+               model: str = "deepseek-chat",
+               standard: str = "strict",
+               policy_brief: str = "",
+               batch_size: int = BATCH_SIZE,
+               max_workers: int = MAX_WORKERS) -> List[Dict[str, Any]]:
+    """对 findigs（judge 的产出）逐项做 AI 研判，把建议写回每条。
+
+    每个 finding 会被补上：
+      ai: {conclusion, reason, evidence, advice, confidence, by}
+    以及顶层 aiConclusion / aiReason，方便前端直接取用。
+    AI 失败时保留原样并打 aiNote，绝不静默假装成功。
+    """
+    global _LAST_FAILED
+    _LAST_FAILED = []
+
+    if not findings:
+        return findings
+    if not api_key:
+        for f in findings:
+            f["aiNote"] = "未提供 API Key，仅输出静态证据"
+        return findings
+
+    # 只研判方向最强的那一批：全部研判既贵又没意义（弱的那些注定待核实）
+    order = {"倾向不符合": 3, "需实测": 2, "倾向符合": 1}
+    ranked = sorted(
+        findings,
+        key=lambda f: (-order.get(f.get("suggested") or "", 0),
+                       -{"high": 3, "medium": 2, "low": 1}.get(f.get("confidence") or "", 0),
+                       f.get("no") or ""),
+    )
+    target = ranked[:MAX_FINDINGS]
+    skipped = [f["no"] for f in findings if f not in target]
+
+    # 给每条补上规则正文，模型需要判定依据而不只是编号
+    enriched: List[Dict[str, Any]] = []
+    for f in target:
+        r = rules_by_no.get(f["no"])
+        g = dict(f)
+        if r is not None:
+            g["requirement"] = getattr(r, "requirement", "") or ""
+            g["standard"] = getattr(r, "standard", "") or ""
+            g["title"] = g.get("title") or getattr(r, "title", "")
+        enriched.append(g)
+
+    # 调用方没给「报告判定要求」时，用规则库自带的法规出处兜底。
+    # 否则模型只能凭通用经验判，结论和报告口径对不上。
+    if not policy_brief:
+        policy_brief = default_report_standard(platform)
+
+    key = _cache_key(pkg, platform, model, standard, policy_brief)
+    cached = _CACHE.get(key) or {}
+
+    batches: List[List[Dict[str, Any]]] = []
+    for i in range(0, len(enriched), batch_size):
+        chunk = enriched[i:i + batch_size]
+        if all(f["no"] in cached for f in chunk):
+            continue
+        batches.append(chunk)
+
+    client = _client(api_key, base_url, model)
+    results: Dict[str, Dict] = {}
+
+    def work(chunk):
+        return _judge_batch(client, pkg, platform, chunk, policy_brief)
+
+    failed: List[str] = []
+    if batches:
+        with ThreadPoolExecutor(max_workers=max(1, max_workers)) as pool:
+            for chunk, fut in [(b, pool.submit(work, b)) for b in batches]:
+                try:
+                    got, missing = fut.result()
+                except Exception as exc:  # noqa: BLE001
+                    failed.append("批次 %s：%s"
+                                  % (",".join(f["no"] for f in chunk), str(exc)[:160]))
+                    continue
+                results.update(got)
+                if missing:
+                    failed.append("模型漏答：%s" % "、".join(missing))
+
+    _LAST_FAILED = failed
+    allres = dict(cached)
+    allres.update(results)
+    if results:
+        _CACHE[key] = allres
+
+    for f in findings:
+        no = f.get("no")
+        hit = allres.get(no)
+        if hit:
+            f["ai"] = hit
+            f["aiConclusion"] = hit["conclusion"]
+            f["aiReason"] = hit["reason"]
+        elif no in skipped:
+            f["aiNote"] = "证据较弱，未送 AI 研判（可用 /artifact/ai 单独研判）"
+        elif any(no in b for b in failed if b.startswith("模型漏答")):
+            f["aiNote"] = "模型未作答该项，已保留静态证据"
+        else:
+            f["aiNote"] = "AI 研判失败，已保留静态证据"
+    return findings
+
+
+def summarize(findings: List[Dict[str, Any]]) -> Dict[str, Any]:
+    n_ai = sum(1 for f in findings if f.get("ai"))
+    by = {}
+    for f in findings:
+        c = (f.get("ai") or {}).get("conclusion")
+        if c:
+            by[c] = by.get(c, 0) + 1
+    failed = last_failed_batches()
+    out = {
+        "total": len(findings),
+        "aiJudged": n_ai,
+        "aiNotJudged": len(findings) - n_ai,
+        "byAiConclusion": by,
+        "failedBatches": failed,
+        "note": "AI 结论为建议，须由检测人确认后写入报告",
+    }
+    # 全部失败时必须给 reason。否则前端只能拿到 used=false 和一堆批次报错，
+    # 界面上写「AI 未生效（未知原因）」——把 401/超时这种本可以自助解决的
+    # 信息，变成了一句让人不知所措的「未知」。部分失败不给 reason：
+    # 那时结论是有的，再顶一条红字会让人以为整轮都没跑成。
+    if n_ai == 0 and findings:
+        if failed:
+            out["reason"] = "AI 研判全部失败（%s）。已降级为静态证据。" % failed[0][:180]
+        else:
+            out["reason"] = "AI 未返回任何结论，已降级为静态证据"
+    return out
+
+
+__all__ = ["adjudicate", "summarize", "package_fingerprint", "SYSTEM_PROMPT",
+           "last_failed_batches", "default_report_standard"]

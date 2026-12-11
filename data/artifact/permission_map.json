@@ -1,0 +1,1283 @@
+{
+ "version": 1,
+ "updated": "2026-12-10",
+ "permissions": [
+  {
+   "permission": "android.permission.READ_CALENDAR",
+   "label": "读取日历",
+   "group": "CALENDAR",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "日历事件（标题/时间/地点/参与人）",
+    "日程提醒与重复规则"
+   ],
+   "personalInfoCategory": "日历",
+   "ruleNos": [
+    "5.7.1.1"
+   ],
+   "note": "可推断用户行程、就医、会议等敏感安排"
+  },
+  {
+   "permission": "android.permission.WRITE_CALENDAR",
+   "label": "写入/修改日历",
+   "group": "CALENDAR",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "新增或篡改日历事件",
+    "写入推广日程"
+   ],
+   "personalInfoCategory": "日历",
+   "ruleNos": [
+    "5.7.1.1"
+   ],
+   "note": "写入本身不读取，但通常与 READ_CALENDAR 成对申请"
+  },
+  {
+   "permission": "android.permission.CAMERA",
+   "label": "使用摄像头",
+   "group": "CAMERA",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "拍摄的照片与视频",
+    "摄像头实时画面（扫码/人脸/证件 OCR）"
+   ],
+   "personalInfoCategory": "拍摄",
+   "ruleNos": [
+    "5.7.9.1"
+   ],
+   "note": "后台或非前台场景调用摄像头属重点违规"
+  },
+  {
+   "permission": "android.permission.RECORD_AUDIO",
+   "label": "录制音频",
+   "group": "MICROPHONE",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "麦克风音频流",
+    "环境声音与语音指令内容"
+   ],
+   "personalInfoCategory": "录音",
+   "ruleNos": [
+    "5.7.9.1"
+   ],
+   "note": "后台录音、未经同意录音为高频通报项"
+  },
+  {
+   "permission": "android.permission.READ_CONTACTS",
+   "label": "读取通讯录",
+   "group": "CONTACTS",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "联系人姓名/手机号/邮箱/头像",
+    "联系人分组与备注",
+    "社交关系链"
+   ],
+   "personalInfoCategory": "通讯录",
+   "ruleNos": [
+    "5.7.6.1"
+   ],
+   "note": "上传通讯录做匹配属超范围收集"
+  },
+  {
+   "permission": "android.permission.WRITE_CONTACTS",
+   "label": "写入通讯录",
+   "group": "CONTACTS",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "新增/修改/删除联系人"
+   ],
+   "personalInfoCategory": "通讯录",
+   "ruleNos": [
+    "5.7.6.1"
+   ],
+   "note": ""
+  },
+  {
+   "permission": "android.permission.GET_ACCOUNTS",
+   "label": "获取账户列表",
+   "group": "CONTACTS",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "设备上已登录的账号列表（厂商账号/邮箱/社交账号）",
+    "账号类型与名称"
+   ],
+   "personalInfoCategory": "账号信息",
+   "ruleNos": [
+    "5.7.3.1"
+   ],
+   "note": "归属 CONTACTS 权限组，但取得的是账号列表而非联系人；设备上已登录的账号可作跨应用用户标识"
+  },
+  {
+   "permission": "android.permission.ACCESS_FINE_LOCATION",
+   "label": "精确定位",
+   "group": "LOCATION",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "GPS 精确经纬度",
+    "持续移动轨迹",
+    "常去地点推断"
+   ],
+   "personalInfoCategory": "位置信息",
+   "ruleNos": [
+    "5.7.7.1"
+   ],
+   "note": ""
+  },
+  {
+   "permission": "android.permission.ACCESS_COARSE_LOCATION",
+   "label": "粗略定位",
+   "group": "LOCATION",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "基站/WiFi 定位的模糊位置（城市/街区级）"
+   ],
+   "personalInfoCategory": "位置信息",
+   "ruleNos": [
+    "5.7.7.1"
+   ],
+   "note": ""
+  },
+  {
+   "permission": "android.permission.ACCESS_BACKGROUND_LOCATION",
+   "label": "后台定位",
+   "group": "LOCATION",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "应用在后台或未使用时的持续位置轨迹"
+   ],
+   "personalInfoCategory": "位置信息",
+   "ruleNos": [
+    "5.7.7.1",
+    "5.3.1.3"
+   ],
+   "note": "Android 10+ 需单独申请，非导航/运动类 App 申请即高风险"
+  },
+  {
+   "permission": "android.permission.ACCESS_MEDIA_LOCATION",
+   "label": "读取照片位置信息",
+   "group": "STORAGE",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "照片 EXIF 中的拍摄经纬度"
+   ],
+   "personalInfoCategory": "位置信息",
+   "ruleNos": [
+    "5.7.7.1",
+    "5.7.11.1"
+   ],
+   "note": "常被忽略：拿到相册权限后再读 EXIF 即可获得历史位置"
+  },
+  {
+   "permission": "android.permission.READ_PHONE_STATE",
+   "label": "读取电话状态",
+   "group": "PHONE",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "IMEI / MEID",
+    "IMSI",
+    "SIM 卡序列号与运营商",
+    "当前通话状态"
+   ],
+   "personalInfoCategory": "设备信息",
+   "ruleNos": [
+    "5.7.3.1"
+   ],
+   "note": "Android 10+ 普通应用已取不到 IMEI/IMSI，仅能读通话状态与 SIM 运营商"
+  },
+  {
+   "permission": "android.permission.READ_PHONE_NUMBERS",
+   "label": "读取本机号码",
+   "group": "PHONE",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "本机手机号码",
+    "SIM 卡号码"
+   ],
+   "personalInfoCategory": "设备信息",
+   "ruleNos": [
+    "5.7.3.1"
+   ],
+   "note": ""
+  },
+  {
+   "permission": "android.permission.CALL_PHONE",
+   "label": "直接拨打电话",
+   "group": "PHONE",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "拨号行为与被叫号码（不经用户确认）"
+   ],
+   "personalInfoCategory": "其他",
+   "ruleNos": [
+    "5.7.5.1"
+   ],
+   "note": "可被用于诱导扣费电话"
+  },
+  {
+   "permission": "android.permission.ANSWER_PHONE_CALLS",
+   "label": "接听来电",
+   "group": "PHONE",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "来电号码",
+    "通话接通状态"
+   ],
+   "personalInfoCategory": "通话记录",
+   "ruleNos": [
+    "5.7.5.1"
+   ],
+   "note": "仅 API 26+"
+  },
+  {
+   "permission": "android.permission.ACCEPT_HANDOVER",
+   "label": "通话接续",
+   "group": "PHONE",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "通话在设备间转移的状态"
+   ],
+   "personalInfoCategory": "通话记录",
+   "ruleNos": [
+    "5.7.5.1"
+   ],
+   "note": "仅 API 28+，极少使用；通话移交涉及通话状态与号码"
+  },
+  {
+   "permission": "android.permission.READ_CALL_LOG",
+   "label": "读取通话记录",
+   "group": "CALL_LOG",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "通话记录（号码/时间/时长/类型）",
+    "联系人关联的通话频次"
+   ],
+   "personalInfoCategory": "通话记录",
+   "ruleNos": [
+    "5.7.5.1"
+   ],
+   "note": ""
+  },
+  {
+   "permission": "android.permission.WRITE_CALL_LOG",
+   "label": "写入通话记录",
+   "group": "CALL_LOG",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "篡改或伪造通话记录"
+   ],
+   "personalInfoCategory": "通话记录",
+   "ruleNos": [
+    "5.7.5.1"
+   ],
+   "note": ""
+  },
+  {
+   "permission": "android.permission.PROCESS_OUTGOING_CALLS",
+   "label": "监听/改写外拨号码",
+   "group": "CALL_LOG",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "全部外拨号码与改写结果"
+   ],
+   "personalInfoCategory": "通话记录",
+   "ruleNos": [
+    "5.7.5.1"
+   ],
+   "note": "API 29 起废弃"
+  },
+  {
+   "permission": "android.permission.ADD_VOICEMAIL",
+   "label": "添加语音信箱",
+   "group": "CALL_LOG",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "语音信箱条目"
+   ],
+   "personalInfoCategory": "通话记录",
+   "ruleNos": [
+    "5.7.5.1"
+   ],
+   "note": "业务上极少需要；语音信箱条目属于通信信息"
+  },
+  {
+   "permission": "android.permission.USE_SIP",
+   "label": "SIP 通话",
+   "group": "CALL_LOG",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "SIP 账号与通话内容"
+   ],
+   "personalInfoCategory": "通话记录",
+   "ruleNos": [
+    "5.7.5.1"
+   ],
+   "note": "SIP 账号与通话内容属于通信信息"
+  },
+  {
+   "permission": "android.permission.SEND_SMS",
+   "label": "发送短信",
+   "group": "SMS",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "短信内容与接收方号码",
+    "可能产生资费"
+   ],
+   "personalInfoCategory": "短信",
+   "ruleNos": [
+    "5.7.4.1"
+   ],
+   "note": ""
+  },
+  {
+   "permission": "android.permission.RECEIVE_SMS",
+   "label": "接收短信",
+   "group": "SMS",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "全部短信内容（含验证码、银行通知）"
+   ],
+   "personalInfoCategory": "短信",
+   "ruleNos": [
+    "5.7.4.1"
+   ],
+   "note": "读取验证码即构成对账号安全的实质威胁"
+  },
+  {
+   "permission": "android.permission.READ_SMS",
+   "label": "读取短信",
+   "group": "SMS",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "历史短信内容（含银行/验证码/物流信息）"
+   ],
+   "personalInfoCategory": "短信",
+   "ruleNos": [
+    "5.7.4.1"
+   ],
+   "note": ""
+  },
+  {
+   "permission": "android.permission.RECEIVE_WAP_PUSH",
+   "label": "接收 WAP 推送",
+   "group": "SMS",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "WAP 推送消息内容"
+   ],
+   "personalInfoCategory": "短信",
+   "ruleNos": [
+    "5.7.4.1"
+   ],
+   "note": ""
+  },
+  {
+   "permission": "android.permission.RECEIVE_MMS",
+   "label": "接收彩信",
+   "group": "SMS",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "彩信内容与附件（图片/音频）"
+   ],
+   "personalInfoCategory": "短信",
+   "ruleNos": [
+    "5.7.4.1"
+   ],
+   "note": ""
+  },
+  {
+   "permission": "android.permission.READ_EXTERNAL_STORAGE",
+   "label": "读取外部存储",
+   "group": "STORAGE",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "相册图片与视频",
+    "下载目录与文档",
+    "其他应用写入的公开缓存"
+   ],
+   "personalInfoCategory": "存储文件",
+   "ruleNos": [
+    "5.7.12.1",
+    "5.7.11.1"
+   ],
+   "note": "Android 13+ 被 READ_MEDIA_* 细分权限取代"
+  },
+  {
+   "permission": "android.permission.WRITE_EXTERNAL_STORAGE",
+   "label": "写入外部存储",
+   "group": "STORAGE",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "写入/篡改公共目录文件",
+    "落地广告素材与热更新包"
+   ],
+   "personalInfoCategory": "存储文件",
+   "ruleNos": [
+    "5.7.12.1"
+   ],
+   "note": ""
+  },
+  {
+   "permission": "android.permission.READ_MEDIA_IMAGES",
+   "label": "读取图片",
+   "group": "STORAGE",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "相册全部图片（含截图、身份证照片）"
+   ],
+   "personalInfoCategory": "相册",
+   "ruleNos": [
+    "5.7.11.1"
+   ],
+   "note": "Android 13+ 新增"
+  },
+  {
+   "permission": "android.permission.READ_MEDIA_VIDEO",
+   "label": "读取视频",
+   "group": "STORAGE",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "相册全部视频"
+   ],
+   "personalInfoCategory": "相册",
+   "ruleNos": [
+    "5.7.11.1"
+   ],
+   "note": "Android 13+ 新增"
+  },
+  {
+   "permission": "android.permission.READ_MEDIA_AUDIO",
+   "label": "读取音频",
+   "group": "STORAGE",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "音乐与录音文件"
+   ],
+   "personalInfoCategory": "存储文件",
+   "ruleNos": [
+    "5.7.12.1"
+   ],
+   "note": "Android 13+ 新增"
+  },
+  {
+   "permission": "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+   "label": "访问用户选定的照片",
+   "group": "STORAGE",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "用户手动选择的少量图片/视频"
+   ],
+   "personalInfoCategory": "相册",
+   "ruleNos": [
+    "5.7.11.1"
+   ],
+   "note": "Android 14 部分照片授权，范围小于全量读取"
+  },
+  {
+   "permission": "android.permission.BODY_SENSORS",
+   "label": "身体传感器",
+   "group": "SENSORS",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "心率/血氧/体温等体征数据"
+   ],
+   "personalInfoCategory": "传感器",
+   "ruleNos": [
+    "5.7.10.1",
+    "5.7.8.1"
+   ],
+   "note": ""
+  },
+  {
+   "permission": "android.permission.BODY_SENSORS_BACKGROUND",
+   "label": "后台身体传感器",
+   "group": "SENSORS",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "后台持续采集的体征数据"
+   ],
+   "personalInfoCategory": "传感器",
+   "ruleNos": [
+    "5.7.10.1"
+   ],
+   "note": "Android 13+ 新增"
+  },
+  {
+   "permission": "android.permission.ACTIVITY_RECOGNITION",
+   "label": "活动识别",
+   "group": "ACTIVITY_RECOGNITION",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "步数、跑步、骑行、乘车等运动状态",
+    "久坐与睡眠推断"
+   ],
+   "personalInfoCategory": "传感器",
+   "ruleNos": [
+    "5.7.10.1"
+   ],
+   "note": ""
+  },
+  {
+   "permission": "android.permission.HIGH_SAMPLING_RATE_SENSORS",
+   "label": "高频传感器采样",
+   "group": "SENSORS",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "加速度/陀螺仪高频采样（可做设备指纹与行为识别）"
+   ],
+   "personalInfoCategory": "传感器",
+   "ruleNos": [
+    "5.7.10.1"
+   ],
+   "note": "Android 12+ 普通权限，但采样率受限；高频采样常用于设备指纹"
+  },
+  {
+   "permission": "android.permission.BLUETOOTH_SCAN",
+   "label": "扫描蓝牙设备",
+   "group": "NEARBY_DEVICES",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "周边蓝牙设备 MAC 与名称（可推断位置与他人设备）"
+   ],
+   "personalInfoCategory": "设备信息",
+   "ruleNos": [
+    "5.7.3.1"
+   ],
+   "note": "Android 12+；若不用于定位可声明 usesPermissionFlags=neverForLocation"
+  },
+  {
+   "permission": "android.permission.BLUETOOTH_CONNECT",
+   "label": "连接蓝牙设备",
+   "group": "NEARBY_DEVICES",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "已配对/连接的蓝牙设备信息"
+   ],
+   "personalInfoCategory": "设备信息",
+   "ruleNos": [
+    "5.7.3.1"
+   ],
+   "note": "Android 12+"
+  },
+  {
+   "permission": "android.permission.BLUETOOTH_ADVERTISE",
+   "label": "蓝牙广播",
+   "group": "NEARBY_DEVICES",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "对外广播本机蓝牙标识"
+   ],
+   "personalInfoCategory": "设备信息",
+   "ruleNos": [
+    "5.7.3.1"
+   ],
+   "note": "Android 12+；对外广播本机蓝牙标识可作设备标识"
+  },
+  {
+   "permission": "android.permission.NEARBY_WIFI_DEVICES",
+   "label": "获取周边 WiFi",
+   "group": "NEARBY_DEVICES",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "周边 WiFi 的 SSID/BSSID（可用于精准定位）"
+   ],
+   "personalInfoCategory": "位置信息",
+   "ruleNos": [
+    "5.7.7.1"
+   ],
+   "note": "Android 13+"
+  },
+  {
+   "permission": "android.permission.UWB_RANGING",
+   "label": "超宽带测距",
+   "group": "NONE",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "UWB 测距数据（可用于室内精确定位）"
+   ],
+   "personalInfoCategory": "位置信息",
+   "ruleNos": [
+    "5.7.7.1"
+   ],
+   "note": "仅少量旗舰机型具备"
+  },
+  {
+   "permission": "android.permission.BLUETOOTH",
+   "label": "蓝牙",
+   "group": "NONE",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "蓝牙开关状态与配对列表"
+   ],
+   "personalInfoCategory": "设备信息",
+   "ruleNos": [
+    "5.7.3.1"
+   ],
+   "note": "Android 12 起由 BLUETOOTH_SCAN/CONNECT 取代；配对列表可推断周边设备与用户关系"
+  },
+  {
+   "permission": "android.permission.BLUETOOTH_ADMIN",
+   "label": "蓝牙管理",
+   "group": "NONE",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "搜索并发起蓝牙配对"
+   ],
+   "personalInfoCategory": "设备信息",
+   "ruleNos": [
+    "5.7.3.1"
+   ],
+   "note": "搜索配对可获取周边设备标识"
+  },
+  {
+   "permission": "android.permission.POST_NOTIFICATIONS",
+   "label": "发送通知",
+   "group": "NONE",
+   "dangerous": true,
+   "special": false,
+   "infoTypes": [
+    "通知内容与推送标识"
+   ],
+   "personalInfoCategory": "其他",
+   "ruleNos": [
+    "5.2.4.3"
+   ],
+   "note": "Android 13+ 运行时权限；本身不采集个人信息，但营销推送滥用常被计入骚扰；通知权限是推送营销触达的前提，需可关闭"
+  },
+  {
+   "permission": "android.permission.SYSTEM_ALERT_WINDOW",
+   "label": "悬浮窗",
+   "group": "NONE",
+   "dangerous": false,
+   "special": true,
+   "infoTypes": [
+    "覆盖在其他应用界面之上的显示能力",
+    "可遮挡界面诱导点击"
+   ],
+   "personalInfoCategory": "其他",
+   "ruleNos": [
+    "5.4.1.1"
+   ],
+   "note": "需在系统设置中单独授予；常与诱导安装、界面劫持结合"
+  },
+  {
+   "permission": "android.permission.BIND_ACCESSIBILITY_SERVICE",
+   "label": "无障碍服务",
+   "group": "NONE",
+   "dangerous": false,
+   "special": true,
+   "infoTypes": [
+    "屏幕全部内容与控件文本",
+    "其他应用的输入内容（含密码/验证码）",
+    "模拟点击与自动操作"
+   ],
+   "personalInfoCategory": "其他",
+   "ruleNos": [
+    "5.4.1.1",
+    "5.3.1.3"
+   ],
+   "note": "权限极大，非辅助功能类 App 声明即需人工核查合法性"
+  },
+  {
+   "permission": "android.permission.BIND_DEVICE_ADMIN",
+   "label": "设备管理器",
+   "group": "NONE",
+   "dangerous": false,
+   "special": true,
+   "infoTypes": [
+    "锁屏/清除数据/密码策略",
+    "阻止卸载"
+   ],
+   "personalInfoCategory": "其他",
+   "ruleNos": [
+    "5.4.1.1"
+   ],
+   "note": ""
+  },
+  {
+   "permission": "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE",
+   "label": "通知监听",
+   "group": "NONE",
+   "dangerous": false,
+   "special": true,
+   "infoTypes": [
+    "全部通知内容（含验证码、聊天、银行动账）"
+   ],
+   "personalInfoCategory": "其他",
+   "ruleNos": [
+    "5.4.1.1",
+    "5.7.4.1"
+   ],
+   "note": ""
+  },
+  {
+   "permission": "android.permission.PACKAGE_USAGE_STATS",
+   "label": "使用情况访问",
+   "group": "NONE",
+   "dangerous": false,
+   "special": true,
+   "infoTypes": [
+    "应用使用时长与启动记录",
+    "前台应用切换记录"
+   ],
+   "personalInfoCategory": "应用列表",
+   "ruleNos": [
+    "5.7.2.1"
+   ],
+   "note": "需在设置中单独授权，可完整还原用户行为"
+  },
+  {
+   "permission": "android.permission.REQUEST_INSTALL_PACKAGES",
+   "label": "安装应用",
+   "group": "NONE",
+   "dangerous": false,
+   "special": true,
+   "infoTypes": [
+    "下载并安装其他 APK（可静默升级/推装）"
+   ],
+   "personalInfoCategory": "其他",
+   "ruleNos": [
+    "5.4.1.1"
+   ],
+   "note": ""
+  },
+  {
+   "permission": "android.permission.QUERY_ALL_PACKAGES",
+   "label": "查询所有应用",
+   "group": "NONE",
+   "dangerous": false,
+   "special": true,
+   "infoTypes": [
+    "已安装应用列表（用于用户画像与广告归因）"
+   ],
+   "personalInfoCategory": "应用列表",
+   "ruleNos": [
+    "5.7.2.1"
+   ],
+   "note": "Android 11+ 需在清单声明；应用商店要求说明必要性，否则驳回"
+  },
+  {
+   "permission": "android.permission.WRITE_SETTINGS",
+   "label": "修改系统设置",
+   "group": "NONE",
+   "dangerous": false,
+   "special": true,
+   "infoTypes": [
+    "修改亮度/铃声/超时等系统设置",
+    "可篡改默认应用与输入法"
+   ],
+   "personalInfoCategory": "其他",
+   "ruleNos": [
+    "5.4.1.1"
+   ],
+   "note": ""
+  },
+  {
+   "permission": "android.permission.READ_LOGS",
+   "label": "读取系统日志",
+   "group": "NONE",
+   "dangerous": false,
+   "special": true,
+   "infoTypes": [
+    "其他应用与系统的 logcat 输出（可能含账号、token）"
+   ],
+   "personalInfoCategory": "其他",
+   "ruleNos": [
+    "5.4.1.1"
+   ],
+   "note": "signature|privileged 级，普通应用实际无效，但声明本身即异常信号"
+  },
+  {
+   "permission": "android.permission.DUMP",
+   "label": "获取系统 dump",
+   "group": "NONE",
+   "dangerous": false,
+   "special": true,
+   "infoTypes": [
+    "系统与应用运行状态 dump"
+   ],
+   "personalInfoCategory": "其他",
+   "ruleNos": [
+    "5.8.6.1"
+   ],
+   "note": "signature 级权限；可 dump 系统与应用状态，属高危控制力权限"
+  },
+  {
+   "permission": "android.permission.MOUNT_UNMOUNT_FILESYSTEMS",
+   "label": "挂载文件系统",
+   "group": "STORAGE",
+   "dangerous": false,
+   "special": true,
+   "infoTypes": [
+    "挂载/卸载外部存储"
+   ],
+   "personalInfoCategory": "存储文件",
+   "ruleNos": [
+    "5.7.12.1"
+   ],
+   "note": "signature 级，普通应用无效；可挂载外部存储，可读写他人文件"
+  },
+  {
+   "permission": "android.permission.MANAGE_EXTERNAL_STORAGE",
+   "label": "所有文件访问",
+   "group": "STORAGE",
+   "dangerous": false,
+   "special": true,
+   "infoTypes": [
+    "全部共享存储文件（含其他应用目录）"
+   ],
+   "personalInfoCategory": "存储文件",
+   "ruleNos": [
+    "5.7.12.1",
+    "5.3.1.3"
+   ],
+   "note": "Android 11+ 需专门申请，商店审核严格，非文件管理类 App 申请即高风险"
+  },
+  {
+   "permission": "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+   "label": "忽略电池优化",
+   "group": "NONE",
+   "dangerous": false,
+   "special": true,
+   "infoTypes": [
+    "后台常驻保活（间接支撑持续采集）"
+   ],
+   "personalInfoCategory": "其他",
+   "ruleNos": [
+    "5.3.3.2",
+    "5.4.6.1"
+   ],
+   "note": "后台保活是静默持续采集的支撑条件"
+  },
+  {
+   "permission": "android.permission.RECEIVE_BOOT_COMPLETED",
+   "label": "开机自启",
+   "group": "NONE",
+   "dangerous": false,
+   "special": true,
+   "infoTypes": [
+    "开机后自动启动（支撑后台持续采集与推送）"
+   ],
+   "personalInfoCategory": "其他",
+   "ruleNos": [
+    "5.4.6.1",
+    "5.4.7.1"
+   ],
+   "note": "权限级别为 normal，但实际需在厂商 ROM 的自启动管理中放行，故按特殊权限处理；开机自启是自启动/关联启动的直接证据；开机广播接收器是自启动/关联启动场景的静态证据，频次仍需实测"
+  },
+  {
+   "permission": "android.permission.SCHEDULE_EXACT_ALARM",
+   "label": "精确闹钟",
+   "group": "NONE",
+   "dangerous": false,
+   "special": true,
+   "infoTypes": [
+    "精确唤醒（支撑定时采集、定时推送）"
+   ],
+   "personalInfoCategory": "其他",
+   "ruleNos": [
+    "5.3.3.2"
+   ],
+   "note": "Android 12+ 需单独开关，Android 13 起默认拒绝；精确唤醒可支撑定时静默采集"
+  },
+  {
+   "permission": "android.permission.ACCESS_NOTIFICATION_POLICY",
+   "label": "勿扰模式访问",
+   "group": "NONE",
+   "dangerous": false,
+   "special": true,
+   "infoTypes": [
+    "读取/修改勿扰设置（可推断作息）"
+   ],
+   "personalInfoCategory": "其他",
+   "ruleNos": [
+    "5.2.1.4"
+   ],
+   "note": "需在设置中授予 DND 访问；读写勿扰设置可推断作息规律"
+  },
+  {
+   "permission": "android.permission.USE_BIOMETRIC",
+   "label": "生物识别",
+   "group": "NONE",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "指纹/人脸认证结果（不返回原始生物特征）"
+   ],
+   "personalInfoCategory": "生物识别",
+   "ruleNos": [
+    "5.7.8.1"
+   ],
+   "note": ""
+  },
+  {
+   "permission": "android.permission.USE_FINGERPRINT",
+   "label": "指纹识别",
+   "group": "NONE",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "指纹认证结果"
+   ],
+   "personalInfoCategory": "生物识别",
+   "ruleNos": [
+    "5.7.8.1"
+   ],
+   "note": "API 28 起由 USE_BIOMETRIC 取代"
+  },
+  {
+   "permission": "android.permission.INTERNET",
+   "label": "访问网络",
+   "group": "NONE",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "网络访问能力（数据外传的前提）"
+   ],
+   "personalInfoCategory": "网络信息",
+   "ruleNos": [],
+   "note": "本身不采集个人信息，仅说明具备上传能力；网络能力是所有 App 的默认前提，挂了等于每份报告都加一条噪音，故不关联检测项。"
+  },
+  {
+   "permission": "android.permission.ACCESS_NETWORK_STATE",
+   "label": "读取网络状态",
+   "group": "NONE",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "网络类型与连通性",
+    "运营商名称"
+   ],
+   "personalInfoCategory": "网络信息",
+   "ruleNos": [
+    "5.7.3.1"
+   ],
+   "note": ""
+  },
+  {
+   "permission": "android.permission.ACCESS_WIFI_STATE",
+   "label": "读取 WiFi 状态",
+   "group": "NONE",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "WiFi 名称（SSID）与热点 MAC（BSSID）",
+    "可推断精确位置"
+   ],
+   "personalInfoCategory": "位置信息",
+   "ruleNos": [
+    "5.7.3.1",
+    "5.7.7.1"
+   ],
+   "note": "通过 BSSID 做定位无需定位权限，属常见规避手段"
+  },
+  {
+   "permission": "android.permission.CHANGE_WIFI_STATE",
+   "label": "修改 WiFi 状态",
+   "group": "NONE",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "开关或连接指定 WiFi"
+   ],
+   "personalInfoCategory": "网络信息",
+   "ruleNos": [
+    "5.7.7.1"
+   ],
+   "note": "WiFi 开关与连接可支撑定位推断"
+  },
+  {
+   "permission": "android.permission.CHANGE_NETWORK_STATE",
+   "label": "修改网络状态",
+   "group": "NONE",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "切换数据网络（一键登录取号常用）"
+   ],
+   "personalInfoCategory": "网络信息",
+   "ruleNos": [
+    "5.7.3.1"
+   ],
+   "note": "运营商取号需切换蜂窝网络；切换数据网络是一键登录取号的常用手段"
+  },
+  {
+   "permission": "android.permission.GET_TASKS",
+   "label": "获取运行任务",
+   "group": "NONE",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "最近任务中的其他应用"
+   ],
+   "personalInfoCategory": "应用列表",
+   "ruleNos": [
+    "5.7.2.1"
+   ],
+   "note": "已废弃，新系统仅返回自身任务；老包仍可能用它枚举应用"
+  },
+  {
+   "permission": "android.permission.WAKE_LOCK",
+   "label": "保持唤醒",
+   "group": "NONE",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "阻止息屏（支撑后台持续采集）"
+   ],
+   "personalInfoCategory": "其他",
+   "ruleNos": [
+    "5.3.3.2"
+   ],
+   "note": "阻止息屏是后台持续采集的支撑条件"
+  },
+  {
+   "permission": "android.permission.FOREGROUND_SERVICE",
+   "label": "前台服务",
+   "group": "NONE",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "常驻通知以维持后台运行"
+   ],
+   "personalInfoCategory": "其他",
+   "ruleNos": [
+    "5.3.3.2"
+   ],
+   "note": "前台服务常驻是后台持续采集的支撑条件"
+  },
+  {
+   "permission": "android.permission.FOREGROUND_SERVICE_LOCATION",
+   "label": "前台定位服务",
+   "group": "NONE",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "前台服务期间持续定位"
+   ],
+   "personalInfoCategory": "位置信息",
+   "ruleNos": [
+    "5.7.7.1"
+   ],
+   "note": "Android 14 起需单独声明服务类型"
+  },
+  {
+   "permission": "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+   "label": "前台录音服务",
+   "group": "NONE",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "前台服务期间持续录音"
+   ],
+   "personalInfoCategory": "录音",
+   "ruleNos": [
+    "5.7.9.1"
+   ],
+   "note": "Android 14 起需单独声明服务类型"
+  },
+  {
+   "permission": "android.permission.FOREGROUND_SERVICE_CAMERA",
+   "label": "前台摄像服务",
+   "group": "NONE",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "前台服务期间使用摄像头"
+   ],
+   "personalInfoCategory": "拍摄",
+   "ruleNos": [
+    "5.7.9.1"
+   ],
+   "note": "Android 14 起需单独声明服务类型"
+  },
+  {
+   "permission": "android.permission.MODIFY_AUDIO_SETTINGS",
+   "label": "修改音频设置",
+   "group": "NONE",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "音频路由（可判断是否在通话/外放）"
+   ],
+   "personalInfoCategory": "其他",
+   "ruleNos": [
+    "5.7.9.1"
+   ],
+   "note": "音频路由可判断是否在通话/录音"
+  },
+  {
+   "permission": "android.permission.VIBRATE",
+   "label": "振动",
+   "group": "NONE",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "无（仅设备反馈）"
+   ],
+   "personalInfoCategory": "其他",
+   "ruleNos": [],
+   "note": "仅设备反馈，不涉及个人信息，故不关联检测项。"
+  },
+  {
+   "permission": "android.permission.EXPAND_STATUS_BAR",
+   "label": "展开状态栏",
+   "group": "NONE",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "下拉通知栏（常与悬浮窗配合做诱导）"
+   ],
+   "personalInfoCategory": "其他",
+   "ruleNos": [
+    "5.8.2.1"
+   ],
+   "note": "下拉通知栏常与悬浮窗配合做诱导"
+  },
+  {
+   "permission": "android.permission.REQUEST_DELETE_PACKAGES",
+   "label": "请求卸载应用",
+   "group": "NONE",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "卸载其他应用"
+   ],
+   "personalInfoCategory": "其他",
+   "ruleNos": [
+    "5.8.2.1"
+   ],
+   "note": "可卸载他人应用，属诱导/胁迫类风险"
+  },
+  {
+   "permission": "android.permission.NFC",
+   "label": "近场通信",
+   "group": "NONE",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "读取 NFC 标签（可含门禁、支付信息）"
+   ],
+   "personalInfoCategory": "其他",
+   "ruleNos": [
+    "5.7.13.1"
+   ],
+   "note": ""
+  },
+  {
+   "permission": "android.permission.ACCESS_LOCATION_EXTRA_COMMANDS",
+   "label": "定位附加命令",
+   "group": "NONE",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "辅助定位（AGPS 星历下载、GPS 冷启动）"
+   ],
+   "personalInfoCategory": "位置信息",
+   "ruleNos": [
+    "5.7.7.1"
+   ],
+   "note": ""
+  },
+  {
+   "permission": "android.permission.INSTALL_SHORTCUT",
+   "label": "创建桌面快捷方式",
+   "group": "NONE",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "在桌面创建图标（可用于诱导点击）"
+   ],
+   "personalInfoCategory": "其他",
+   "ruleNos": [
+    "5.8.2.2"
+   ],
+   "note": "静默创建桌面图标可用于诱导点击"
+  },
+  {
+   "permission": "android.permission.UNINSTALL_SHORTCUT",
+   "label": "删除桌面快捷方式",
+   "group": "NONE",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "删除桌面图标"
+   ],
+   "personalInfoCategory": "其他",
+   "ruleNos": [
+    "5.8.2.2"
+   ],
+   "note": "删除桌面图标可造成用户误判"
+  },
+  {
+   "permission": "android.permission.SET_WALLPAPER",
+   "label": "设置壁纸",
+   "group": "NONE",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "修改桌面壁纸"
+   ],
+   "personalInfoCategory": "其他",
+   "ruleNos": [],
+   "note": "仅修改壁纸，不涉及个人信息，故不关联检测项。"
+  },
+  {
+   "permission": "android.permission.DISABLE_KEYGUARD",
+   "label": "解除锁屏",
+   "group": "NONE",
+   "dangerous": false,
+   "special": false,
+   "infoTypes": [
+    "临时解除键盘锁（可在锁屏上展示内容）"
+   ],
+   "personalInfoCategory": "其他",
+   "ruleNos": [
+    "5.8.2.1"
+   ],
+   "note": "可临时解除锁屏，属界面控制类风险"
+  }
+ ]
+}

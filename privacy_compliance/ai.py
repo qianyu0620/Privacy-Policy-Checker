@@ -26,6 +26,8 @@ import hashlib
 import json
 import re
 import sys
+import threading
+from collections import OrderedDict
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -113,21 +115,70 @@ class DeepSeekClient:
         self.timeout = timeout
         self.last_usage = {}
 
+    # 推理模型（deepseek-reasoner、o1/o3 系、QwQ 等）常用「不支持某参数」直接 400。
+    # 这些参数只是锦上添花（response_format 降低加废话的概率、temperature 求稳定），
+    # 缺了照样能判，所以被拒就摘掉重试，而不是让用户换模型。
+    _DROPPABLE = ("response_format", "temperature")
+
     def chat(self, messages: List[Dict], temperature: float = 0.0,
              max_tokens: int = 4096, json_mode: bool = True) -> str:
-        """一次对话补全，返回 message.content 文本。"""
-        url = self.base_url + "/chat/completions"
-        payload = {
-            "model": self.model,
-            "messages": messages,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-            "stream": False,
-        }
-        if json_mode:
-            # DeepSeek 支持 response_format，能显著降低"模型在 JSON 前后加废话"的概率
-            payload["response_format"] = {"type": "json_object"}
+        """一次对话补全，返回 message.content 文本。
 
+        对推理模型自适应：上游若因某个可选参数报 400，摘掉该参数重试，
+        最多降级两轮（response_format → temperature），仍失败才抛出。
+        """
+        url = self.base_url + "/chat/completions"
+        droppable = list(self._DROPPABLE)
+        last_error = None
+        while True:
+            payload = {
+                "model": self.model,
+                "messages": messages,
+                "max_tokens": max_tokens,
+                "stream": False,
+            }
+            if "temperature" in droppable:
+                payload["temperature"] = temperature
+            if json_mode and "response_format" in droppable:
+                # DeepSeek 支持 response_format，能显著降低"模型在 JSON 前后加废话"的概率
+                payload["response_format"] = {"type": "json_object"}
+            try:
+                return self._post_chat(url, payload)
+            except AiError as exc:
+                hit = self._rejected_param(str(exc), droppable)
+                # hit 为 None 说明不是「参数不被支持」，而是真错误（模型名错、
+                # 上下文超长、鉴权失败…），必须原样抛出，不能一路摘参数掩埋掉。
+                if not hit:
+                    raise
+                # 上游明确说这个参数不支持：摘掉它，用剩下的参数再试。
+                # 注意不能在这里判断「摘完就没了所以放弃」——两个参数都被拒时，
+                # 正确的下一步恰恰是「什么可选参数都不带」再试一次。
+                droppable.remove(hit)
+                last_error = exc
+            except Exception:
+                raise
+        # 不可达；保持静态分析器满意
+        raise last_error or AiError("请求失败")
+
+    def _rejected_param(self, message: str, active: List[str]) -> Optional[str]:
+        """从上游报错里认出「哪个可选参数不被支持」。
+
+        只在**明确指向参数**时才摘：报错里出现参数名，且带有
+        unsupported / not supported / 不支持 / unrecognized / unexpected 之类的字样。
+        其他 400（比如上下文超长、模型名写错）必须原样抛出，
+        否则会一路摘参数把错误掩埋成「模型没回 JSON」。
+        """
+        low = message.lower()
+        if not any(k in low for k in ("unsupported", "not support", "does not support",
+                                      "不支持", "unrecognized", "unexpected",
+                                      "invalid parameter", "unrecognized request argument")):
+            return None
+        for name in active:
+            if name in low:
+                return name
+        return None
+
+    def _post_chat(self, url: str, payload: Dict) -> str:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
             url, data=body, method="POST",
@@ -403,16 +454,48 @@ def _judge_batch(client: DeepSeekClient, policy, batch: List[Rule],
     return out
 
 
-# 进程内缓存：同一次分析里重复跑（比如用户切了平台又切回来）不重复花钱
-_CACHE: Dict[str, Dict] = {}
+# 进程内缓存：同一次分析里重复跑（比如用户切了平台又切回来）不重复花钱。
+#
+# 必须**有上限**：本地 Web 版是常驻进程，每份政策 × 97 项 × 两档 × 带不带 SDK
+# 清单都是一条缓存。跑几十份政策后无上限 dict 会一直涨，而每条的价值只在
+# 同一份政策重跑时才体现——留最近的足够，旧的靠 LRU 淘汰。
+_CACHE_MAX = 4000
+_CACHE: "OrderedDict[str, Dict]" = OrderedDict()
+
+
+def _cache_get(key: str) -> Optional[Dict]:
+    hit = _CACHE.get(key)
+    if hit is not None:
+        _CACHE.move_to_end(key)
+    return hit
+
+
+def _cache_put(key: str, value: Dict) -> None:
+    _CACHE[key] = value
+    _CACHE.move_to_end(key)
+    while len(_CACHE) > _CACHE_MAX:
+        _CACHE.popitem(last=False)
+
 
 # 上一次 adjudicate 里失败的批次说明。上层用它判断「AI 到底有没有生效」——
 # 全部批次失败时必须如实说降级了，不能因为「有结论」就谎报成功。
-_LAST_FAILED: List[str] = []
+#
+# 必须**按线程隔离**：本地 Web 版是 ThreadingHTTPServer，两个分析请求会同时跑。
+# 用模块级 list 时，A 请求 `clear()` 会清掉 B 请求刚记下的失败，B 读到的却是
+# A 的结果——表现为「明明全部成功却提示 AI 未生效」，或反过来把失败吞掉。
+_TLS = threading.local()
+
+
+def _failed_store() -> List[str]:
+    lst = getattr(_TLS, "failed", None)
+    if lst is None:
+        lst = []
+        _TLS.failed = lst
+    return lst
 
 
 def last_failed_batches() -> List[str]:
-    return list(_LAST_FAILED)
+    return list(_failed_store())
 
 
 def _cache_key(policy, rule: Rule, model: str, standard: str = "strict",
@@ -472,8 +555,9 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
     pending: List[Rule] = []
     for r in todo:
         k = _cache_key(policy, r, model, standard, sdk_brief)
-        if k in _CACHE:
-            judged[r.no] = _CACHE[k]
+        hit = _cache_get(k)
+        if hit is not None:
+            judged[r.no] = hit
             cached_nos.add(r.no)
         else:
             pending.append(r)
@@ -486,7 +570,7 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
         progress(0, total_steps, "已命中缓存 %d 项" % len(judged) if judged else "准备中")
 
     failed_batches: List[str] = []
-    _LAST_FAILED.clear()
+    _failed_store().clear()
 
     def run_one(batch: List[Rule]):
         try:
@@ -505,8 +589,8 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
                 if result:
                     for no, item in result.items():
                         judged[no] = item
-                        _CACHE[_cache_key(policy, _rule_by_no(rules, no), model, standard,
-                                           sdk_brief)] = item
+                        _cache_put(_cache_key(policy, _rule_by_no(rules, no), model,
+                                              standard, sdk_brief), item)
                     label = "已完成 %d/%d 批" % (done, len(batches))
                 else:
                     failed_batches.append(str(err or "")[:200])
@@ -549,7 +633,7 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
             advice=advice, evidence=ev, auto=True,
             note=(AI_CACHED if r.no in cached_nos else AI_OK),
         ))
-    _LAST_FAILED.extend(failed_batches)
+    _failed_store().extend(failed_batches)
     return out
 
 
@@ -606,3 +690,111 @@ def test_connection(api_key: str, base_url: str = DEFAULT_BASE_URL,
     )
     return {"ok": True, "reply": reply.strip()[:40], "model": client.model,
             "usage": client.last_usage}
+
+
+# ---------------------------------------------------------------------------
+# 拉取服务商当前可用的模型
+# ---------------------------------------------------------------------------
+
+# 各家 /models 的返回形状不完全一样，这里只做「尽量读懂」，
+# 读不懂就退回预设列表——绝不能因为服务商返回格式怪就让用户选不了模型。
+# 已知形状：
+#   OpenAI / DeepSeek / moonshot / siliconflow / ollama  {data: [{id: "..."}, ...]}
+#   百炼兼容模式                                          {data: [{id: "qwen-plus"}, ...]}
+#   智谱 v4                                               {data: [{id: "glm-4-plus"}, ...]}
+#   Anthropic 风格                                        {data: [{id: "..."}], has_more: ...}
+#   少数网关                                              {models: ["..."]} 或 ["..."]
+def parse_models_payload(data) -> List[str]:
+    """从 /models 响应里尽力取出模型 id 列表；取不到返回空列表。"""
+    items = None
+    if isinstance(data, dict):
+        for key in ("data", "models", "result", "items"):
+            if isinstance(data.get(key), (list, dict)):
+                items = data[key]
+                break
+    elif isinstance(data, list):
+        items = data
+
+    # {data: {"models": [...]}} 这种再套一层的
+    if isinstance(items, dict):
+        for key in ("models", "data", "items", "list"):
+            if isinstance(items.get(key), list):
+                items = items[key]
+                break
+
+    if not isinstance(items, list):
+        return []
+
+    out: List[str] = []
+    for item in items:
+        mid = ""
+        if isinstance(item, str):
+            mid = item
+        elif isinstance(item, dict):
+            for key in ("id", "model", "name", "model_name", "modelName"):
+                v = item.get(key)
+                if isinstance(v, str) and v.strip():
+                    mid = v
+                    break
+        mid = (mid or "").strip()
+        if mid and mid not in out:
+            out.append(mid)
+    return out
+
+
+def list_models(api_key: str, base_url: str = DEFAULT_BASE_URL,
+                timeout: int = 20) -> Dict:
+    """问服务商「你现在有哪些模型可用」，返回 {ok, models, source, ...}。
+
+    source 说明列表从哪来：
+      remote  —— 服务商真实返回的
+      preset  —— 服务商没给 / 给不出，退回 providers.py 里预置的
+      empty   —— 两边都没有（自定义网关常见）
+    """
+    base = (base_url or DEFAULT_BASE_URL).rstrip("/")
+    key = (api_key or "").strip()
+    if not base:
+        return {"ok": False, "models": [], "source": "empty",
+                "error": "未提供 baseUrl"}
+
+    # 少数服务商（如 ollama）不需要 Key；其余没 Key 必定 401，不必白跑一趟。
+    url = base + "/models"
+    req = urllib.request.Request(url, method="GET", headers={"Accept": "application/json"})
+    if key:
+        req.add_header("Authorization", "Bearer " + key)
+
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", "replace")
+        except Exception:
+            pass
+        hint = ""
+        if exc.code in (401, 403):
+            hint = "（Key 无效或没有列模型的权限）"
+        elif exc.code == 404:
+            hint = "（该服务商没有 /models 接口，请手填模型名）"
+        return {"ok": False, "models": [], "source": "empty",
+                "error": "HTTP %s%s：%s" % (exc.code, hint, (detail or str(exc))[:300])}
+    except urllib.error.URLError as exc:
+        return {"ok": False, "models": [], "source": "empty",
+                "error": "网络错误：%s" % (str(exc.reason)[:300],)}
+    except Exception as exc:
+        return {"ok": False, "models": [], "source": "empty",
+                "error": "请求失败：%s" % (str(exc)[:300],)}
+
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return {"ok": False, "models": [], "source": "empty",
+                "error": "响应不是合法 JSON：%s" % raw[:200]}
+
+    models = parse_models_payload(data)
+    if not models:
+        return {"ok": False, "models": [], "source": "empty",
+                "error": "服务商返回了内容，但里面没有可识别的模型 id"}
+    return {"ok": True, "models": models, "source": "remote", "baseUrl": base,
+            "count": len(models)}

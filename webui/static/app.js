@@ -12,16 +12,46 @@
   const AUTOSAVE_MS = 800;             // 打字停顿多久落一次盘
 
   // 平台 → 展示名/标签样式。新增平台只改这里，避免各处散落 if/else。
+// Android / iOS 必须分开列：两端的规则库措辞不同（设备标识用 IDFV/IDFA 还是
+// OAID/IMEI，相册替代方案用 PHPicker 还是 MediaStore，短信发送用
+// MFMessageComposeViewController 还是 ACTION_SENDTO），混成一项的话
+// 报告里会出现「iOS 政策却按安卓标准整改」的问题。
 const PLATFORM_META = {
   weixin:   { label: "微信服务号",   short: "服务号",  cls: "ok"   },
   gzghao:   { label: "微信公众号",   short: "公众号",  cls: "ok"   },
   zhifubao: { label: "支付宝生活号", short: "生活号",  cls: "warn" },
   miniapp:  { label: "微信小程序",   short: "小程序",  cls: "ok"   },
   harmony:  { label: "鸿蒙元服务",   short: "鸿蒙",    cls: "ok"   },
-  app:      { label: "移动应用",     short: "APP",     cls: "warn" },
+  android:  { label: "Android 应用", short: "Android", cls: "warn" },
+  ios:      { label: "iOS 应用",     short: "iOS",     cls: "warn" },
+  app:      { label: "移动应用（旧）", short: "APP",   cls: "gray" },
 };
 function platformMeta(id) {
   return PLATFORM_META[id] || { label: id || "未知平台", short: id || "?", cls: "gray" };
+}
+
+// 报告 2.1 表「基本信息」的输入框。docx 各平台要的 key 不同，
+// 但输入框共用一组：公众号只用前 4 个，App 只用后 5 个，都不用时留空即可。
+// 少一项的清空动作就会把「解析安装包自动填好」的值带进下一个项目，所以集中在这张表里。
+const INFO_FIELDS = [
+  { id: "i_type",         key: "type" },
+  { id: "i_account_type", key: "account_type" },
+  { id: "i_wechat_id",    key: "wechat_id" },
+  { id: "i_cert_subject", key: "cert_subject" },
+  { id: "i_package",      key: "package_name" },
+  { id: "i_size",         key: "app_size" },
+  { id: "i_version",      key: "version" },
+  { id: "i_signature",    key: "signature" },
+];
+
+function readInfoFields() {
+  const out = {};
+  for (const f of INFO_FIELDS) out[f.key] = ($(f.id).value || "").trim();
+  return out;
+}
+
+function writeInfoFields(info) {
+  for (const f of INFO_FIELDS) $(f.id).value = info[f.key] || "";
 }
 
 const state = {
@@ -83,12 +113,28 @@ const state = {
     return res.json();
   }
 
-  async function postJson(path, body) {
-    const res = await fetch(API + path, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body || {}),
-    });
+  // timeoutMs 省略 = 不设超时（本地解析都是秒级）。
+  // 带 AI 研判的调用要几分钟（几十项逐批走模型），必须给足时间，
+  // 但也得有个上限：卡住时让用户看到"超时"而不是永远转圈。
+  async function postJson(path, body, timeoutMs) {
+    const ctrl = timeoutMs ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    let res;
+    try {
+      res = await fetch(API + path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body || {}),
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        throw new Error("请求超时（已等待 " + Math.round(timeoutMs / 1000) + " 秒）。AI 研判项多时会较慢，可减少检测项或稍后重试。");
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
     let data;
     try { data = await res.json(); }
     catch (err) { throw new Error("服务端返回非 JSON（HTTP " + res.status + "）"); }
@@ -118,12 +164,7 @@ const state = {
       policySummary: (state.result && state.result.policy) || null,
       stats: state.result ? counts() : null,
       overrides: state.overrides,
-      info: {
-        type: $("i_type").value.trim(),
-        wechat_id: $("i_wechat_id").value.trim(),
-        cert_subject: $("i_cert_subject").value.trim(),
-        account_type: $("i_account_type").value.trim(),
-      },
+      info: readInfoFields(),
       serviceType: $("i_svc").value,
       sdkText: $("i_sdk").value,
     };
@@ -195,11 +236,7 @@ const state = {
     // 新项目默认宽松；已保存项目若有明确口径则原样恢复
     $("standard").value = p.standard || "lenient";
     $("policyText").value = p.policyText || "";
-    const info = p.info || {};
-    $("i_type").value = info.type || "";
-    $("i_wechat_id").value = info.wechat_id || "";
-    $("i_cert_subject").value = info.cert_subject || "";
-    $("i_account_type").value = info.account_type || "";
+    writeInfoFields(p.info || {});
     $("i_svc").value = p.serviceType || "auto";
     $("i_sdk").value = p.sdkText || "";
     state.overrides = p.overrides || {};
@@ -226,8 +263,8 @@ const state = {
     state.exported = null;
     state.expanded = {};
     state.policy = null;
-    ["projectName", "productName", "policyText", "i_type", "i_wechat_id", "i_cert_subject", "i_account_type",
-       "i_sdk", "i_sdk_url"]
+    ["projectName", "productName", "policyText", "i_sdk", "i_sdk_url"]
+      .concat(INFO_FIELDS.map((f) => f.id))
       .forEach((id) => { $(id).value = ""; });
     $("fileName").textContent = "";
     $("standard").value = "lenient";
@@ -335,6 +372,9 @@ const state = {
       baseUrl: saved.baseUrl || "",
       apiKey: saved.apiKey || "",
       model: saved.model || "",
+      // Beta 区块的「解析后让 AI 研判」也跟着记住：
+      // 每次打开面板都要重新勾一遍是很烦的事，而且容易漏勾导致以为 AI 跑过了。
+      betaUseAi: Boolean(saved.betaUseAi),
     };
   }
 
@@ -344,6 +384,7 @@ const state = {
       baseUrl: $("baseUrl").value,
       apiKey: $("apiKey").value,
       model: $("model").value,
+      betaUseAi: Boolean($("betaUseAi") && $("betaUseAi").checked),
     }));
   }
 
@@ -355,14 +396,53 @@ const state = {
       $("baseUrl").value = p.baseUrl || "";
       if (p.models && p.models.length) $("model").value = p.models[0];
     }
+    fillModelList(p.models || []);
+    saveModelSettings();
+  }
+
+  /* 把模型名灌进 datalist。input 本身仍可自由手填——
+   * 有些网关的 /models 不返回你实际有权限的模型，硬做成下拉会把人卡死。 */
+  function fillModelList(models) {
     const list = $("modelList");
     list.innerHTML = "";
-    (p.models || []).forEach((m) => {
+    (models || []).forEach((m) => {
       const o = el("option");
       o.value = m;
       list.appendChild(o);
     });
-    saveModelSettings();
+  }
+
+  async function fetchModels() {
+    const out = $("modelResult");
+    out.className = "mini";
+    out.textContent = "正在拉取…";
+    $("btnModels").disabled = true;
+    try {
+      const res = await postJson("/models", {
+        provider: $("provider").value,
+        baseUrl: $("baseUrl").value.trim(),
+        apiKey: $("apiKey").value.trim(),
+      }, 30000);
+      const models = (res && res.models) || [];
+      if (models.length) {
+        fillModelList(models);
+        // 当前填的模型不在列表里就换成第一个，免得用户拿着一个已下线的名字去测
+        if (!$("model").value.trim() || models.indexOf($("model").value.trim()) < 0) {
+          $("model").value = models[0];
+        }
+        out.className = "mini ok";
+        out.textContent = (res.source === "remote" ? "已拉取 " + models.length + " 个模型" : "预置 " + models.length + " 个模型（拉取失败）")
+          + (res.note ? " · " + res.note : "");
+      } else {
+        out.className = "mini bad";
+        out.textContent = (res && (res.note || res.error)) || "没有拿到模型列表，请直接手填模型名";
+      }
+    } catch (err) {
+      out.className = "mini bad";
+      out.textContent = "失败：" + err.message;
+    } finally {
+      $("btnModels").disabled = false;
+    }
   }
 
   async function testConnection() {
@@ -389,6 +469,346 @@ const state = {
     } finally {
       $("btnTest").disabled = false;
     }
+  }
+
+  /* ── Beta 包解析 ────────────────────────────────────
+   * 开关状态存在服务端磁盘上（两个宿主共享），所以这里每次都是现读现写，
+   * 不在前端做缓存——否则面板切了、别处看到旧值。
+   */
+  const BETA_MAX = 200 * 1024 * 1024;
+
+  function paintBeta(state) {
+    const badge = $("betaBadge");
+    const toggle = $("betaToggle");
+    if (!badge || !toggle) return;
+    const on = Boolean(state && state.enabled);
+    toggle.checked = on;
+    badge.textContent = on ? "已开启" : "已关闭";
+    badge.classList.toggle("on", on);
+    const note = $("betaNote");
+    if (note) {
+      if (state && state.degraded) {
+        note.className = "mini bad";
+        note.textContent = "开关状态文件读不出来，已按默认值处理（本机共享的 ~/.privacy-compliance/beta.json）";
+      } else if (state && state.source === "env") {
+        note.className = "mini";
+        note.textContent = "当前由环境变量 BETA_PACKAGE_ANALYSIS_ENABLED 决定；勾选后以本机状态为准。";
+      } else {
+        note.className = "mini";
+        note.textContent = "开关本机生效，无需重启。";
+      }
+    }
+  }
+
+  async function loadBeta() {
+    try {
+      paintBeta(await getJson("/beta"));
+    } catch (err) {
+      paintBeta({ enabled: false, degraded: true });
+    }
+  }
+
+  async function setBeta(on) {
+    const note = $("betaNote");
+    try {
+      paintBeta(await postJson("/beta", { enabled: Boolean(on) }));
+      if (note && !note.classList.contains("bad")) {
+        note.className = "mini ok";
+        note.textContent = on ? "已开启，现在可以导入安装包。" : "已关闭。";
+      }
+    } catch (err) {
+      paintBeta({ enabled: false });
+      if (note) { note.className = "mini bad"; note.textContent = "开关保存失败：" + err.message; }
+    }
+  }
+
+  async function betaParse() {
+    const out = $("betaOut");
+    const hint = $("betaResult");
+    const file = $("betaFile").files && $("betaFile").files[0];
+    $("betaSummary").className = "beta-sum hidden";
+    $("betaFindings").className = "beta-findings hidden";
+    $("betaRawWrap").className = "beta-raw-wrap hidden";
+    hint.className = "mini";
+    hint.textContent = "";
+    if (!file) { hint.className = "mini bad"; hint.textContent = "请先选择 .apk / .ipa / .wxapkg 文件"; return; }
+    if (file.size > BETA_MAX) {
+      hint.className = "mini bad";
+      hint.textContent = "文件超过 200MiB 上限，已拒绝解析";
+      return;
+    }
+    $("btnBetaParse").disabled = true;
+    hint.textContent = "正在解析…";
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(r.result);
+        r.onerror = () => reject(Error("读取文件失败"));
+        r.readAsDataURL(file);
+      });
+      // 带上当前平台口径与政策正文：口径一致才能对上规则库，
+      // 政策原文能让「包里检出、政策没提」的 SDK 直接给出方向。
+      // AI 研判直接用「AI 语义研判」那张卡的 Key/模型，不另设一套凭据——
+      // 两处填不同的 Key 是纯粹的自找麻烦。
+      const useAi = $("betaUseAi").checked && Boolean($("apiKey").value.trim());
+      const res = await postJson("/artifact/parse", {
+        name: file.name,
+        dataBase64: String(dataUrl).split(",").pop(),
+        platform: $("platform").value,
+        standard: $("standard").value,
+        policy: (state.policy && state.policy.text) || "",
+        useAi: useAi,
+        apiKey: useAi ? $("apiKey").value.trim() : "",
+        baseUrl: $("baseUrl").value.trim(),
+        model: $("model").value.trim(),
+      }, 300000);
+      if (res && res.ok === false) {
+        hint.className = "mini bad";
+        hint.textContent = (res.code === "beta-disabled" ? "Beta 未开启：" : "解析失败：") + (res.error || "未知错误");
+        $("betaRawWrap").className = "beta-raw-wrap";
+        out.textContent = JSON.stringify(res, null, 1);
+        return;
+      }
+      hint.className = "mini ok";
+      const st = res.judgeStats || {};
+      const ai = res.ai || {};
+      let tail = "";
+      if (useAi) {
+        tail = ai.used
+          ? " · AI 研判 " + ai.aiJudged + " 项"
+          : " · AI 未生效（" + (ai.reason || "未知原因") + "）";
+      }
+      hint.textContent = "解析完成 · " + (res.format || "?") +
+        (st.total ? " · 命中 " + st.total + " 项待核实" : " · 未命中检测项") + tail;
+      fillInfoFromArtifact(res);
+      paintBetaResult(res);
+    } catch (err) {
+      hint.className = "mini bad";
+      hint.textContent = "解析失败：" + err.message;
+    } finally {
+      $("btnBetaParse").disabled = false;
+    }
+  }
+
+  // 解析结果结构化呈现：概览 + 逐项证据。
+  // 不直接铺 JSON —— 使用者要的是「哪几项该去抓包」，不是键值对。
+  const BETA_KIND_LABEL = {
+    permission: "权限声明", sdk: "第三方 SDK", manifest: "Manifest 配置",
+    usage: "用途说明", capability: "隐私接口", framework: "第三方框架",
+    api: "代码引用", "usage-missing": "缺用途说明", policy: "政策入口",
+    "permission-unused": "权限未用到", cross: "政策交叉核对",
+  };
+  const BETA_SUGGEST_CLS = {
+    "倾向不符合": "bad", "需实测": "warn", "倾向符合": "ok",
+  };
+
+  /**
+   * 把安装包里读出的四项（包名/大小/版本/签名）灌进「报告 2.1 表信息」。
+   *
+   * 只填空着的格子：用户可能已经手填过、或改过包名想用别的写法，
+   * 一刀切覆盖会把他们刚敲进去的东西冲掉。要强制刷新就手动清空再解析。
+   */
+  function fillInfoFromArtifact(res) {
+    const man = res.manifest || {};
+    const sig = res.signature || {};
+    const pairs = [
+      // iOS 的包名是 bundleId，版本要连构建号写「3.2.0（10）」
+      ["i_package",    man.package || res.bundleId || ""],
+      ["i_size",       res.appSize || ""],
+      ["i_version",    man.versionName || res.versionFull || res.versionName || ""],
+      ["i_signature",  sig.signatureInfo || res.signatureInfo || ""],
+    ];
+    const filled = [];
+    for (const [id, val] of pairs) {
+      if (!val) continue;
+      const el = $(id);
+      if (!el || el.value.trim()) continue;
+      el.value = val;
+      filled.push(val);
+    }
+    if (filled.length) {
+      // 触发现有 autosave：input 事件不会被程序赋值触发，得手动派发
+      $("i_package").dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  }
+
+  function paintBetaResult(res) {
+    const sum = $("betaSummary");
+    const list = $("betaFindings");
+    const raw = $("betaRawWrap");
+    const st = res.judgeStats || {};
+    const facts = [];
+    const ident = res.bundleId || (res.manifest && res.manifest.package) || "";
+    if (ident) facts.push("包名 " + ident);
+    const ver = res.versionName || (res.manifest && res.manifest.versionName) || "";
+    if (ver) facts.push("版本 " + ver);
+    if (res.platform) facts.push("口径 " + (PLATFORM_META[res.platform] || { label: res.platform }).label);
+    if (res.detectedPlatform && res.detectedPlatform !== res.platform) {
+      facts.push("识别为 " + (PLATFORM_META[res.detectedPlatform] || { label: res.detectedPlatform }).label);
+    }
+    const perms = (res.manifest && res.manifest.permissions) || [];
+    if (perms.length) facts.push("权限 " + perms.length + " 项");
+    const fwn = (res.thirdPartyFrameworks || []).length;
+    if (fwn) facts.push("第三方框架 " + fwn + " 个");
+
+    const kinds = Object.entries(st.byKind || {})
+      .map(([k, v]) => (BETA_KIND_LABEL[k] || k) + " " + v).join(" · ");
+    sum.className = "beta-sum";
+    sum.innerHTML = "";
+    const line1 = document.createElement("div");
+    line1.className = "beta-facts";
+    line1.textContent = facts.join(" ｜ ") || "未读出可展示的元信息";
+    sum.appendChild(line1);
+    if (kinds) {
+      const line2 = document.createElement("div");
+      line2.className = "mini";
+      line2.textContent = "命中证据：" + kinds +
+        (st.suspectedNonconform ? " ｜ 倾向不符合 " + st.suspectedNonconform + " 项" : "") +
+        " ｜ 全部为待核实，需抓包确认";
+      sum.appendChild(line2);
+    }
+    const ai = res.ai || {};
+    if (ai.reason) {
+      const w = document.createElement("div");
+      w.className = "mini" + (ai.used ? "" : " bad");
+      w.textContent = "AI 研判：" + ai.reason;
+      sum.appendChild(w);
+    } else if (ai.used) {
+      const parts = Object.entries(ai.byAiConclusion || {})
+        .map(([k, v]) => k + " " + v).join(" · ");
+      const w = document.createElement("div");
+      w.className = "mini";
+      w.textContent = "AI 研判 " + ai.aiJudged + " 项" +
+        (parts ? "：" + parts : "") + " ｜ 建议结论须本人确认后写入报告";
+      sum.appendChild(w);
+      if ((ai.failedBatches || []).length) {
+        const f = document.createElement("div");
+        f.className = "mini bad";
+        f.textContent = "以下批次未取得 AI 结论：" + ai.failedBatches.join("；");
+        sum.appendChild(f);
+      }
+    }
+    if (res.platformWarning) {
+      const w = document.createElement("div");
+      w.className = "mini bad";
+      w.textContent = res.platformWarning;
+      sum.appendChild(w);
+    }
+    if (res.error) {
+      const w = document.createElement("div");
+      w.className = "mini bad";
+      w.textContent = "解析提示：" + res.error;
+      sum.appendChild(w);
+    }
+    if (res.judgeError) {
+      const w = document.createElement("div");
+      w.className = "mini bad";
+      w.textContent = "判定层出错：" + res.judgeError;
+      sum.appendChild(w);
+    }
+
+    const findings = res.findings || [];
+    if (!findings.length) {
+      list.className = "beta-findings hidden";
+    } else {
+      list.className = "beta-findings";
+      list.innerHTML = "";
+      findings.forEach((f) => {
+        const row = document.createElement("div");
+        row.className = "beta-finding";
+        const hd = document.createElement("div");
+        hd.className = "beta-finding-hd";
+        const no = document.createElement("code");
+        no.textContent = f.no;
+        hd.appendChild(no);
+        const tt = document.createElement("span");
+        tt.className = "beta-finding-title";
+        tt.textContent = f.title || "";
+        hd.appendChild(tt);
+        const badge = document.createElement("span");
+        badge.className = "badge " + (BETA_SUGGEST_CLS[f.suggested] || "");
+        badge.textContent = f.suggested || "需实测";
+        hd.appendChild(badge);
+        const kind = document.createElement("span");
+        kind.className = "mini";
+        kind.textContent = BETA_KIND_LABEL[f.kind] || f.kind || "";
+        hd.appendChild(kind);
+        row.appendChild(hd);
+
+        const ev = document.createElement("ul");
+        ev.className = "beta-ev";
+        (f.evidence || []).slice(0, 4).forEach((e) => {
+          const li = document.createElement("li");
+          li.textContent = e;
+          ev.appendChild(li);
+        });
+        if ((f.evidence || []).length > 4) {
+          const li = document.createElement("li");
+          li.className = "mini";
+          li.textContent = "…另有 " + (f.evidence.length - 4) + " 条证据";
+          ev.appendChild(li);
+        }
+        row.appendChild(ev);
+        if (f.ask) {
+          const ask = document.createElement("div");
+          ask.className = "beta-ask";
+          ask.textContent = "待核实：" + f.ask;
+          row.appendChild(ask);
+        }
+        // AI 建议：单独一块并标注来源，避免被当成已核实的结论
+        if (f.ai || f.aiConclusion) {
+          const box = document.createElement("div");
+          box.className = "beta-ai";
+          const hd = document.createElement("div");
+          hd.className = "beta-ai-hd";
+          const tag = document.createElement("span");
+          tag.className = "badge " + (f.aiConclusion === "不符合" ? "bad"
+            : f.aiConclusion === "符合" ? "ok" : "warn");
+          tag.textContent = "AI 建议：" + (f.aiConclusion || "待核实");
+          hd.appendChild(tag);
+          if (f.ai && typeof f.ai.confidence === "number") {
+            const cf = document.createElement("span");
+            cf.className = "mini";
+            cf.textContent = "置信度 " + Math.round(f.ai.confidence * 100) + "%";
+            hd.appendChild(cf);
+          }
+          box.appendChild(hd);
+          if (f.aiReason) {
+            const p1 = document.createElement("div");
+            p1.className = "beta-ai-reason";
+            p1.textContent = f.aiReason;
+            box.appendChild(p1);
+          }
+          if (f.ai && f.ai.evidence) {
+            const p2 = document.createElement("div");
+            p2.className = "mini";
+            p2.textContent = "引用事实：" + f.ai.evidence;
+            box.appendChild(p2);
+          }
+          if (f.ai && f.ai.advice && f.aiConclusion !== "符合") {
+            const p3 = document.createElement("div");
+            p3.className = "beta-ai-advice";
+            p3.textContent = "怎么测/怎么改：" + f.ai.advice;
+            box.appendChild(p3);
+          }
+          row.appendChild(box);
+        } else if (f.aiNote) {
+          const note = document.createElement("div");
+          note.className = "mini";
+          note.textContent = f.aiNote;
+          row.appendChild(note);
+        }
+        list.appendChild(row);
+      });
+    }
+
+    // 原始 JSON 自查用。`out` 是 betaParse 里的局部变量，在这里取不到——
+    // 之前写成 `out.textContent`，函数每次都在最后一行抛 ReferenceError，
+    // 被 betaParse 的 catch 捕获后显示「解析失败」，而结果其实已经渲染好了。
+    // 用户看到的是「失败了」+ 一份完整结果，属于最难排查的那种错。
+    raw.className = "beta-raw-wrap";
+    const dump = $("betaOut");
+    if (dump) dump.textContent = JSON.stringify(res, null, 1);
   }
 
   /* ── 导入政策 ──────────────────────────────────────── */
@@ -560,6 +980,9 @@ const state = {
       bar.appendChild(seg);
     });
     wrap.appendChild(bar);
+    // 卡片单独包一层：比例带也在这个 grid 里，若卡片与它同级，
+    // 窄屏按 nth-child 画分隔线会整体错位一格（vbar 占了 child 1）。
+    const grid = el("div", "stat-grid");
     const cards = [
       ["总数", c.total, ""],
       ["不符合", c.nonconform, "bad"],
@@ -573,8 +996,9 @@ const state = {
       const d = el("div", "stat " + cls);
       d.appendChild(el("div", "k", k));
       d.appendChild(el("div", "v", String(v)));
-      wrap.appendChild(d);
+      grid.appendChild(d);
     });
+    wrap.appendChild(grid);
   }
 
   function renderManual() {
@@ -865,13 +1289,7 @@ const state = {
         standard: $("standard").value,
         productName: $("productName").value.trim(),
         appName: $("productName").value.trim(),
-        info: {
-          name: $("productName").value.trim(),
-          type: $("i_type").value.trim(),
-          wechat_id: $("i_wechat_id").value.trim(),
-          cert_subject: $("i_cert_subject").value.trim(),
-          account_type: $("i_account_type").value.trim(),
-        },
+        info: Object.assign({ name: $("productName").value.trim() }, readInfoFields()),
         rows: rows,
       });
       if (revision !== reviewRevision) return;
@@ -974,6 +1392,9 @@ const state = {
       $("baseUrl").onchange = saveModelSettings;
       $("model").onchange = saveModelSettings;
       $("apiKey").onchange = saveModelSettings;
+      // 恢复上次的勾选，并让勾选本身也持久化
+      $("betaUseAi").checked = Boolean(saved.betaUseAi);
+      $("betaUseAi").onchange = saveModelSettings;
 
       const verEl = $("appVersion");
       if (verEl) verEl.textContent = health.version ? "v" + health.version : "";
@@ -994,6 +1415,10 @@ const state = {
     } catch (err) { /* 环境自检失败不阻断界面 */ }
 
     $("btnTest").onclick = testConnection;
+    $("btnModels").onclick = fetchModels;
+    $("btnBetaParse").onclick = betaParse;
+    $("betaToggle").onchange = (e) => setBeta(e.target.checked);
+    loadBeta();
     $("btnAnalyze").onclick = analyze;
     $("btnExport").onclick = () => doExport(Boolean(state.review));
     const drop = $("drop");
@@ -1010,7 +1435,7 @@ const state = {
 
     // 任意表单项变化 → 防抖自动保存（政策正文/项目名/检测对象/元信息/判定档位）
     ["projectName", "productName", "platform", "standard", "policyText",
-     "i_type", "i_wechat_id", "i_cert_subject", "i_account_type", "i_svc", "i_sdk"].forEach((id) => {
+     "i_svc", "i_sdk"].concat(INFO_FIELDS.map((f) => f.id)).forEach((id) => {
       const n = $(id);
       if (!n) return;
       n.addEventListener("input", () => scheduleSave("form"));

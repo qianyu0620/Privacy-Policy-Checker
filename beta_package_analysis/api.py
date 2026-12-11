@@ -1,27 +1,233 @@
+"""包解析入口 —— APK / WXAPKG 只读事实提取。
+
+设计约束：
+  * 纯标准库，不联网、不落盘、不执行包内任何代码；
+  * 一个坏包不能毁掉整次分析：结构读不出来就如实返回 error，不伪造字段；
+  * 所有上限走 limits.py，超限抛 ValueError，由上层转成 400 而不是 500。
+
+对外只暴露 parse_bytes / parse_file 两个函数，返回值是 JSON 可序列化的 dict。
+"""
+from __future__ import annotations
+
+import io
+import zipfile
 from pathlib import Path
-from .detect import detect_path,detect_format
-from .apk import parse_apk
-from .wxapkg import parse_wxapkg
+from typing import Any, Dict, Optional
 
-def analyze_bytes(data, name='artifact'):
-    # Enforce the global input cap before format detection/parsing.
-    from .limits import check_size
+from .limits import check_entries, check_entry_size, check_size
+from .safety import safe_name
+
+# wxapkg 首字节固定 0xBE（单字节），不是 4 字节魔数。
+WXAPKG_FIRST_BYTE = 0xBE
+
+# APK 里值得读的条目：Manifest / dex / so / 常见的 SDK 资产文件
+_MAX_DEX_ENTRY = 80 * 1024 * 1024
+
+
+def _looks_like_wxapkg(data: bytes) -> bool:
+    return bool(data) and data[0] == WXAPKG_FIRST_BYTE
+
+
+def _looks_like_zip(data: bytes) -> bool:
+    return data[:4] == b"PK\x03\x04"
+
+
+def _looks_like_apk(zf: zipfile.ZipFile) -> bool:
+    """有 AndroidManifest.xml 才是 APK；普通 zip 不算，免得把压缩包当安装包解析。"""
+    try:
+        names = set(zf.namelist())
+    except (zipfile.BadZipFile, OSError):
+        return False
+    return "AndroidManifest.xml" in names
+
+
+def _looks_like_ipa(zf: zipfile.ZipFile) -> bool:
+    """有 Payload/*.app/Info.plist 才是 IPA。"""
+    try:
+        for n in zf.namelist():
+            if n.startswith("Payload/") and n.endswith(".app/Info.plist"):
+                return True
+    except (zipfile.BadZipFile, OSError):
+        return False
+    return False
+
+
+def _human_size(n: int) -> str:
+    """字节 → 报告里那种写法（95.6M / 1.2G）。与真实报告单位一致。"""
+    if n <= 0:
+        return ""
+    if n < 1024:
+        return "%dB" % n
+    val = float(n)
+    for unit in ("KB", "MB", "GB"):
+        val /= 1024.0
+        if val < 1024 or unit == "GB":
+            # 精度按量级走：真实报告里 95.6M 与 10.72MB 并存，
+            # 小包多给一位小数才有信息量，大包多一位只是噪声。
+            return ("%.2f%s" if val < 10 else "%.1f%s") % (val, unit)
+    return "%.1fGB" % val
+
+
+def _parse_apk(data: bytes) -> Dict[str, Any]:
+    """解析 APK：Manifest（权限/组件/包名）+ dex 包名前缀 + SDK 资产指纹。"""
+    out: Dict[str, Any] = {
+        "format": "apk",
+        "size": len(data),
+        "entries": [],
+        "manifest": None,
+        "manifestError": "",
+        "packages": [],
+        "dexFiles": [],
+        "dexSkipped": 0,
+        "assets": [],
+        "nativeLibs": [],
+        # 报告 2.1 表要的几格：包名在 manifest 里，签名/大小在这里补齐。
+        # appSize 用人类可读串（真实报告写 "95.6M"），原始字节留在 size。
+        "appSize": _human_size(len(data)),
+        "signature": None,
+    }
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        out["error"] = "not a valid zip: %s" % exc
+        return out
+
+    with zf:
+        infos = zf.infolist()
+        try:
+            check_entries(len(infos))
+        except ValueError as exc:
+            out["error"] = str(exc)
+            return out
+
+        # 条目名一律先过 safe_name：包内文件名可以含 ../ 或 NUL，
+        # 原样透出会让下游把它当路径用（变异成路径穿越或写文件失败）。
+        safe = [i for i in infos if safe_name(i.filename)]
+        out["entries"] = [i.filename for i in safe]
+        for i in safe:
+            name = i.filename
+            if name.startswith("assets/"):
+                out["assets"].append(name)
+            elif name.startswith("lib/") and name.endswith(".so"):
+                out["nativeLibs"].append(name)
+            elif name == "AndroidManifest.xml":
+                try:
+                    check_entry_size(i.file_size)
+                    from .axml import parse_manifest_safe
+                    # 这个函数按契约返回 (Manifest|None, error_msg)，不是抛异常
+                    manifest, err = parse_manifest_safe(zf.read(i))
+                    if manifest is None:
+                        out["manifestError"] = err or "AndroidManifest.xml 解析失败"
+                    else:
+                        out["manifest"] = manifest.to_dict()
+                except Exception as exc:  # 加密/损坏的 Manifest 很常见
+                    out["manifestError"] = "%s: %s" % (type(exc).__name__, exc)
+
+        # 隐私政策入口痕迹：整个包（含 dex / assets）都扫，
+        # 入口常被放在 assets 的 H5 配置里而不是 dex 里。
+        try:
+            from .policy_scan import scan_zip
+            out["policyEntry"] = scan_zip(zf)
+        except Exception as exc:
+            out["policyEntry"] = {"hasEntry": False, "error": str(exc)[:200]}
+
+        # 敏感 API 引用痕迹：只扫 dex（方法名是 Java 符号，
+        # so 里是另一个命名空间，扫了只有噪声）。
+        try:
+            from .api_scan import scan_zip as scan_api_zip
+            out["apiRefs"] = scan_api_zip(zf, max_bytes=_MAX_DEX_ENTRY)
+        except Exception as exc:
+            out["apiRefs"] = {"hits": [], "scanned": [], "error": str(exc)[:200]}
+
+        # 签名信息：报告 2.1 表「签名信息」一格要证书主题名。
+        # 传已打开的 zf，省一次整包读取。
+        try:
+            from .signing import extract_signature_zip
+            out["signature"] = extract_signature_zip(zf)
+        except Exception as exc:
+            out["signature"] = {
+                "schemes": [], "certs": [], "primary": None,
+                "signatureInfo": "", "sigValid": None,
+                "error": "%s: %s" % (type(exc).__name__, exc),
+            }
+
+        # dex 包名：只扫 dex，不扫 so（so 里字符串噪声太大）
+        try:
+            from .dex import packages_from_counts, scan_apk_dex
+            counts, scanned, skipped = scan_apk_dex(zf, max_dex_bytes=_MAX_DEX_ENTRY)
+            out["packages"] = packages_from_counts(counts)
+            out["dexFiles"] = scanned
+            out["dexSkipped"] = skipped
+        except Exception as exc:
+            out["dexError"] = "%s: %s" % (type(exc).__name__, exc)
+
+    return out
+
+
+def _parse_wxapkg(data: bytes) -> Dict[str, Any]:
+    """小程序包：复用 wxapkg.parse_wxapkg（它会自己处理三种头部变体）。"""
+    from .wxapkg import parse_wxapkg
+    return parse_wxapkg(data)
+
+
+def parse_bytes(data: bytes, name: str = "artifact") -> Dict[str, Any]:
+    """按内容判定格式并解析。判定顺序：wxapkg 首字节 → zip → 未知。"""
+    if not isinstance(data, (bytes, bytearray)):
+        raise ValueError("artifact must be bytes")
+    data = bytes(data)
     check_size(len(data))
-    fmt=detect_format(data)
-    if fmt=='zip':
-      try: return parse_apk(__import__('io').BytesIO(data))
-      except Exception as e: return {'format':'zip','error':str(e)}
-    if data[:4] in (b'\xbe\xb2\x00\x00',b'\x00\x00\xb2\xbe'): return parse_wxapkg(data)
-    return {'format':fmt,'size':len(data),'name':name}
 
-def analyze_file(path, options=None):
-    p=Path(path)
+    # 顺序很重要：wxapkg 的首字节是 0xBE，绝不会是 'P'，两者不冲突，
+    # 但 wxapkg 内部可能内嵌 zip（游戏资源），所以先判 wxapkg。
+    if _looks_like_wxapkg(data):
+        result = _parse_wxapkg(data)
+        result.setdefault("name", name)
+        try:
+            from .policy_scan import scan_bytes
+            result["policyEntry"] = scan_bytes(data)
+        except Exception as exc:
+            result["policyEntry"] = {"hasEntry": False, "error": str(exc)[:200]}
+        return result
+
+    if _looks_like_zip(data):
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                if _looks_like_ipa(zf):
+                    from .ipa import parse_ipa
+                    return parse_ipa(data, name)
+                if _looks_like_apk(zf):
+                    result = _parse_apk(data)
+                    result["name"] = name
+                    return result
+        except (zipfile.BadZipFile, OSError):
+            pass
+        # 是 zip 但不是安装包：如实说明，不猜
+        return {"format": "zip", "size": len(data), "name": name,
+                "error": "zip 里既没有 AndroidManifest.xml 也没有 Payload/*.app，"
+                         "无法按 APK / IPA 解析"}
+
+    if data[:4] == b"dex\n":
+        return {"format": "dex", "size": len(data), "name": name,
+                "error": "单独 dex 不含 Manifest，请提供完整 APK"}
+
+    return {"format": "unknown", "size": len(data), "name": name,
+            "header": data[:8].hex(),
+            "error": "无法识别的文件格式（支持 .apk / .wxapkg）"}
+
+
+def parse_file(path, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    p = Path(path)
     if not p.is_file():
-        raise ValueError('artifact path must be a regular file')
-    from .limits import check_size
+        raise ValueError("artifact path must be a regular file: %s" % path)
     check_size(p.stat().st_size)
-    data=p.read_bytes()
-    return analyze_bytes(data,p.name)
+    return parse_bytes(p.read_bytes(), p.name)
 
-def parse_artifact(path, options=None):
-    return analyze_file(path, options)
+
+# 兼容旧调用名
+analyze_bytes = parse_bytes
+analyze_file = parse_file
+parse_artifact = parse_file
+
+
+__all__ = ["parse_bytes", "parse_file", "parse_artifact",
+           "analyze_bytes", "analyze_file"]

@@ -1,11 +1,408 @@
-import struct
-from .limits import check_size
+"""WXAPKG 解包 —— 微信小程序/小游戏包（含分包）的只读解析。
 
-def parse_wxapkg(data):
-    if hasattr(data,'read'): raw=data.read()
-    else: raw=bytes(data)
+wxapkg 是微信自定义的归档格式，全部字段**大端**：
+
+    firstMark       uint8    恒 0xBE
+    info1           uint32   未知/校验
+    indexInfoLength uint32   索引区长度（含本字段之后到文件列表结束）
+    bodyInfoLength  uint32   数据区长度
+    lastMark        uint8    恒 0xED
+    fileCount       uint32
+    fileInfos       fileCount × {
+                        nameLen uint32
+                        name    nameLen 字节 UTF-8
+                        offset  uint32   （相对文件起点）
+                        size    uint32
+                    }
+
+早期版本在这 5 个字段前面还有 / 没有 firstMark，所以这里不硬扣偏移，
+而是先按标准偏移解析，失败再回退到「跳过 1 字节 / 跳过 4 字节」两种变体。
+
+现实情况里还有两类麻烦，本模块都**如实标注、不假装成功**：
+  1. 加密包：部分工具会把包体 XOR/RC4 加密，头部仍然像模像样，
+     解出来的文件内容全是乱码 → 用可打印率判定并标 encrypted=True；
+  2. 分包：主包 app-config.json 里声明 subPackages，每个分包是独立 .wxapkg，
+     需要调用方把多个包一起传进来合并（本模块支持 receive 多个）。
+
+安全边界：全程只读内存 bytes，不解压到磁盘、不执行 JS、条目路径做穿越校验。
+"""
+from __future__ import annotations
+
+import json
+import re
+import struct
+from dataclasses import dataclass, field
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
+WXAPKG_MAGIC = b"\xbe"
+WXAPKG_TAIL = 0xED
+
+# 单条目上限：小程序里有 20MB+ 的单文件（游戏资源），但不是我们关心的对象。
+MAX_ENTRY = 30 * 1024 * 1024
+MAX_FILES = 60000
+
+# 值得单独看的文件（其余只统计）
+INTERESTING_EXT = (".js", ".json", ".wxml", ".wxss", ".html", ".ts", ".wxs")
+
+# 小程序隐私相关 API → 它拿到的个人信息（用于静态能力清单）
+_API_PATTERNS: List[Tuple[str, str, str]] = [
+    ("wx.getLocation", "位置信息", "获取当前地理位置"),
+    ("wx.chooseLocation", "位置信息", "选择位置"),
+    ("wx.getFuzzyLocation", "位置信息", "模糊定位"),
+    ("wx.startLocationUpdate", "位置信息（后台）", "持续获取位置"),
+    ("wx.onLocationChange", "位置信息（持续）", "监听位置变化"),
+    ("wx.getUserProfile", "微信头像昵称", "获取用户信息"),
+    ("wx.getUserInfo", "微信头像昵称", "获取用户信息（旧接口）"),
+    ("wx.login", "微信账号标识 code", "登录凭证"),
+    ("wx.getPhoneNumber", "手机号", "获取手机号（button open-type）"),
+    ("getPhoneNumber", "手机号", "获取手机号"),
+    ("wx.getClipboardData", "剪贴板", "读取剪贴板"),
+    ("wx.setClipboardData", "剪贴板", "写入剪贴板"),
+    ("wx.chooseImage", "相册/拍摄", "选择图片"),
+    ("wx.chooseMedia", "相册/拍摄/录像", "选择图片或视频"),
+    ("wx.chooseVideo", "相册/录像", "选择视频"),
+    ("wx.saveImageToPhotosAlbum", "相册（写入）", "保存图片到相册"),
+    ("wx.getRecorderManager", "录音", "录音"),
+    ("wx.startRecord", "录音", "录音（旧接口）"),
+    ("wx.createCameraContext", "拍摄", "调用相机"),
+    ("wx.scanCode", "拍摄/扫码", "扫码"),
+    ("wx.getSystemInfo", "设备信息", "获取系统信息"),
+    ("wx.getSystemInfoSync", "设备信息", "获取系统信息"),
+    ("wx.getNetworkType", "网络信息", "网络类型"),
+    ("wx.getBatteryInfo", "设备信息", "电量信息"),
+    ("wx.getConnectedWifi", "网络信息（WiFi）", "获取 WiFi 信息"),
+    ("wx.startWifi", "网络信息（WiFi）", "WiFi 列表"),
+    ("wx.getBeacons", "位置/蓝牙", "iBeacon"),
+    ("wx.startBluetoothDevicesDiscovery", "蓝牙", "蓝牙设备发现"),
+    ("wx.getBluetoothDevices", "蓝牙", "蓝牙设备列表"),
+    ("wx.addPhoneContact", "通讯录（写入）", "添加手机联系人"),
+    ("wx.chooseContact", "通讯录", "选择联系人"),
+    ("wx.getWeRunData", "运动数据", "微信运动步数"),
+    ("wx.getSetting", "授权状态", "查询授权"),
+    ("wx.openSetting", "授权状态", "打开授权设置"),
+    ("wx.requestSubscribeMessage", "订阅消息", "订阅消息授权"),
+    ("wx.request", "网络请求", "发起请求"),
+    ("wx.uploadFile", "文件上传", "上传文件"),
+    ("wx.getStorageSync", "本地存储", "读取本地缓存"),
+    ("wx.getFileSystemManager", "存储文件", "文件系统访问"),
+]
+
+# 会把个人信息直接送到第三方的写法
+_THIRD_PARTY_SIGNS = [
+    ("umeng", "友盟统计"),
+    ("jpush", "极光推送"),
+    ("getui", "个推"),
+    ("bugly", "腾讯 Bugly"),
+    ("sensorsdata", "神策数据"),
+    ("growingio", "GrowingIO"),
+    ("gdt", "腾讯广点通"),
+    ("bytedance", "字节跳动 SDK"),
+    ("openadsdk", "穿山甲"),
+    ("alipay", "支付宝"),
+    ("tencent.com", "腾讯服务"),
+    ("qcloud", "腾讯云"),
+    ("aliyuncs", "阿里云"),
+    ("amap", "高德地图"),
+    ("baidu", "百度"),
+]
+
+# 隐私政策 / 协议类页面（用于判断「App 内能否找到政策」）
+_POLICY_HINT = re.compile(r"隐私|协议|条款|privacy|agreement|policy", re.I)
+
+_PRINTABLE = set(range(0x20, 0x7F))
+
+
+@dataclass
+class WxFile:
+    name: str
+    offset: int
+    size: int
+    data: bytes = field(default=b"", repr=False)
+
+    @property
+    def text(self) -> str:
+        try:
+            return self.data.decode("utf-8", "replace")
+        except Exception:
+            return ""
+
+
+@dataclass
+class WxPackage:
+    files: List[WxFile] = field(default_factory=list)
+    header: str = ""
+    variant: str = "standard"
+    encrypted: bool = False
+    error: str = ""
+
+    def names(self) -> List[str]:
+        return [f.name for f in self.files]
+
+    def by_suffix(self, *suffixes: str) -> List[WxFile]:
+        return [f for f in self.files if f.name.endswith(suffixes)]
+
+    def get(self, name: str) -> Optional[WxFile]:
+        for f in self.files:
+            if f.name == name:
+                return f
+        return None
+
+
+def _safe(name: str) -> bool:
+    if not name or "\x00" in name:
+        return False
+    normal = name.replace("\\", "/")
+    if normal.startswith("/") or ".." in normal.split("/"):
+        return False
+    if re.match(r"^[A-Za-z]:($|/)", normal):
+        return False
+    return True
+
+
+def _printable_ratio(blob: bytes) -> float:
+    if not blob:
+        return 0.0
+    sample = blob[:4096]
+    ok = sum(1 for b in sample if b in _PRINTABLE or b in (0x09, 0x0A, 0x0D))
+    # UTF-8 中文按多字节算，非 ASCII 计入「疑似文本」但打折
+    nonascii = sum(1 for b in sample if b >= 0x80)
+    return (ok + nonascii * 0.5) / len(sample)
+
+
+def _parse_one(raw: bytes, variant: str) -> Optional[WxPackage]:
+    """按指定变体解析，结构不对返回 None。"""
+    header_len = {"standard": 14, "no_magic": 13, "extra4": 18}[variant]
+    if len(raw) < header_len + 4:
+        return None
+    base = 0
+    if variant == "standard":
+        if raw[0] != 0xBE:
+            return None
+        base = 1
+    elif variant == "no_magic":
+        base = 0
+    else:  # extra4：前面多 4 字节
+        base = 4
+        if raw[base] != 0xBE:
+            return None
+        base += 1
+
+    try:
+        info1, index_len, body_len = struct.unpack_from(">III", raw, base)
+        mark = raw[base + 12]
+        if mark != WXAPKG_TAIL:
+            return None
+        count = struct.unpack_from(">I", raw, base + 13)[0]
+    except (struct.error, IndexError):
+        return None
+    if count < 0 or count > MAX_FILES:
+        return None
+
+    pkg = WxPackage(header=raw[:header_len].hex(), variant=variant)
+    pos = base + 17
+    for _ in range(count):
+        if pos + 4 > len(raw):
+            pkg.error = "file table truncated"
+            return pkg
+        (name_len,) = struct.unpack_from(">I", raw, pos)
+        pos += 4
+        if name_len <= 0 or name_len > 4096 or pos + name_len + 8 > len(raw):
+            pkg.error = "bad file entry at %d" % pos
+            return pkg
+        name = raw[pos:pos + name_len].decode("utf-8", "replace")
+        pos += name_len
+        offset, size = struct.unpack_from(">II", raw, pos)
+        pos += 8
+        if not _safe(name):
+            continue
+        if size > MAX_ENTRY or offset + size > len(raw):
+            continue
+        pkg.files.append(WxFile(name=name, offset=offset, size=size,
+                                data=raw[offset:offset + size]))
+    return pkg
+
+
+def parse_wxapkg(data) -> dict:
+    """解析一个 wxapkg，返回与 analyze_bytes 同风格的 dict。
+
+    结构异常不抛异常（上层把它当「无法解析」处理即可），
+    因为真实样本里损坏包/加密包很常见，一个坏包不该让整次分析失败。
+    """
+    if hasattr(data, "read"):
+        raw = data.read()
+    else:
+        raw = bytes(data or b"")
+    from .limits import check_size
     check_size(len(raw))
-    result={'format':'wxapkg','size':len(raw),'files':[]}
-    if len(raw)>=16 and raw[:4] in (b'\xbe\xb2\x00\x00',b'\x00\x00\xb2\xbe'):
-      result['header']=raw[:16].hex()
-    return result
+
+    pkg: Optional[WxPackage] = None
+    for variant in ("standard", "extra4", "no_magic"):
+        pkg = _parse_one(raw, variant)
+        if pkg is not None and pkg.files:
+            break
+        if pkg is not None and pkg.error:
+            break
+    if pkg is None:
+        # 头部像 wxapkg 但结构读不出来：如实返回，不伪造 files
+        return {"format": "wxapkg", "size": len(raw), "files": [],
+                "header": raw[:16].hex(), "error": "unrecognised wxapkg layout",
+                "variant": ""}
+
+    js_like = [f for f in pkg.files if f.name.endswith((".js", ".json", ".wxml"))]
+    ratio = 0.0
+    if js_like:
+        ratio = sum(_printable_ratio(f.data) for f in js_like[:20]) / min(len(js_like), 20)
+    pkg.encrypted = bool(js_like) and ratio < 0.55
+
+    return {
+        "format": "wxapkg",
+        "size": len(raw),
+        "header": pkg.header,
+        "variant": pkg.variant,
+        "encrypted": pkg.encrypted,
+        "error": pkg.error,
+        "fileCount": len(pkg.files),
+        "files": [{"name": f.name, "size": f.size} for f in pkg.files[:2000]],
+        "appConfig": _read_app_config(pkg),
+        "capabilities": _scan_apis(pkg),
+        "thirdParty": _scan_third_party(pkg),
+        "policyPages": _scan_policy_pages(pkg),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 小程序语义层
+# ---------------------------------------------------------------------------
+
+def _read_app_config(pkg: WxPackage) -> dict:
+    """读 app-config.json：页面、分包、tabBar、域名白名单都在这里。"""
+    f = pkg.get("app-config.json")
+    if f is None:
+        for cand in pkg.files:
+            if cand.name.endswith("app-config.json"):
+                f = cand
+                break
+    if f is None:
+        return {}
+    try:
+        cfg = json.loads(f.text)
+    except Exception:
+        return {"_parseError": True}
+    if not isinstance(cfg, dict):
+        return {"_parseError": True}
+    out = {
+        "pages": cfg.get("pages") or [],
+        "entryPagePath": cfg.get("entryPagePath") or "",
+        "tabBar": bool(cfg.get("tabBar")),
+        "window": cfg.get("window") or {},
+        "networkTimeout": cfg.get("networkTimeout") or {},
+        "permission": cfg.get("permission") or {},
+        "requiredPrivateInfos": cfg.get("requiredPrivateInfos") or [],
+        "plugins": list((cfg.get("plugins") or {}).keys()),
+        "subPackages": [],
+    }
+    for sub in cfg.get("subPackages") or cfg.get("subpackages") or []:
+        if isinstance(sub, dict):
+            out["subPackages"].append({
+                "root": sub.get("root") or "",
+                "name": sub.get("name") or "",
+                "pages": sub.get("pages") or [],
+            })
+    return out
+
+
+def _scan_apis(pkg: WxPackage) -> List[dict]:
+    """扫 js 里用到的隐私相关 API（静态能力清单，不代表运行时一定调用）。"""
+    blob = "\n".join(f.text for f in pkg.by_suffix(".js")[:400])
+    if not blob:
+        return []
+    found = []
+    for api, info, desc in _API_PATTERNS:
+        n = blob.count(api)
+        if n:
+            found.append({"api": api, "infoType": info, "desc": desc,
+                          "count": n, "declared": _declared(api, pkg)})
+    return found
+
+
+def _declared(api: str, pkg: WxPackage) -> Optional[bool]:
+    """app-config.json 的 requiredPrivateInfos 是否声明了该接口。"""
+    cfg = _read_app_config(pkg)
+    req = cfg.get("requiredPrivateInfos") or []
+    if not req:
+        return None
+    short = api.replace("wx.", "")
+    return short in req or any(short in str(x) for x in req)
+
+
+def _scan_third_party(pkg: WxPackage) -> List[dict]:
+    blob = "\n".join(f.text for f in pkg.by_suffix(".js")[:400]).lower()
+    if not blob:
+        return []
+    out = []
+    for sign, name in _THIRD_PARTY_SIGNS:
+        n = blob.count(sign)
+        if n:
+            out.append({"signature": sign, "name": name, "count": n})
+    return out
+
+
+def _scan_policy_pages(pkg: WxPackage) -> List[str]:
+    """找小程序里的隐私政策/协议页面（判断「App 内可找到政策」用）。"""
+    hits = []
+    for f in pkg.files:
+        if not f.name.endswith((".wxml", ".js", ".json")):
+            continue
+        if _POLICY_HINT.search(f.name):
+            hits.append(f.name)
+            continue
+        if f.size and _POLICY_HINT.search(f.text[:2000]):
+            hits.append(f.name)
+        if len(hits) >= 40:
+            break
+    return hits
+
+
+def parse_multi(packages: Sequence[bytes]) -> dict:
+    """主包 + 分包一起解析，合并文件表与能力清单。"""
+    parts = [parse_wxapkg(p) for p in packages]
+    if not parts:
+        return {"format": "wxapkg", "files": [], "parts": 0}
+    if len(parts) == 1:
+        return parts[0]
+    caps: Dict[str, dict] = {}
+    third: Dict[str, dict] = {}
+    pages: List[str] = []
+    files: List[dict] = []
+    for p in parts:
+        files.extend(p.get("files") or [])
+        for c in p.get("capabilities") or []:
+            key = c.get("api", "")
+            if key in caps:
+                caps[key]["count"] += c.get("count", 0)
+            else:
+                caps[key] = dict(c)
+        for t in p.get("thirdParty") or []:
+            key = t.get("signature", "")
+            if key in third:
+                third[key]["count"] += t.get("count", 0)
+            else:
+                third[key] = dict(t)
+        pages.extend(p.get("policyPages") or [])
+    return {
+        "format": "wxapkg",
+        "parts": len(parts),
+        "encrypted": any(p.get("encrypted") for p in parts),
+        "fileCount": len(files),
+        "files": files[:2000],
+        "appConfig": parts[0].get("appConfig") or {},
+        "capabilities": sorted(caps.values(), key=lambda c: -c.get("count", 0)),
+        "thirdParty": sorted(third.values(), key=lambda c: -c.get("count", 0)),
+        "policyPages": sorted(set(pages)),
+    }
+
+
+__all__ = [
+    "parse_wxapkg", "parse_multi", "WxPackage", "WxFile",
+    "_API_PATTERNS", "_THIRD_PARTY_SIGNS",
+]

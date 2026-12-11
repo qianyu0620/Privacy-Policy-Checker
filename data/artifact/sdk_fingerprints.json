@@ -1,0 +1,4492 @@
+{
+ "version": 2,
+ "updated": "2026-12-10",
+ "sdks": [
+  {
+   "id": "com.umeng",
+   "name": "友盟统计（U-App）",
+   "vendor": "阿里巴巴 / 友盟同欣",
+   "category": "统计分析",
+   "platforms": [
+    "android",
+    "ios",
+    "miniapp"
+   ],
+   "packages": [
+    "com.umeng.analytics",
+    "com.umeng.commonsdk"
+   ],
+   "classes": [
+    "com.umeng.analytics.MobclickAgent",
+    "com.umeng.commonsdk.UMConfigure"
+   ],
+   "assets": [
+    "umeng_common_network_utils.properties"
+   ],
+   "so": [
+    "libumeng-spy.so"
+   ],
+   "collects": [
+    "设备信息（IMEI/IMSI/MAC/OAID/Android ID）",
+    "应用安装列表",
+    "网络状态与运营商",
+    "位置信息（可选开启）",
+    "页面访问与点击行为"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.ACCESS_WIFI_STATE",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_COARSE_LOCATION"
+   ],
+   "purposes": [
+    "应用统计分析",
+    "渠道效果归因"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "国内使用最广的埋点 SDK；初始化即采集设备标识，常早于用户同意。未在隐私政策第三方列表中列明即命中未明示共享。崩溃组件 umcrash 单列一条（com.umeng.crash）。",
+   "confidence": 0.95,
+   "frameworks": [
+    "UMCommon",
+    "UMDevice",
+    "UMAPM"
+   ]
+  },
+  {
+   "id": "com.umeng.push",
+   "name": "友盟推送（U-Push）",
+   "vendor": "阿里巴巴 / 友盟同欣",
+   "category": "推送通知",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.umeng.message"
+   ],
+   "classes": [
+    "com.umeng.message.PushAgent",
+    "com.umeng.message.UmengMessageService"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（IMEI/Android ID/OAID）",
+    "应用安装列表",
+    "网络状态",
+    "通知栏开关状态",
+    "推送 token"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.POST_NOTIFICATIONS"
+   ],
+   "purposes": [
+    "消息推送",
+    "自启动保活"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": [
+    "UMCommon",
+    "UMAPM"
+   ]
+  },
+  {
+   "id": "com.umeng.share",
+   "name": "友盟分享（U-Share）",
+   "vendor": "阿里巴巴 / 友盟同欣",
+   "category": "登录分享",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.umeng.socialize"
+   ],
+   "classes": [
+    "com.umeng.socialize.UMShareAPI",
+    "com.umeng.socialize.media.UMImage"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "社交账号信息（头像/昵称/openid）",
+    "应用安装列表（判断目标 App 是否安装）",
+    "设备信息",
+    "剪贴板（分享口令）"
+   ],
+   "permissions": [
+    "android.permission.QUERY_ALL_PACKAGES",
+    "android.permission.GET_ACCOUNTS"
+   ],
+   "purposes": [
+    "第三方登录",
+    "内容分享"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.9,
+   "frameworks": [
+    "UMShare"
+   ]
+  },
+  {
+   "id": "com.tencent.mta",
+   "name": "腾讯移动分析（MTA）",
+   "vendor": "腾讯",
+   "category": "统计分析",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.tencent.mta",
+    "com.tencent.stat"
+   ],
+   "classes": [
+    "com.tencent.stat.StatService",
+    "com.tencent.mta.Track"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（IMEI/IMSI/Android ID/MAC）",
+    "应用安装列表",
+    "网络状态",
+    "页面停留与点击事件",
+    "崩溃与异常日志"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.ACCESS_WIFI_STATE"
+   ],
+   "purposes": [
+    "应用统计分析",
+    "性能监控"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "老版本包名为 com.tencent.stat（MTA 2.x），3.0 起改为 com.tencent.mta。",
+   "confidence": 0.85,
+   "frameworks": [
+    "MTA"
+   ]
+  },
+  {
+   "id": "com.tencent.beacon",
+   "name": "腾讯灯塔（Beacon）",
+   "vendor": "腾讯",
+   "category": "统计分析",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.tencent.beacon"
+   ],
+   "classes": [
+    "com.tencent.beacon.event.UserAction"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（IMEI/Android ID/OAID）",
+    "应用安装列表",
+    "网络状态",
+    "页面事件与耗时"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "应用统计分析",
+    "质量监控"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.8,
+   "frameworks": [
+    "BeaconAPI"
+   ]
+  },
+  {
+   "id": "com.baidu.mobstat",
+   "name": "百度统计（移动统计）",
+   "vendor": "百度",
+   "category": "统计分析",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.baidu.mobstat"
+   ],
+   "classes": [
+    "com.baidu.mobstat.StatService"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（IMEI/Android ID/MAC）",
+    "应用安装列表",
+    "网络状态与运营商",
+    "位置信息（可选）",
+    "页面访问行为"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "应用统计分析"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.9,
+   "frameworks": []
+  },
+  {
+   "id": "com.growingio",
+   "name": "GrowingIO",
+   "vendor": "GrowingIO（增长引擎）",
+   "category": "统计分析",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.growingio.android.sdk",
+    "com.growingio"
+   ],
+   "classes": [
+    "com.growingio.android.sdk.collection.GrowingIO"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（IMEI/Android ID/OAID）",
+    "应用安装列表",
+    "页面与控件点击（含无埋点全量采集）",
+    "剪贴板"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "用户行为分析",
+    "增长分析"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "无埋点方案会采集界面控件文本，敏感页面需单独配置屏蔽。",
+   "confidence": 0.85,
+   "frameworks": [
+    "GrowingIO"
+   ]
+  },
+  {
+   "id": "com.sensorsdata",
+   "name": "神策数据（Sensors Analytics）",
+   "vendor": "神策网络科技",
+   "category": "统计分析",
+   "platforms": [
+    "android",
+    "ios",
+    "miniapp"
+   ],
+   "packages": [
+    "com.sensorsdata.analytics",
+    "com.sensorsdata"
+   ],
+   "classes": [
+    "com.sensorsdata.analytics.android.sdk.SensorsDataAPI"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（IMEI/Android ID/OAID/IDFA）",
+    "应用安装列表",
+    "页面与点击事件",
+    "位置信息（可选）",
+    "运营商与网络状态"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.ACCESS_FINE_LOCATION"
+   ],
+   "purposes": [
+    "用户行为分析",
+    "精细化运营"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.9,
+   "frameworks": [
+    "SensorsAnalyticsSDK"
+   ]
+  },
+  {
+   "id": "cn.thinkingdata",
+   "name": "数数科技（ThinkingData）",
+   "vendor": "数数信息科技",
+   "category": "统计分析",
+   "platforms": [
+    "android",
+    "ios",
+    "miniapp"
+   ],
+   "packages": [
+    "cn.thinkingdata.android",
+    "cn.thinkingdata.analytics"
+   ],
+   "classes": [
+    "cn.thinkingdata.android.ThinkingAnalyticsSDK"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（IMEI/Android ID/OAID）",
+    "应用安装列表",
+    "事件埋点数据",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "游戏/应用数据分析"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": [
+    "ThinkingDataCore"
+   ]
+  },
+  {
+   "id": "com.analysys",
+   "name": "易观（Analysys）",
+   "vendor": "易观智库",
+   "category": "统计分析",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.analysys"
+   ],
+   "classes": [
+    "com.analysys.AnalysysAgent"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（IMEI/Android ID/OAID）",
+    "应用安装列表",
+    "页面访问行为",
+    "网络状态",
+    "位置信息（可选）"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "用户行为分析"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": []
+  },
+  {
+   "id": "com.tendcloud",
+   "name": "TalkingData",
+   "vendor": "腾云天下",
+   "category": "统计分析",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.tendcloud.tenddata"
+   ],
+   "classes": [
+    "com.tendcloud.tenddata.TCAgent"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（IMEI/IMSI/MAC/Android ID/OAID）",
+    "应用安装列表",
+    "位置信息",
+    "网络状态与运营商",
+    "传感器（用于设备指纹）"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.ACCESS_WIFI_STATE"
+   ],
+   "purposes": [
+    "应用统计分析",
+    "广告效果监测"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "设备指纹能力较强，常与广告归因共用同一 SDK。",
+   "confidence": 0.9,
+   "frameworks": [
+    "TalkingDataSDK"
+   ]
+  },
+  {
+   "id": "com.kochava",
+   "name": "Kochava",
+   "vendor": "Kochava Inc.",
+   "category": "统计分析",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.kochava"
+   ],
+   "classes": [
+    "com.kochava.base.Tracker"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（Android ID/IDFA/OAID）",
+    "应用安装列表",
+    "安装来源归因",
+    "IP 与网络状态"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "安装归因",
+    "广告效果监测"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": [
+    "KochavaTracker"
+   ]
+  },
+  {
+   "id": "com.appsflyer",
+   "name": "AppsFlyer",
+   "vendor": "AppsFlyer Ltd.",
+   "category": "统计分析",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.appsflyer"
+   ],
+   "classes": [
+    "com.appsflyer.AppsFlyerLib"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（Android ID/IDFA/OAID）",
+    "应用安装列表",
+    "安装与激活归因",
+    "IP 地址"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "com.google.android.gms.permission.AD_ID"
+   ],
+   "purposes": [
+    "安装归因",
+    "投放效果监测"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.9,
+   "frameworks": [
+    "AppsFlyerFramework"
+   ]
+  },
+  {
+   "id": "com.adjust.sdk",
+   "name": "Adjust",
+   "vendor": "Adjust GmbH",
+   "category": "统计分析",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.adjust.sdk"
+   ],
+   "classes": [
+    "com.adjust.sdk.Adjust"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（Android ID/IDFA/OAID）",
+    "应用安装与激活事件",
+    "IP 地址",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "com.google.android.gms.permission.AD_ID"
+   ],
+   "purposes": [
+    "安装归因",
+    "反作弊"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.9,
+   "frameworks": [
+    "AdjustSdk"
+   ]
+  },
+  {
+   "id": "io.branch",
+   "name": "Branch",
+   "vendor": "Branch Metrics",
+   "category": "统计分析",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "io.branch.referral",
+    "io.branch"
+   ],
+   "classes": [
+    "io.branch.referral.Branch"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（Android ID/IDFA）",
+    "深度链接点击与安装归因",
+    "IP 地址"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "深度链接",
+    "安装归因"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": [
+    "Branch"
+   ]
+  },
+  {
+   "id": "cn.jpush",
+   "name": "极光推送（JPush）",
+   "vendor": "深圳市和讯华谷（极光）",
+   "category": "推送通知",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "cn.jpush.android",
+    "cn.jiguang"
+   ],
+   "classes": [
+    "cn.jpush.android.api.JPushInterface",
+    "cn.jiguang.api.JCoreInterface"
+   ],
+   "assets": [],
+   "so": [
+    "libjcore.so"
+   ],
+   "collects": [
+    "设备信息（IMEI/Android ID/OAID/MAC）",
+    "应用安装列表",
+    "网络状态与运营商",
+    "位置信息（可选）",
+    "通知栏状态"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.POST_NOTIFICATIONS"
+   ],
+   "purposes": [
+    "消息推送",
+    "厂商通道聚合"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.95,
+   "frameworks": []
+  },
+  {
+   "id": "com.igexin",
+   "name": "个推（Getui / 每日互动）",
+   "vendor": "每日互动（个推）",
+   "category": "推送通知",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.igexin.sdk",
+    "com.igexin.push"
+   ],
+   "classes": [
+    "com.igexin.sdk.PushManager"
+   ],
+   "assets": [],
+   "so": [
+    "libgetuiext2.so"
+   ],
+   "collects": [
+    "设备信息（IMEI/Android ID/OAID/MAC）",
+    "应用安装列表",
+    "网络状态与运营商",
+    "位置信息（可选）",
+    "通知点击行为"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.RECEIVE_BOOT_COMPLETED"
+   ],
+   "purposes": [
+    "消息推送",
+    "用户画像"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.9,
+   "frameworks": []
+  },
+  {
+   "id": "com.tencent.tpush",
+   "name": "信鸽推送（XG Push）",
+   "vendor": "腾讯",
+   "category": "推送通知",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.tencent.android.tpush"
+   ],
+   "classes": [
+    "com.tencent.android.tpush.XGPushManager"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（IMEI/Android ID）",
+    "应用安装列表",
+    "网络状态",
+    "推送 token 与到达/点击"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.RECEIVE_BOOT_COMPLETED"
+   ],
+   "purposes": [
+    "消息推送"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.9,
+   "frameworks": []
+  },
+  {
+   "id": "com.coloros.mcs",
+   "name": "OPPO 推送（MCS）",
+   "vendor": "OPPO / 欢太科技",
+   "category": "推送通知",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.coloros.mcssdk",
+    "com.heytap.msp.push"
+   ],
+   "classes": [
+    "com.heytap.msp.push.HeytapPushManager",
+    "com.coloros.mcssdk.PushManager"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（OAID/Android ID）",
+    "应用安装列表",
+    "推送 token"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.POST_NOTIFICATIONS"
+   ],
+   "purposes": [
+    "OPPO 设备消息推送"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.9,
+   "frameworks": []
+  },
+  {
+   "id": "com.vivo.push",
+   "name": "vivo 推送",
+   "vendor": "vivo",
+   "category": "推送通知",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.vivo.push"
+   ],
+   "classes": [
+    "com.vivo.push.PushClient"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（OAID/Android ID）",
+    "应用安装列表",
+    "推送 token"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.POST_NOTIFICATIONS"
+   ],
+   "purposes": [
+    "vivo 设备消息推送"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.9,
+   "frameworks": []
+  },
+  {
+   "id": "com.xiaomi.push",
+   "name": "小米推送（MiPush）",
+   "vendor": "小米",
+   "category": "推送通知",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.xiaomi.mipush.sdk",
+    "com.xiaomi.push"
+   ],
+   "classes": [
+    "com.xiaomi.mipush.sdk.MiPushClient"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（OAID/Android ID/IMEI）",
+    "应用安装列表",
+    "推送 token",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.POST_NOTIFICATIONS"
+   ],
+   "purposes": [
+    "小米设备消息推送"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.9,
+   "frameworks": []
+  },
+  {
+   "id": "com.huawei.hms",
+   "name": "华为 HMS Core（含 Push）",
+   "vendor": "华为",
+   "category": "推送通知",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.huawei.hms",
+    "com.huawei.android.hms",
+    "com.huawei.agconnect"
+   ],
+   "classes": [
+    "com.huawei.hms.push.HmsMessageService",
+    "com.huawei.hms.api.HuaweiApiAvailability"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（AAID/OAID/Android ID/IMEI）",
+    "应用安装列表",
+    "推送 token",
+    "网络状态",
+    "华为账号信息（若接入登录）"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.POST_NOTIFICATIONS"
+   ],
+   "purposes": [
+    "华为设备消息推送",
+    "华为账号登录",
+    "HMS 基础能力"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.9,
+   "frameworks": [
+    "HMSAnalytics"
+   ]
+  },
+  {
+   "id": "com.meizu.push",
+   "name": "魅族推送（Flyme Push）",
+   "vendor": "魅族",
+   "category": "推送通知",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.meizu.cloud.pushsdk"
+   ],
+   "classes": [
+    "com.meizu.cloud.pushsdk.PushManager"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（OAID/Android ID）",
+    "应用安装列表",
+    "推送 token"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.POST_NOTIFICATIONS"
+   ],
+   "purposes": [
+    "魅族设备消息推送"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": []
+  },
+  {
+   "id": "com.google.firebase",
+   "name": "Firebase / FCM",
+   "vendor": "Google",
+   "category": "推送通知",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.google.firebase",
+    "com.google.android.gms"
+   ],
+   "classes": [
+    "com.google.firebase.messaging.FirebaseMessagingService",
+    "com.google.firebase.analytics.FirebaseAnalytics"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（Android ID/Advertising ID）",
+    "推送 token",
+    "应用使用与崩溃数据",
+    "IP 地址"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.POST_NOTIFICATIONS",
+    "com.google.android.gms.permission.AD_ID"
+   ],
+   "purposes": [
+    "消息推送",
+    "统计分析",
+    "崩溃监控"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "含 Firebase Analytics / Crashlytics；海外版 App 常见。",
+   "confidence": 0.9,
+   "frameworks": []
+  },
+  {
+   "id": "com.alibaba.push",
+   "name": "阿里云移动推送（EMAS Push）",
+   "vendor": "阿里云",
+   "category": "推送通知",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.alibaba.sdk.android.push",
+    "com.taobao.accs"
+   ],
+   "classes": [
+    "com.alibaba.sdk.android.push.CloudPushService"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（IMEI/Android ID/OAID）",
+    "应用安装列表",
+    "网络状态",
+    "推送 token"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.RECEIVE_BOOT_COMPLETED"
+   ],
+   "purposes": [
+    "消息推送",
+    "通道聚合"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": []
+  },
+  {
+   "id": "com.tencent.bugly",
+   "name": "腾讯 Bugly",
+   "vendor": "腾讯",
+   "category": "崩溃监控",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.tencent.bugly",
+    "com.tencent.bugly.proguard"
+   ],
+   "classes": [
+    "com.tencent.bugly.crashreport.CrashReport"
+   ],
+   "assets": [],
+   "so": [
+    "libbugly.so",
+    "libbugly-native.so"
+   ],
+   "collects": [
+    "设备信息（IMEI/Android ID/机型/系统版本）",
+    "崩溃堆栈与 ANR 日志",
+    "应用安装列表",
+    "网络状态",
+    "存储文件（读取 tombstone/日志）"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.READ_EXTERNAL_STORAGE"
+   ],
+   "purposes": [
+    "崩溃监控",
+    "ANR 监控",
+    "应用升级"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.95,
+   "frameworks": [
+    "Bugly"
+   ]
+  },
+  {
+   "id": "com.umeng.crash",
+   "name": "友盟崩溃（U-APM / Umeng Crash）",
+   "vendor": "阿里巴巴 / 友盟同欣",
+   "category": "崩溃监控",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.umeng.umcrash",
+    "com.umeng.crash"
+   ],
+   "classes": [
+    "com.umeng.umcrash.UMCrash"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（IMEI/Android ID）",
+    "崩溃堆栈与卡顿数据",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "崩溃与性能监控"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.8,
+   "frameworks": [
+    "UMAPM",
+    "UMCrash"
+   ]
+  },
+  {
+   "id": "com.pgyer",
+   "name": "蒲公英（Pgyer）",
+   "vendor": "蒲公英",
+   "category": "崩溃监控",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.pgyersdk"
+   ],
+   "classes": [
+    "com.pgyersdk.crash.PgyerCrashObservable"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（Android ID/机型）",
+    "崩溃日志",
+    "应用版本与安装来源"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.WRITE_EXTERNAL_STORAGE"
+   ],
+   "purposes": [
+    "内测分发",
+    "崩溃收集"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.8,
+   "frameworks": [
+    "PgyerSDK"
+   ]
+  },
+  {
+   "id": "com.bugtags",
+   "name": "Bugtags",
+   "vendor": "Bugtags",
+   "category": "崩溃监控",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.bugtags.library"
+   ],
+   "classes": [
+    "com.bugtags.library.Bugtags"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（Android ID/机型）",
+    "崩溃日志",
+    "截图与用户操作轨迹"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "android.permission.CAMERA"
+   ],
+   "purposes": [
+    "Bug 反馈",
+    "崩溃收集"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.8,
+   "frameworks": [
+    "Bugtags"
+   ]
+  },
+  {
+   "id": "com.kscrash",
+   "name": "KSCrash",
+   "vendor": "KSCrash（开源）",
+   "category": "崩溃监控",
+   "platforms": [
+    "ios"
+   ],
+   "packages": [],
+   "classes": [],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "崩溃堆栈与线程状态",
+    "设备型号与系统版本"
+   ],
+   "permissions": [],
+   "purposes": [],
+   "sdkType": "第三方SDK",
+   "notes": "iOS 开源崩溃捕获库，静态特征为符号/类名 KSCrash、KSCrashMonitor 前缀；无 Android 包名，按符号匹配。",
+   "confidence": 0.6,
+   "frameworks": [
+    "KSCrash"
+   ]
+  },
+  {
+   "id": "com.bytedance.openadsdk",
+   "name": "穿山甲（Pangle）",
+   "vendor": "字节跳动",
+   "category": "广告营销",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.bytedance.sdk.openadsdk"
+   ],
+   "classes": [
+    "com.bytedance.sdk.openadsdk.TTAdSdk",
+    "com.bytedance.sdk.openadsdk.TTAdNative"
+   ],
+   "assets": [],
+   "so": [
+    "libpangleflipped.so"
+   ],
+   "collects": [
+    "设备信息（IMEI/OAID/Android ID/MAC）",
+    "应用安装列表",
+    "位置信息（可选）",
+    "网络状态与运营商",
+    "传感器数据",
+    "剪贴板"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.QUERY_ALL_PACKAGES",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.WRITE_EXTERNAL_STORAGE"
+   ],
+   "purposes": [
+    "广告投放",
+    "广告归因"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "个人信息采集范围大（设备标识+应用列表+传感器），是监管通报高频对象。",
+   "confidence": 0.95,
+   "frameworks": [
+    "BUAdSDK"
+   ]
+  },
+  {
+   "id": "com.qq.e",
+   "name": "优量汇 / 广点通（GDT）",
+   "vendor": "腾讯广告",
+   "category": "广告营销",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.qq.e"
+   ],
+   "classes": [
+    "com.qq.e.ads.ADActivity",
+    "com.qq.e.comm.managers.GDTADManager"
+   ],
+   "assets": [],
+   "so": [
+    "libGDTMobSDK.so"
+   ],
+   "collects": [
+    "设备信息（IMEI/OAID/Android ID/MAC）",
+    "应用安装列表",
+    "位置信息（可选）",
+    "网络状态",
+    "传感器数据"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.QUERY_ALL_PACKAGES",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "广告投放",
+    "广告归因"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.95,
+   "frameworks": [
+    "GDTMobSDK"
+   ]
+  },
+  {
+   "id": "com.kwad",
+   "name": "快手广告（Kwai Ads）",
+   "vendor": "快手",
+   "category": "广告营销",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.kwad"
+   ],
+   "classes": [
+    "com.kwad.sdk.api.KsAdSDK"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（IMEI/OAID/Android ID）",
+    "应用安装列表",
+    "位置信息（可选）",
+    "网络状态",
+    "传感器数据"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.QUERY_ALL_PACKAGES"
+   ],
+   "purposes": [
+    "广告投放",
+    "广告归因"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.9,
+   "frameworks": []
+  },
+  {
+   "id": "com.baidu.mobads",
+   "name": "百度联盟（百青藤）",
+   "vendor": "百度",
+   "category": "广告营销",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.baidu.mobads"
+   ],
+   "classes": [
+    "com.baidu.mobads.sdk.api.BDAdManager"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（IMEI/OAID/Android ID/MAC）",
+    "应用安装列表",
+    "位置信息（可选）",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.QUERY_ALL_PACKAGES"
+   ],
+   "purposes": [
+    "广告投放",
+    "流量变现"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": []
+  },
+  {
+   "id": "com.mbridge",
+   "name": "Mintegral",
+   "vendor": "汇量科技（Mobvista）",
+   "category": "广告营销",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.mbridge.msdk",
+    "com.mintegral.msdk"
+   ],
+   "classes": [
+    "com.mbridge.msdk.out.MBridgeSDK"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（IMEI/OAID/Android ID）",
+    "应用安装列表",
+    "网络状态",
+    "位置信息（可选）"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.QUERY_ALL_PACKAGES"
+   ],
+   "purposes": [
+    "广告投放",
+    "广告变现"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": [
+    "MintegralSDK"
+   ]
+  },
+  {
+   "id": "com.applovin",
+   "name": "AppLovin",
+   "vendor": "AppLovin Corp.",
+   "category": "广告营销",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.applovin"
+   ],
+   "classes": [
+    "com.applovin.sdk.AppLovinSdk"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（Android ID/IDFA/OAID）",
+    "应用安装列表",
+    "网络状态",
+    "IP 地址"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "com.google.android.gms.permission.AD_ID"
+   ],
+   "purposes": [
+    "广告变现",
+    "聚合竞价"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.9,
+   "frameworks": [
+    "AppLovinSDK"
+   ]
+  },
+  {
+   "id": "com.unity3d.ads",
+   "name": "Unity Ads",
+   "vendor": "Unity Technologies",
+   "category": "广告营销",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.unity3d.ads",
+    "com.unity3d.services"
+   ],
+   "classes": [
+    "com.unity3d.ads.UnityAds"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（Android ID/IDFA）",
+    "应用安装列表",
+    "网络状态",
+    "IP 地址"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "com.google.android.gms.permission.AD_ID"
+   ],
+   "purposes": [
+    "激励视频广告",
+    "广告变现"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": [
+    "UnityAds"
+   ]
+  },
+  {
+   "id": "com.vungle",
+   "name": "Vungle（Liftoff）",
+   "vendor": "Liftoff / Vungle",
+   "category": "广告营销",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.vungle"
+   ],
+   "classes": [
+    "com.vungle.warren.Vungle"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（Android ID/IDFA）",
+    "应用安装列表",
+    "网络状态",
+    "位置信息（粗略）"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.ACCESS_COARSE_LOCATION"
+   ],
+   "purposes": [
+    "广告变现"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": [
+    "VungleSDK"
+   ]
+  },
+  {
+   "id": "com.xiaomi.ad",
+   "name": "小米米盟（Mi Ads）",
+   "vendor": "小米",
+   "category": "广告营销",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.xiaomi.ad",
+    "com.miui.zeus"
+   ],
+   "classes": [
+    "com.xiaomi.ad.AdSdk"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（OAID/Android ID）",
+    "应用安装列表",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.QUERY_ALL_PACKAGES"
+   ],
+   "purposes": [
+    "小米生态广告投放"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "包名前缀以 com.xiaomi.ad 为主，com.miui.zeus 为米盟聚合 SDK 常见前缀，需按实际 APK 复核。",
+   "confidence": 0.45,
+   "frameworks": []
+  },
+  {
+   "id": "com.opos.mobad",
+   "name": "OPPO 广告联盟（MobAd）",
+   "vendor": "OPPO / 欢太科技",
+   "category": "广告营销",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.opos.mobad"
+   ],
+   "classes": [
+    "com.opos.mobad.ad.MobAdManager"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（OAID/Android ID）",
+    "应用安装列表",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.QUERY_ALL_PACKAGES"
+   ],
+   "purposes": [
+    "OPPO 生态广告投放"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "包名 com.opos.mobad 为 OPPO 广告 SDK 常见前缀，版本差异较大，建议结合 classes 复核。",
+   "confidence": 0.45,
+   "frameworks": []
+  },
+  {
+   "id": "com.vivo.mobilead",
+   "name": "vivo 广告联盟",
+   "vendor": "vivo",
+   "category": "广告营销",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.vivo.mobilead"
+   ],
+   "classes": [
+    "com.vivo.mobilead.manager.VivoAdManager"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（OAID/Android ID）",
+    "应用安装列表",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.QUERY_ALL_PACKAGES"
+   ],
+   "purposes": [
+    "vivo 生态广告投放"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "前缀按 vivo 广告 SDK 常见包名 com.vivo.mobilead 收录，不同版本可能为 com.vivo.mobilead.adsdk。",
+   "confidence": 0.45,
+   "frameworks": []
+  },
+  {
+   "id": "com.amap.api",
+   "name": "高德地图 SDK",
+   "vendor": "阿里巴巴 / 高德",
+   "category": "地图定位",
+   "platforms": [
+    "android",
+    "ios",
+    "miniapp"
+   ],
+   "packages": [
+    "com.amap.api",
+    "com.autonavi.amap",
+    "com.loc"
+   ],
+   "classes": [
+    "com.amap.api.location.AMapLocationClient",
+    "com.amap.api.maps.MapView"
+   ],
+   "assets": [],
+   "so": [
+    "libAMapSDK_MAP_v10.so",
+    "libgdinamapv4sdk752.so"
+   ],
+   "collects": [
+    "位置信息（GPS/基站/WiFi）",
+    "设备信息（IMEI/Android ID/MAC）",
+    "周边 WiFi 列表（BSSID/SSID）",
+    "传感器（陀螺仪/加速度/地磁）",
+    "应用安装列表（判断高德 App 是否安装）"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACCESS_WIFI_STATE",
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "地图展示",
+    "定位与导航",
+    "地理围栏"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.95,
+   "frameworks": [
+    "AMapFoundation"
+   ]
+  },
+  {
+   "id": "com.baidu.map",
+   "name": "百度地图 / 百度定位 SDK",
+   "vendor": "百度",
+   "category": "地图定位",
+   "platforms": [
+    "android",
+    "ios",
+    "miniapp"
+   ],
+   "packages": [
+    "com.baidu.location",
+    "com.baidu.mapapi",
+    "com.baidu.lbsapi"
+   ],
+   "classes": [
+    "com.baidu.location.LocationClient",
+    "com.baidu.mapapi.map.MapView"
+   ],
+   "assets": [],
+   "so": [
+    "libBaiduMapSDK_base_v7_5_2.so",
+    "liblocSDK8a.so"
+   ],
+   "collects": [
+    "位置信息（GPS/基站/WiFi）",
+    "设备信息（IMEI/Android ID/MAC）",
+    "周边 WiFi 与基站列表",
+    "传感器数据",
+    "应用安装列表"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACCESS_WIFI_STATE",
+    "android.permission.READ_PHONE_STATE"
+   ],
+   "purposes": [
+    "地图展示",
+    "定位与导航"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.9,
+   "frameworks": [
+    "BaiduMapAPI"
+   ]
+  },
+  {
+   "id": "com.tencent.map",
+   "name": "腾讯地图 SDK",
+   "vendor": "腾讯",
+   "category": "地图定位",
+   "platforms": [
+    "android",
+    "ios",
+    "miniapp"
+   ],
+   "packages": [
+    "com.tencent.map",
+    "com.tencent.tencentmap"
+   ],
+   "classes": [
+    "com.tencent.tencentmap.mapsdk.maps.MapView",
+    "com.tencent.map.geolocation.TencentLocationManager"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "位置信息（GPS/基站/WiFi）",
+    "设备信息（IMEI/Android ID）",
+    "周边 WiFi 列表",
+    "传感器数据"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACCESS_WIFI_STATE"
+   ],
+   "purposes": [
+    "地图展示",
+    "定位"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": [
+    "QMapKit"
+   ]
+  },
+  {
+   "id": "com.google.maps",
+   "name": "Google Maps SDK",
+   "vendor": "Google",
+   "category": "地图定位",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.google.android.gms.maps"
+   ],
+   "classes": [
+    "com.google.android.gms.maps.MapView"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "位置信息（若调用定位）",
+    "设备信息",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "地图展示",
+    "定位"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": [
+    "GoogleMaps"
+   ]
+  },
+  {
+   "id": "com.alipay",
+   "name": "支付宝 SDK（App 支付）",
+   "vendor": "蚂蚁集团",
+   "category": "支付",
+   "platforms": [
+    "android",
+    "ios",
+    "miniapp"
+   ],
+   "packages": [
+    "com.alipay.sdk",
+    "com.alipay.android.app",
+    "com.alipay.mobile"
+   ],
+   "classes": [
+    "com.alipay.sdk.app.PayTask",
+    "com.alipay.sdk.app.H5PayActivity"
+   ],
+   "assets": [],
+   "so": [
+    "libmpos.so"
+   ],
+   "collects": [
+    "设备信息（IMEI/IMSI/MAC/Android ID）",
+    "应用安装列表",
+    "网络状态与运营商",
+    "订单与支付金额",
+    "位置信息（风控可选）"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.ACCESS_WIFI_STATE",
+    "android.permission.QUERY_ALL_PACKAGES"
+   ],
+   "purposes": [
+    "App 支付",
+    "风控与反欺诈"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.9,
+   "frameworks": [
+    "AlipaySDK"
+   ]
+  },
+  {
+   "id": "com.unionpay",
+   "name": "银联支付（UnionPay）",
+   "vendor": "中国银联",
+   "category": "支付",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.unionpay",
+    "com.unionpay.tsmservice"
+   ],
+   "classes": [
+    "com.unionpay.UPPayAssistEx",
+    "com.unionpay.uppay.PayActivity"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（IMEI/Android ID）",
+    "银行卡/交易信息（由收银台采集）",
+    "应用安装列表（判断云闪付是否安装）",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.QUERY_ALL_PACKAGES"
+   ],
+   "purposes": [
+    "银联卡支付",
+    "云闪付唤起"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": [
+    "UPPaymentControl"
+   ]
+  },
+  {
+   "id": "com.tencent.mm.opensdk",
+   "name": "微信 SDK（OpenSDK：登录/分享）",
+   "vendor": "腾讯",
+   "category": "登录分享",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.tencent.mm.opensdk"
+   ],
+   "classes": [
+    "com.tencent.mm.opensdk.openapi.WXAPIFactory",
+    "com.tencent.mm.opensdk.modelmsg.SendMessageToWX"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "微信账号信息（openid/unionid/头像/昵称）",
+    "设备信息（IMEI/Android ID）",
+    "应用安装列表（判断微信是否安装）",
+    "分享内容与图片"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.QUERY_ALL_PACKAGES"
+   ],
+   "purposes": [
+    "微信登录",
+    "内容分享",
+    "微信支付"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.95,
+   "frameworks": [
+    "WXApi"
+   ]
+  },
+  {
+   "id": "com.tencent.mm.opensdk.pay",
+   "name": "微信支付",
+   "vendor": "腾讯 / 财付通",
+   "category": "支付",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.tencent.mm.opensdk.modelpay",
+    "com.tencent.mm.opensdk.openapi"
+   ],
+   "classes": [
+    "com.tencent.mm.opensdk.modelpay.PayReq"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "订单号与支付金额",
+    "微信账号标识（openid）",
+    "设备信息",
+    "应用安装列表（判断微信是否安装）"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "微信支付"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "微信支付与微信 OpenSDK 共用同一包名前缀，仅凭包名无法区分；建议结合 PayReq / WXPayEntryActivity 类名判定。",
+   "confidence": 0.7,
+   "frameworks": [
+    "WXApi"
+   ]
+  },
+  {
+   "id": "com.tencent.tauth",
+   "name": "QQ SDK（QQ 登录/分享）",
+   "vendor": "腾讯",
+   "category": "登录分享",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.tencent.tauth",
+    "com.tencent.connect"
+   ],
+   "classes": [
+    "com.tencent.tauth.Tencent",
+    "com.tencent.connect.common.Constants"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "QQ 账号信息（openid/头像/昵称）",
+    "设备信息（IMEI/Android ID）",
+    "应用安装列表（判断 QQ 是否安装）",
+    "分享内容"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.QUERY_ALL_PACKAGES"
+   ],
+   "purposes": [
+    "QQ 登录",
+    "内容分享",
+    "QQ 空间分享"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.95,
+   "frameworks": [
+    "TencentOpenAPI"
+   ]
+  },
+  {
+   "id": "com.sina.weibo",
+   "name": "微博 SDK",
+   "vendor": "新浪微博",
+   "category": "登录分享",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.sina.weibo.sdk",
+    "com.sina.weibo"
+   ],
+   "classes": [
+    "com.sina.weibo.sdk.api.share.BaseResponse",
+    "com.sina.weibo.sdk.auth.WbAuthListener"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "微博账号信息（uid/头像/昵称）",
+    "设备信息",
+    "应用安装列表（判断微博是否安装）",
+    "分享内容"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.QUERY_ALL_PACKAGES"
+   ],
+   "purposes": [
+    "微博登录",
+    "内容分享"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": [
+    "WeiboSDK"
+   ]
+  },
+  {
+   "id": "cn.sharesdk",
+   "name": "ShareSDK（Mob）",
+   "vendor": "MobTech 袤博",
+   "category": "登录分享",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "cn.sharesdk"
+   ],
+   "classes": [
+    "cn.sharesdk.framework.ShareSDK",
+    "cn.sharesdk.onekeyshare.OnekeyShare"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "社交账号信息（各平台 openid/头像/昵称）",
+    "设备信息（IMEI/Android ID）",
+    "应用安装列表",
+    "位置信息（可选）"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.QUERY_ALL_PACKAGES"
+   ],
+   "purposes": [
+    "聚合登录",
+    "聚合分享"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.9,
+   "frameworks": [
+    "ShareSDK"
+   ]
+  },
+  {
+   "id": "com.mob",
+   "name": "MobTech（Mob 基础库/推送/统计）",
+   "vendor": "MobTech 袤博",
+   "category": "其他",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.mob",
+    "com.mobtech"
+   ],
+   "classes": [
+    "com.mob.MobSDK",
+    "com.mob.commons.MobProduct"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（IMEI/Android ID/OAID）",
+    "应用安装列表",
+    "网络状态",
+    "位置信息（可选）"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.ACCESS_FINE_LOCATION"
+   ],
+   "purposes": [
+    "SDK 基础能力",
+    "一键登录",
+    "推送"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.8,
+   "frameworks": []
+  },
+  {
+   "id": "com.bytedance.douyin",
+   "name": "抖音开放平台 SDK",
+   "vendor": "字节跳动",
+   "category": "登录分享",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.bytedance.sdk.open.douyin"
+   ],
+   "classes": [
+    "com.bytedance.sdk.open.douyin.DouYinOpenApiFactory"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "抖音账号信息（openid/头像/昵称）",
+    "设备信息",
+    "应用安装列表（判断抖音是否安装）",
+    "分享内容与视频"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.QUERY_ALL_PACKAGES"
+   ],
+   "purposes": [
+    "抖音登录",
+    "视频分享"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": []
+  },
+  {
+   "id": "com.meituan.opensdk",
+   "name": "美团 / 大众点评分享 SDK",
+   "vendor": "美团",
+   "category": "登录分享",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.meituan.opensdk",
+    "com.sankuai.meituan",
+    "com.dianping"
+   ],
+   "classes": [
+    "com.meituan.opensdk.api.MTShareApi"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "应用安装列表（判断美团/点评是否安装）",
+    "设备信息",
+    "分享内容"
+   ],
+   "permissions": [
+    "android.permission.QUERY_ALL_PACKAGES",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "唤起美团/点评 App",
+    "内容分享"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "美团开放平台分享 SDK 的公开包名资料较少，com.sankuai.meituan / com.dianping 为宿主 App 包名，命中后需人工确认是分享 SDK 还是仅做唤起。",
+   "confidence": 0.45,
+   "frameworks": []
+  },
+  {
+   "id": "com.bilibili",
+   "name": "哔哩哔哩 SDK",
+   "vendor": "哔哩哔哩",
+   "category": "登录分享",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.bilibili",
+    "tv.danmaku.bili"
+   ],
+   "classes": [
+    "com.bilibili.sdk.BiliSDK"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "B 站账号信息（uid/头像/昵称）",
+    "设备信息",
+    "应用安装列表（判断 B 站是否安装）"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.QUERY_ALL_PACKAGES"
+   ],
+   "purposes": [
+    "B 站登录",
+    "内容分享"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "B 站开放 SDK 公开资料有限，tv.danmaku.bili 为 B 站 App 包名，命中多为唤起而非 SDK 集成。",
+   "confidence": 0.45,
+   "frameworks": []
+  },
+  {
+   "id": "com.xingin",
+   "name": "小红书 SDK",
+   "vendor": "行吟信息科技（小红书）",
+   "category": "登录分享",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.xingin"
+   ],
+   "classes": [
+    "com.xingin.share.XhsShareSdk"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "小红书账号信息",
+    "设备信息",
+    "应用安装列表（判断小红书是否安装）"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.QUERY_ALL_PACKAGES"
+   ],
+   "purposes": [
+    "小红书登录",
+    "内容分享"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "小红书分享 SDK 包名前缀按 com.xingin 收录（与宿主 App 同域），需结合类名确认。",
+   "confidence": 0.4,
+   "frameworks": []
+  },
+  {
+   "id": "com.cmic",
+   "name": "中国移动一键登录（号码认证）",
+   "vendor": "中国移动 / 中移互联网",
+   "category": "登录分享",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.cmic.sso"
+   ],
+   "classes": [
+    "com.cmic.sso.sdk.AuthRegisterViewConfig",
+    "com.cmic.sso.sdk.view.LoginAuthLayout"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "本机手机号码（运营商网关取号）",
+    "SIM 卡信息（运营商/网络类型）",
+    "设备信息",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.CHANGE_NETWORK_STATE"
+   ],
+   "purposes": [
+    "本机号码一键登录",
+    "号码校验"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": []
+  },
+  {
+   "id": "com.chinatelecom",
+   "name": "中国电信天翼账号一键登录",
+   "vendor": "中国电信",
+   "category": "登录分享",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.chinatelecom"
+   ],
+   "classes": [],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "本机手机号码（网关取号）",
+    "SIM 卡与运营商信息",
+    "设备信息",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "本机号码一键登录"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "仅按厂商域名反写前缀 com.chinatelecom 收录，具体 SDK 子包（如登录组件）需按实际 APK 复核，可能漏匹配。",
+   "confidence": 0.45,
+   "frameworks": []
+  },
+  {
+   "id": "com.unicom",
+   "name": "中国联通一键登录 / 号码认证",
+   "vendor": "中国联通",
+   "category": "登录分享",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.unicom",
+    "com.chinaunicom"
+   ],
+   "classes": [],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "本机手机号码（网关取号）",
+    "SIM 卡与运营商信息",
+    "设备信息"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "本机号码一键登录"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "联通侧 SDK 包名版本差异大（另有 com.unicom.pay 等支付组件），前缀匹配可能误伤或漏匹配，置信度低。",
+   "confidence": 0.35,
+   "frameworks": []
+  },
+  {
+   "id": "com.taobao.sophix",
+   "name": "阿里云 EMAS 热修复（Sophix）",
+   "vendor": "阿里云",
+   "category": "热更新",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.taobao.sophix",
+    "com.alibaba.emas"
+   ],
+   "classes": [
+    "com.taobao.sophix.SophixManager"
+   ],
+   "assets": [],
+   "so": [
+    "libsophix.so"
+   ],
+   "collects": [
+    "设备信息（IMEI/Android ID/机型）",
+    "应用版本与补丁状态",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.WRITE_EXTERNAL_STORAGE"
+   ],
+   "purposes": [
+    "热修复",
+    "线上问题紧急修复"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": []
+  },
+  {
+   "id": "com.tencent.tinker",
+   "name": "腾讯 Tinker",
+   "vendor": "腾讯",
+   "category": "热更新",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.tencent.tinker"
+   ],
+   "classes": [
+    "com.tencent.tinker.lib.tinker.Tinker",
+    "com.tencent.tinker.loader.TinkerLoader"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（Android ID）",
+    "补丁下载与生效记录"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.WRITE_EXTERNAL_STORAGE"
+   ],
+   "purposes": [
+    "热修复",
+    "插件化补丁"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.95,
+   "frameworks": []
+  },
+  {
+   "id": "com.meituan.robust",
+   "name": "美团 Robust",
+   "vendor": "美团",
+   "category": "热更新",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.meituan.robust"
+   ],
+   "classes": [
+    "com.meituan.robust.PatchExecutor",
+    "com.meituan.robust.RobustCallBack"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "补丁下载记录",
+    "设备信息（Android ID）"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "热修复"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": []
+  },
+  {
+   "id": "com.tencent.trtc",
+   "name": "腾讯云音视频（TRTC / 直播）",
+   "vendor": "腾讯云",
+   "category": "音视频",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.tencent.trtc",
+    "com.tencent.liteav"
+   ],
+   "classes": [
+    "com.tencent.trtc.TRTCCloud",
+    "com.tencent.liteav.TXLiveBase"
+   ],
+   "assets": [],
+   "so": [
+    "libliteavsdk.so",
+    "libtraeimp.so"
+   ],
+   "collects": [
+    "麦克风音频",
+    "摄像头画面",
+    "设备信息（机型/系统版本）",
+    "网络状态与 IP"
+   ],
+   "permissions": [
+    "android.permission.RECORD_AUDIO",
+    "android.permission.CAMERA",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.MODIFY_AUDIO_SETTINGS"
+   ],
+   "purposes": [
+    "音视频通话",
+    "直播推拉流"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.9,
+   "frameworks": [
+    "TXLiteAVSDK_TRTC"
+   ]
+  },
+  {
+   "id": "io.agora",
+   "name": "声网 Agora",
+   "vendor": "Agora 声网",
+   "category": "音视频",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "io.agora.rtc",
+    "io.agora.rtm",
+    "io.agora"
+   ],
+   "classes": [
+    "io.agora.rtc2.RtcEngine",
+    "io.agora.rtc.RtcEngine"
+   ],
+   "assets": [],
+   "so": [
+    "libagora-rtc-sdk-jni.so"
+   ],
+   "collects": [
+    "麦克风音频",
+    "摄像头画面",
+    "设备信息（机型/系统版本/网络类型）",
+    "IP 地址"
+   ],
+   "permissions": [
+    "android.permission.RECORD_AUDIO",
+    "android.permission.CAMERA",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.MODIFY_AUDIO_SETTINGS"
+   ],
+   "purposes": [
+    "音视频通话",
+    "互动直播"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.9,
+   "frameworks": [
+    "AgoraRtcKit"
+   ]
+  },
+  {
+   "id": "im.zego",
+   "name": "即构 Zego",
+   "vendor": "Zego 即构科技",
+   "category": "音视频",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "im.zego",
+    "com.zego.zegoavkit2"
+   ],
+   "classes": [
+    "im.zego.zegoexpress.ZegoExpressEngine"
+   ],
+   "assets": [],
+   "so": [
+    "libZegoExpressEngine.so"
+   ],
+   "collects": [
+    "麦克风音频",
+    "摄像头画面",
+    "设备信息",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.RECORD_AUDIO",
+    "android.permission.CAMERA",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "音视频通话",
+    "直播"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": [
+    "ZegoExpressEngine"
+   ]
+  },
+  {
+   "id": "com.aliyun.player",
+   "name": "阿里云播放器（AliPlayer）",
+   "vendor": "阿里云",
+   "category": "音视频",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.aliyun.player",
+    "com.aliyun.downloader"
+   ],
+   "classes": [
+    "com.aliyun.player.AliPlayerFactory"
+   ],
+   "assets": [],
+   "so": [
+    "libalivcffmpeg.so"
+   ],
+   "collects": [
+    "设备信息（IMEI/Android ID）",
+    "播放行为与卡顿数据",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.WRITE_EXTERNAL_STORAGE"
+   ],
+   "purposes": [
+    "视频播放",
+    "点播/直播"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.8,
+   "frameworks": []
+  },
+  {
+   "id": "com.ksyun",
+   "name": "金山云直播（KSYLive / KSYMediaPlayer）",
+   "vendor": "金山云",
+   "category": "直播",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.ksyun.media.player",
+    "com.ksyun"
+   ],
+   "classes": [
+    "com.ksyun.media.player.KSYMediaPlayer"
+   ],
+   "assets": [],
+   "so": [
+    "libksylive.so"
+   ],
+   "collects": [
+    "设备信息",
+    "播放/推流质量数据",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.WRITE_EXTERNAL_STORAGE"
+   ],
+   "purposes": [
+    "直播推流",
+    "视频播放"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.8,
+   "frameworks": []
+  },
+  {
+   "id": "com.qiniu",
+   "name": "七牛云（存储/播放器）",
+   "vendor": "七牛云",
+   "category": "其他",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.qiniu.android",
+    "com.qiniu"
+   ],
+   "classes": [
+    "com.qiniu.android.storage.UploadManager"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "上传的文件与图片",
+    "设备信息（Android ID）",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.WRITE_EXTERNAL_STORAGE"
+   ],
+   "purposes": [
+    "对象存储上传",
+    "CDN 加速"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": []
+  },
+  {
+   "id": "com.tencent.cos",
+   "name": "腾讯云 COS",
+   "vendor": "腾讯云",
+   "category": "其他",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.tencent.cos",
+    "com.tencent.qcloud.core"
+   ],
+   "classes": [
+    "com.tencent.cos.xml.CosXmlService"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "上传的文件与图片",
+    "设备信息（Android ID）",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.WRITE_EXTERNAL_STORAGE"
+   ],
+   "purposes": [
+    "对象存储"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": []
+  },
+  {
+   "id": "com.alibaba.oss",
+   "name": "阿里云 OSS",
+   "vendor": "阿里云",
+   "category": "其他",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.alibaba.sdk.android.oss"
+   ],
+   "classes": [
+    "com.alibaba.sdk.android.oss.OSSClient"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "上传的文件与图片",
+    "设备信息（Android ID）",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.WRITE_EXTERNAL_STORAGE"
+   ],
+   "purposes": [
+    "对象存储"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": []
+  },
+  {
+   "id": "com.alibaba.baichuan",
+   "name": "阿里百川（电商 SDK）",
+   "vendor": "阿里巴巴",
+   "category": "其他",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.alibaba.baichuan"
+   ],
+   "classes": [
+    "com.alibaba.baichuan.android.trade.AlibcTrade"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "淘宝账号信息",
+    "设备信息（IMEI/Android ID）",
+    "应用安装列表（判断淘宝是否安装）",
+    "剪贴板（淘口令）",
+    "浏览与交易行为"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.QUERY_ALL_PACKAGES",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "电商导购",
+    "淘宝授权登录",
+    "淘口令"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.8,
+   "frameworks": []
+  },
+  {
+   "id": "com.tencent.smtt",
+   "name": "腾讯 X5 / TBS 浏览服务",
+   "vendor": "腾讯",
+   "category": "WebView内核",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.tencent.smtt"
+   ],
+   "classes": [
+    "com.tencent.smtt.sdk.WebView",
+    "com.tencent.smtt.sdk.QbSdk"
+   ],
+   "assets": [],
+   "so": [
+    "libmttwebview.so",
+    "libtbs_sdk_extension.so"
+   ],
+   "collects": [
+    "设备信息（IMEI/Android ID/机型）",
+    "应用安装列表（内核灰度下发）",
+    "存储文件（WebView 缓存/Cookie）",
+    "剪贴板"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "H5 容器",
+    "网页加速",
+    "内核下发"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "TBS 会在后台下载/替换 WebView 内核，属典型热更新行为，需在隐私政策说明。",
+   "confidence": 0.95,
+   "frameworks": []
+  },
+  {
+   "id": "com.uc.webview",
+   "name": "UC U4 内核",
+   "vendor": "阿里巴巴 / UC",
+   "category": "WebView内核",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.uc.webview.export",
+    "com.uc.webview"
+   ],
+   "classes": [
+    "com.uc.webview.export.WebView",
+    "com.uc.webview.export.extension.UCCore"
+   ],
+   "assets": [],
+   "so": [
+    "libwebviewuc.so",
+    "libu4script.so"
+   ],
+   "collects": [
+    "设备信息（IMEI/Android ID）",
+    "存储文件（内核与网页缓存）",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "H5 容器",
+    "网页渲染加速"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": []
+  },
+  {
+   "id": "org.xwalk",
+   "name": "Crosswalk WebView",
+   "vendor": "Intel / Crosswalk 开源项目",
+   "category": "WebView内核",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "org.xwalk.core"
+   ],
+   "classes": [
+    "org.xwalk.core.XWalkView"
+   ],
+   "assets": [],
+   "so": [
+    "libxwalkcore.so"
+   ],
+   "collects": [
+    "设备信息（Android ID/机型）",
+    "存储文件（内核解压与缓存）"
+   ],
+   "permissions": [
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "自带 Chromium 内核渲染 H5"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.8,
+   "frameworks": []
+  },
+  {
+   "id": "com.alibaba.httpdns",
+   "name": "阿里云 HTTPDNS",
+   "vendor": "阿里云",
+   "category": "其他",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.alibaba.sdk.android.httpdns"
+   ],
+   "classes": [
+    "com.alibaba.sdk.android.httpdns.HttpDns"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（Android ID）",
+    "网络状态与运营商",
+    "IP 地址（用于调度）"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.ACCESS_WIFI_STATE"
+   ],
+   "purposes": [
+    "域名解析防劫持",
+    "调度加速"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": []
+  },
+  {
+   "id": "com.tencent.httpdns",
+   "name": "腾讯 HTTPDNS（MSDK）",
+   "vendor": "腾讯",
+   "category": "其他",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.tencent.msdk.dns"
+   ],
+   "classes": [
+    "com.tencent.msdk.dns.MSDKDnsResolver"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（Android ID）",
+    "网络状态与运营商",
+    "IP 地址"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.ACCESS_WIFI_STATE"
+   ],
+   "purposes": [
+    "域名解析防劫持"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.8,
+   "frameworks": []
+  },
+  {
+   "id": "com.squareup.okhttp",
+   "name": "OkHttp（通用网络库）",
+   "vendor": "Square / 开源",
+   "category": "其他",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.squareup.okhttp3",
+    "okhttp3",
+    "com.squareup.okhttp"
+   ],
+   "classes": [
+    "okhttp3.OkHttpClient",
+    "com.squareup.okhttp.OkHttpClient"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [],
+   "permissions": [
+    "android.permission.INTERNET"
+   ],
+   "purposes": [
+    "HTTP 客户端"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "通用网络库，本身不采集个人信息；命中只说明存在网络请求能力，collects 置空避免误报。",
+   "confidence": 0.95,
+   "frameworks": []
+  },
+  {
+   "id": "com.tongdun",
+   "name": "同盾科技（设备指纹/风控）",
+   "vendor": "同盾科技",
+   "category": "风控安全",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.tongdun.android"
+   ],
+   "classes": [
+    "com.tongdun.android.shell.FMAgent"
+   ],
+   "assets": [],
+   "so": [
+    "libfraudmetrix.so"
+   ],
+   "collects": [
+    "设备信息（IMEI/IMSI/MAC/Android ID/OAID）",
+    "应用安装列表",
+    "传感器数据（设备指纹）",
+    "位置信息（可选）",
+    "网络状态与 IP"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_WIFI_STATE",
+    "android.permission.QUERY_ALL_PACKAGES"
+   ],
+   "purposes": [
+    "设备指纹",
+    "反欺诈风控",
+    "信贷评分"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": []
+  },
+  {
+   "id": "com.geetest",
+   "name": "极验（Geetest 验证码）",
+   "vendor": "武汉极意网络",
+   "category": "风控安全",
+   "platforms": [
+    "android",
+    "ios",
+    "miniapp"
+   ],
+   "packages": [
+    "com.geetest"
+   ],
+   "classes": [
+    "com.geetest.captcha.GTCaptcha4Client",
+    "com.geetest.sdk.Geetest"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（Android ID/机型）",
+    "传感器与触摸行为（人机识别）",
+    "网络状态与 IP"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.ACCESS_WIFI_STATE"
+   ],
+   "purposes": [
+    "行为验证码",
+    "人机识别"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": [
+    "GeetestSDK"
+   ]
+  },
+  {
+   "id": "com.ishumei",
+   "name": "数美科技（SmAntiFraud）",
+   "vendor": "数美科技",
+   "category": "风控安全",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.ishumei.smantifraud",
+    "com.ishumei"
+   ],
+   "classes": [
+    "com.ishumei.smantifraud.SmAntiFraud"
+   ],
+   "assets": [],
+   "so": [
+    "libsmsdk.so"
+   ],
+   "collects": [
+    "设备信息（IMEI/Android ID/OAID/MAC）",
+    "应用安装列表",
+    "传感器数据",
+    "位置信息（可选）",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.QUERY_ALL_PACKAGES"
+   ],
+   "purposes": [
+    "设备指纹",
+    "内容风控",
+    "反欺诈"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.8,
+   "frameworks": [
+    "SmAntiFraud"
+   ]
+  },
+  {
+   "id": "com.dingxiang",
+   "name": "顶象（Dingxiang 风控）",
+   "vendor": "顶象技术",
+   "category": "风控安全",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.dingxiang.mob",
+    "com.dingxiang"
+   ],
+   "classes": [
+    "com.dingxiang.mob.DxRiskSDK"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（IMEI/Android ID）",
+    "应用安装列表",
+    "传感器数据",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "设备指纹",
+    "业务风控"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "顶象 SDK 包名在项目间存在差异（com.dingxiang / com.dingxiang.mob），按前缀收录，置信度中等。",
+   "confidence": 0.6,
+   "frameworks": []
+  },
+  {
+   "id": "com.tencent.captcha",
+   "name": "腾讯验证码（TCaptcha）",
+   "vendor": "腾讯",
+   "category": "风控安全",
+   "platforms": [
+    "android",
+    "ios",
+    "miniapp"
+   ],
+   "packages": [
+    "com.tencent.captcha"
+   ],
+   "classes": [
+    "com.tencent.captcha.CaptchaClient"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（Android ID）",
+    "触摸与传感器行为",
+    "网络状态与 IP"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "行为验证码"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.75,
+   "frameworks": []
+  },
+  {
+   "id": "com.megvii",
+   "name": "Face++ / 旷视（人脸识别）",
+   "vendor": "旷视科技（Megvii）",
+   "category": "风控安全",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.megvii"
+   ],
+   "classes": [
+    "com.megvii.meglive_sdk.listener.DetectCallback",
+    "com.megvii.facepp.sdk.Facepp"
+   ],
+   "assets": [],
+   "so": [
+    "libmeglive.so",
+    "libmegface-new.so"
+   ],
+   "collects": [
+    "人脸图像与活体检测数据",
+    "摄像头画面",
+    "设备信息（Android ID/机型）",
+    "存储文件（模型与缓存）"
+   ],
+   "permissions": [
+    "android.permission.CAMERA",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "android.permission.READ_PHONE_STATE"
+   ],
+   "purposes": [
+    "人脸核身",
+    "活体检测"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": [
+    "MegLiveStill"
+   ]
+  },
+  {
+   "id": "com.sensetime",
+   "name": "商汤科技（SenseTime 人脸/OCR）",
+   "vendor": "商汤科技",
+   "category": "风控安全",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.sensetime"
+   ],
+   "classes": [
+    "com.sensetime.senseid.sdk.liveness.interactive.InteractiveLiveness"
+   ],
+   "assets": [],
+   "so": [
+    "libst_mobile.so"
+   ],
+   "collects": [
+    "人脸图像与活体数据",
+    "摄像头画面",
+    "设备信息（用于授权绑定）"
+   ],
+   "permissions": [
+    "android.permission.CAMERA",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "android.permission.READ_PHONE_STATE"
+   ],
+   "purposes": [
+    "人脸核身",
+    "活体检测",
+    "OCR 识别"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.8,
+   "frameworks": [
+    "SenseID"
+   ]
+  },
+  {
+   "id": "com.tencent.youtu",
+   "name": "腾讯优图（人脸核身）",
+   "vendor": "腾讯",
+   "category": "风控安全",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.tencent.youtu"
+   ],
+   "classes": [
+    "com.tencent.youtu.ytagreflectlivecheck.YTAGReflectLiveCheckInterface"
+   ],
+   "assets": [],
+   "so": [
+    "libYTAGReflectLiveCheck.so",
+    "libyoutu.so"
+   ],
+   "collects": [
+    "人脸图像与活体数据",
+    "摄像头画面",
+    "设备信息"
+   ],
+   "permissions": [
+    "android.permission.CAMERA",
+    "android.permission.WRITE_EXTERNAL_STORAGE"
+   ],
+   "purposes": [
+    "人脸核身",
+    "活体检测"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.8,
+   "frameworks": []
+  },
+  {
+   "id": "com.alibaba.security",
+   "name": "阿里云实人认证（RealID）",
+   "vendor": "阿里云",
+   "category": "风控安全",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.alibaba.security",
+    "com.alibaba.security.biometrics"
+   ],
+   "classes": [
+    "com.alibaba.security.biometrics.service.model.params.ALBiometricsParams",
+    "com.alibaba.security.rp.RPSecurityManager"
+   ],
+   "assets": [],
+   "so": [
+    "libaliyunaf.so"
+   ],
+   "collects": [
+    "人脸图像与活体数据",
+    "身份证件 OCR 信息",
+    "设备信息（IMEI/Android ID）",
+    "摄像头画面"
+   ],
+   "permissions": [
+    "android.permission.CAMERA",
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.WRITE_EXTERNAL_STORAGE"
+   ],
+   "purposes": [
+    "实名认证",
+    "人脸核身"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.8,
+   "frameworks": []
+  },
+  {
+   "id": "com.netease.nis",
+   "name": "网易易盾（风控/加固）",
+   "vendor": "网易",
+   "category": "风控安全",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.netease.nis"
+   ],
+   "classes": [
+    "com.netease.nis.wrapper.MyApplication",
+    "com.netease.nis.sdkwrapper.Utils"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（IMEI/Android ID）",
+    "应用安装列表",
+    "传感器数据",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "设备指纹",
+    "验证码",
+    "应用加固"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.75,
+   "frameworks": []
+  },
+  {
+   "id": "com.iflytek",
+   "name": "科大讯飞语音（语音识别/合成）",
+   "vendor": "科大讯飞",
+   "category": "其他",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.iflytek",
+    "com.iflytek.cloud"
+   ],
+   "classes": [
+    "com.iflytek.cloud.SpeechUtility",
+    "com.iflytek.cloud.RecognizerListener"
+   ],
+   "assets": [],
+   "so": [
+    "libmsc.so"
+   ],
+   "collects": [
+    "麦克风音频（语音识别）",
+    "设备信息（IMEI/Android ID）",
+    "应用安装列表",
+    "位置信息（可选）",
+    "存储文件（语音模型/日志）"
+   ],
+   "permissions": [
+    "android.permission.RECORD_AUDIO",
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "语音识别",
+    "语音合成",
+    "声纹"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.9,
+   "frameworks": [
+    "IFlySpeechRecognizer"
+   ]
+  },
+  {
+   "id": "com.baidu.speech",
+   "name": "百度语音（识别/合成）",
+   "vendor": "百度",
+   "category": "其他",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.baidu.speech",
+    "com.baidu.tts"
+   ],
+   "classes": [
+    "com.baidu.speech.EventManager",
+    "com.baidu.tts.client.SpeechSynthesizer"
+   ],
+   "assets": [],
+   "so": [
+    "libBaiduSpeechSDK.so"
+   ],
+   "collects": [
+    "麦克风音频",
+    "设备信息（IMEI/Android ID）",
+    "存储文件（离线模型）"
+   ],
+   "permissions": [
+    "android.permission.RECORD_AUDIO",
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.WRITE_EXTERNAL_STORAGE"
+   ],
+   "purposes": [
+    "语音识别",
+    "语音合成"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": [
+    "BDSpeechSDK"
+   ]
+  },
+  {
+   "id": "com.tencent.imsdk",
+   "name": "腾讯云 IM（IMSDK / TIM）",
+   "vendor": "腾讯云",
+   "category": "即时通讯",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.tencent.imsdk",
+    "com.tencent.qcloud.tim"
+   ],
+   "classes": [
+    "com.tencent.imsdk.v2.V2TIMManager",
+    "com.tencent.imsdk.TIMManager"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "账号信息（userID/昵称/头像）",
+    "聊天消息与图片",
+    "设备信息（机型/系统版本）",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "android.permission.CAMERA",
+    "android.permission.RECORD_AUDIO"
+   ],
+   "purposes": [
+    "即时通讯",
+    "聊天客服"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": [
+    "TXIMSDK"
+   ]
+  },
+  {
+   "id": "io.rong",
+   "name": "融云（RongCloud IM）",
+   "vendor": "融云",
+   "category": "即时通讯",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "io.rong"
+   ],
+   "classes": [
+    "io.rong.imkit.RongIM",
+    "io.rong.imlib.RongIMClient"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "账号信息（userId/昵称/头像）",
+    "聊天消息与图片",
+    "设备信息（机型/系统版本）",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.CAMERA"
+   ],
+   "purposes": [
+    "即时通讯",
+    "客服会话"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": [
+    "RongIMLib"
+   ]
+  },
+  {
+   "id": "com.hyphenate",
+   "name": "环信（Easemob IM）",
+   "vendor": "环信",
+   "category": "即时通讯",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.hyphenate"
+   ],
+   "classes": [
+    "com.hyphenate.chat.EMClient"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "账号信息（username/昵称）",
+    "聊天消息与附件",
+    "设备信息",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.CAMERA"
+   ],
+   "purposes": [
+    "即时通讯",
+    "在线客服"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": []
+  },
+  {
+   "id": "com.netease.nim",
+   "name": "网易云信（NIM）",
+   "vendor": "网易",
+   "category": "即时通讯",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.netease.nimlib"
+   ],
+   "classes": [
+    "com.netease.nimlib.sdk.NIMClient"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "账号信息（accid/昵称）",
+    "聊天消息与附件",
+    "设备信息",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.CAMERA"
+   ],
+   "purposes": [
+    "即时通讯",
+    "音视频通话"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": [
+    "NIMSDK"
+   ]
+  },
+  {
+   "id": "com.ezviz",
+   "name": "萤石云（海康威视）",
+   "vendor": "海康威视",
+   "category": "其他",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.ezviz",
+    "com.hikvision"
+   ],
+   "classes": [
+    "com.ezviz.sdk.configwifi.EZConfigWifiInfo",
+    "com.ezviz.sdk.login.Auth"
+   ],
+   "assets": [],
+   "so": [
+    "libezstreamsdk.so"
+   ],
+   "collects": [
+    "摄像头实时画面与录像",
+    "设备序列号与 Wi-Fi 信息",
+    "账号信息",
+    "位置信息（可选）",
+    "存储文件（录像/截图）"
+   ],
+   "permissions": [
+    "android.permission.CAMERA",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_WIFI_STATE",
+    "android.permission.RECORD_AUDIO"
+   ],
+   "purposes": [
+    "智能家居摄像头",
+    "视频监控"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.7,
+   "frameworks": []
+  },
+  {
+   "id": "com.lechange",
+   "name": "乐橙（大华股份）",
+   "vendor": "大华股份",
+   "category": "其他",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.lechange",
+    "com.imou",
+    "com.dahua"
+   ],
+   "classes": [
+    "com.lechange.opensdk.api.LCOpenSDK_Api"
+   ],
+   "assets": [],
+   "so": [
+    "libLeChangeSDK.so"
+   ],
+   "collects": [
+    "摄像头实时画面与录像",
+    "设备序列号与 Wi-Fi 信息",
+    "账号信息",
+    "存储文件"
+   ],
+   "permissions": [
+    "android.permission.CAMERA",
+    "android.permission.ACCESS_WIFI_STATE",
+    "android.permission.RECORD_AUDIO"
+   ],
+   "purposes": [
+    "智能家居摄像头",
+    "视频监控"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.6,
+   "frameworks": []
+  },
+  {
+   "id": "com.secneo",
+   "name": "梆梆加固（SecNeo）",
+   "vendor": "梆梆安全",
+   "category": "应用加固",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.secneo.apkwrapper",
+    "com.secneo"
+   ],
+   "classes": [
+    "com.secneo.apkwrapper.AW",
+    "com.secneo.apkwrapper.ApplicationWrapper"
+   ],
+   "assets": [],
+   "so": [
+    "libsecexe.so",
+    "libsecmain.so"
+   ],
+   "collects": [
+    "应用自身代码与资源（壳保护）",
+    "设备信息（用于反调试）"
+   ],
+   "permissions": [],
+   "purposes": [
+    "应用加固",
+    "反编译保护"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "加固壳本身不做业务采集，但会改变 Applicaion 入口，影响静态分析与权限归因。",
+   "confidence": 0.8,
+   "frameworks": []
+  },
+  {
+   "id": "com.qihoo.util",
+   "name": "360 加固保",
+   "vendor": "360 / 奇虎",
+   "category": "应用加固",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.qihoo.util",
+    "com.stub.StubApp"
+   ],
+   "classes": [
+    "com.qihoo.util.StubApp",
+    "com.stub.StubApp"
+   ],
+   "assets": [],
+   "so": [
+    "libjiagu.so",
+    "libjiagu_art.so"
+   ],
+   "collects": [
+    "应用自身代码与资源（壳保护）"
+   ],
+   "permissions": [],
+   "purposes": [
+    "应用加固"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.8,
+   "frameworks": []
+  },
+  {
+   "id": "com.tencent.legu",
+   "name": "腾讯乐固（加固）",
+   "vendor": "腾讯",
+   "category": "应用加固",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.tencent.StubShell"
+   ],
+   "classes": [
+    "com.tencent.StubShell.TxAppEntry"
+   ],
+   "assets": [],
+   "so": [
+    "libshella.so",
+    "libshellx.so"
+   ],
+   "collects": [
+    "应用自身代码与资源（壳保护）"
+   ],
+   "permissions": [],
+   "purposes": [
+    "应用加固"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.7,
+   "frameworks": []
+  },
+  {
+   "id": "com.ijiami",
+   "name": "爱加密（加固）",
+   "vendor": "爱加密",
+   "category": "应用加固",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.shell",
+    "com.ijiami"
+   ],
+   "classes": [
+    "com.shell.SuperApplication",
+    "s.h.e.l.l.S"
+   ],
+   "assets": [],
+   "so": [
+    "libexec.so",
+    "libexecmain.so"
+   ],
+   "collects": [
+    "应用自身代码与资源（壳保护）"
+   ],
+   "permissions": [],
+   "purposes": [
+    "应用加固"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "爱加密壳的类名特征为 s.h.e.l.l.*，包名前缀 com.shell 可能与其他库冲突，需结合 so 复核。",
+   "confidence": 0.6,
+   "frameworks": []
+  },
+  {
+   "id": "com.alibaba.utdid",
+   "name": "阿里云 UT / utdid 设备标识",
+   "vendor": "阿里云",
+   "category": "其他",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.taobao.utdid2",
+    "com.ut.device"
+   ],
+   "classes": [
+    "com.taobao.utdid2.device.UtDid4AllBean",
+    "com.ut.device.UTDevice"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备标识（UTDID，跨应用持久化）",
+    "设备信息（IMEI/Android ID/MAC）"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_WIFI_STATE"
+   ],
+   "purposes": [
+    "设备唯一标识生成",
+    "跨应用追踪"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "UTDID 可在同厂商 SDK 间共享设备标识，属跨应用追踪风险点。",
+   "confidence": 0.7,
+   "frameworks": []
+  },
+  {
+   "id": "org.apache.cordova",
+   "name": "Apache Cordova（混合应用框架）",
+   "vendor": "Apache 基金会",
+   "category": "其他",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "org.apache.cordova"
+   ],
+   "classes": [
+    "org.apache.cordova.CordovaActivity",
+    "org.apache.cordova.CordovaPlugin"
+   ],
+   "assets": [
+    "www/cordova.js",
+    "cordova_plugins.js"
+   ],
+   "so": [],
+   "collects": [
+    "无（框架本身不采集）",
+    "插件可能采集：相机/定位/通讯录/文件"
+   ],
+   "permissions": [],
+   "purposes": [
+    "WebView 混合开发框架"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "框架本身不采集个人信息，实际采集取决于所装插件（如 cordova-plugin-camera/geolocation）。",
+   "confidence": 0.85,
+   "frameworks": [
+    "Cordova"
+   ]
+  },
+  {
+   "id": "com.getcapacitor",
+   "name": "Capacitor（混合应用框架）",
+   "vendor": "Ionic",
+   "category": "其他",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.getcapacitor"
+   ],
+   "classes": [
+    "com.getcapacitor.BridgeActivity",
+    "com.getcapacitor.Plugin"
+   ],
+   "assets": [
+    "capacitor.config.json"
+   ],
+   "so": [],
+   "collects": [
+    "无（框架本身不采集）",
+    "插件可能采集：相机/定位/文件"
+   ],
+   "permissions": [],
+   "purposes": [
+    "WebView 混合开发框架"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": [
+    "Capacitor"
+   ]
+  },
+  {
+   "id": "com.facebook.react",
+   "name": "React Native（JSC / Hermes 引擎）",
+   "vendor": "Meta / 开源",
+   "category": "其他",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.facebook.react",
+    "com.facebook.hermes",
+    "com.facebook.soloader"
+   ],
+   "classes": [
+    "com.facebook.react.ReactActivity",
+    "com.facebook.react.bridge.ReactContext"
+   ],
+   "assets": [],
+   "so": [
+    "libhermes.so",
+    "libjsc.so",
+    "libreactnativejni.so"
+   ],
+   "collects": [
+    "无（框架本身不采集）",
+    "设备信息（崩溃与 ANR 上报，若接入）"
+   ],
+   "permissions": [],
+   "purposes": [
+    "跨平台开发框架"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "命中说明是 RN 应用，静态扫描需进一步解包 index.android.bundle 才能看到业务逻辑。",
+   "confidence": 0.85,
+   "frameworks": [
+    "React",
+    "hermes"
+   ]
+  },
+  {
+   "id": "io.flutter",
+   "name": "Flutter 引擎",
+   "vendor": "Google / 开源",
+   "category": "其他",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "io.flutter"
+   ],
+   "classes": [
+    "io.flutter.embedding.android.FlutterActivity",
+    "io.flutter.app.FlutterApplication"
+   ],
+   "assets": [
+    "flutter_assets/AssetManifest.json",
+    "kernel_blob.bin"
+   ],
+   "so": [
+    "libflutter.so"
+   ],
+   "collects": [
+    "无（框架本身不采集）"
+   ],
+   "permissions": [],
+   "purposes": [
+    "跨平台开发框架"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "Dart 业务逻辑在 libapp.so 中，需专用工具分析，常规 Java 层扫描看不到采集行为。",
+   "confidence": 0.9,
+   "frameworks": [
+    "Flutter"
+   ]
+  },
+  {
+   "id": "com.qiyukf",
+   "name": "网易七鱼客服",
+   "vendor": "网易",
+   "category": "客服",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.qiyukf"
+   ],
+   "classes": [
+    "com.qiyukf.unicorn.api.Unicorn",
+    "com.qiyukf.unicorn.ui.activity.ServiceMessageActivity"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "会话消息与图片",
+    "账号信息（昵称/手机号，由业务传入）",
+    "设备信息（机型/系统版本）",
+    "网络状态",
+    "存储文件（会话缓存）"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.CAMERA",
+    "android.permission.WRITE_EXTERNAL_STORAGE"
+   ],
+   "purposes": [
+    "在线客服",
+    "工单与机器人会话"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.85,
+   "frameworks": [
+    "QYSDK"
+   ]
+  },
+  {
+   "id": "com.sobot",
+   "name": "智齿客服（Sobot）",
+   "vendor": "智齿科技",
+   "category": "客服",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.sobot.chat",
+    "com.sobot"
+   ],
+   "classes": [
+    "com.sobot.chat.SobotApi",
+    "com.sobot.chat.api.ZhiChiApi"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "会话消息与图片",
+    "账号信息（客户 ID/手机号）",
+    "设备信息（机型/系统版本）",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.CAMERA"
+   ],
+   "purposes": [
+    "在线客服",
+    "智能机器人"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.8,
+   "frameworks": [
+    "SobotSDK"
+   ]
+  },
+  {
+   "id": "com.meiqia",
+   "name": "美洽客服（Meiqia）",
+   "vendor": "美洽",
+   "category": "客服",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.meiqia.meiqiasdk",
+    "com.meiqia"
+   ],
+   "classes": [
+    "com.meiqia.core.MeiQiaManager",
+    "com.meiqia.meiqiasdk.util.MQConfig"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "会话消息与图片",
+    "账号信息（客户 ID）",
+    "设备信息（机型/系统版本）",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.CAMERA"
+   ],
+   "purposes": [
+    "在线客服"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.8,
+   "frameworks": [
+    "MeiqiaSDK"
+   ]
+  },
+  {
+   "id": "com.jd.kepler",
+   "name": "京东开普勒（电商 SDK）",
+   "vendor": "京东",
+   "category": "其他",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.kepler.jd",
+    "com.jd.kepler"
+   ],
+   "classes": [
+    "com.kepler.jd.Listener.OpenAppAction",
+    "com.kepler.jd.sdk.KeplerApi"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "京东账号信息（若授权登录）",
+    "设备信息（IMEI/Android ID）",
+    "应用安装列表（判断京东 App 是否安装）",
+    "浏览与交易行为"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.QUERY_ALL_PACKAGES",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "电商导购",
+    "唤起京东 App"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.75,
+   "frameworks": []
+  },
+  {
+   "id": "com.alimama",
+   "name": "阿里妈妈（淘宝客/联盟广告）",
+   "vendor": "阿里巴巴",
+   "category": "广告营销",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.alimama.union",
+    "com.alimama.mobile"
+   ],
+   "classes": [
+    "com.alimama.union.app.aalogin.model.User",
+    "com.alimama.mobile.sdk.config.MunionSdk"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（IMEI/OAID/Android ID）",
+    "应用安装列表（判断淘宝/支付宝是否安装）",
+    "广告点击与转化数据",
+    "剪贴板（淘口令）"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.QUERY_ALL_PACKAGES",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "电商广告投放",
+    "淘客分佣"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "阿里妈妈联盟 SDK 的包名随版本变化较大（com.alimama.union / com.alimama.mobile），按前缀收录，置信度中等。",
+   "confidence": 0.5,
+   "frameworks": []
+  },
+  {
+   "id": "com.reyun",
+   "name": "热云数据（TrackingIO）",
+   "vendor": "热云数据",
+   "category": "统计分析",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.reyun.tracking",
+    "com.reyun"
+   ],
+   "classes": [
+    "com.reyun.tracking.TrackingIO"
+   ],
+   "assets": [],
+   "so": [],
+   "collects": [
+    "设备信息（IMEI/Android ID/OAID/IDFA）",
+    "应用安装列表",
+    "安装与激活归因",
+    "IP 地址"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "广告效果监测",
+    "安装归因"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.75,
+   "frameworks": [
+    "TrackingIO"
+   ]
+  },
+  {
+   "id": "com.shuzilm",
+   "name": "数盟（设备指纹）",
+   "vendor": "数盟网络",
+   "category": "风控安全",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.shuzilm.core",
+    "com.shuzilm"
+   ],
+   "classes": [
+    "com.shuzilm.core.Main"
+   ],
+   "assets": [],
+   "so": [
+    "libdu.so"
+   ],
+   "collects": [
+    "设备信息（IMEI/Android ID/MAC）",
+    "应用安装列表",
+    "传感器数据（设备指纹）",
+    "网络状态"
+   ],
+   "permissions": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_WIFI_STATE",
+    "android.permission.QUERY_ALL_PACKAGES"
+   ],
+   "purposes": [
+    "设备指纹",
+    "反刷量"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "数盟 SDK 以 so 形式为主，Java 层仅少量壳类，静态命中率不稳定。",
+   "confidence": 0.6,
+   "frameworks": []
+  },
+  {
+   "id": "com.cmcc",
+   "name": "中国移动（com.cmcc 命名空间 / 移动认证组件）",
+   "vendor": "中国移动",
+   "category": "登录分享",
+   "platforms": [
+    "android"
+   ],
+   "packages": [
+    "com.cmcc"
+   ],
+   "classes": [
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "assets": [
+    "本机号码认证",
+    "中国移动生态唤起"
+   ],
+   "so": [],
+   "collects": [
+    "本机手机号码（若为认证组件）",
+    "SIM 卡与运营商信息",
+    "设备信息"
+   ],
+   "permissions": [],
+   "purposes": [],
+   "sdkType": "第三方SDK",
+   "notes": "com.cmcc 是中国移动的通用命名空间，既包含一键登录/认证组件，也可能是中国移动自家 App 的包名（如营业厅、和彩云）。命中后必须结合类名与 so 判断是 SDK 还是仅做 App 唤起，否则易误报。",
+   "confidence": 0.35,
+   "frameworks": []
+  },
+  {
+   "id": "com.qq.map.wx",
+   "name": "腾讯位置服务小程序 SDK",
+   "vendor": "腾讯",
+   "category": "地图定位",
+   "platforms": [
+    "miniapp"
+   ],
+   "packages": [],
+   "classes": [
+    "QQMapWX"
+   ],
+   "assets": [
+    "qqmap-wx-jssdk.js",
+    "qqmap-wx-jssdk.min.js"
+   ],
+   "so": [],
+   "collects": [
+    "位置信息（经纬度/地址）",
+    "设备信息（微信基础库/网络类型）",
+    "周边 POI 检索关键词"
+   ],
+   "permissions": [
+    "scope.userLocation"
+   ],
+   "purposes": [
+    "小程序内地图选点",
+    "逆地址解析",
+    "周边检索"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "小程序无 APK 包名，按 wxapkg 内的 js 文件名与前缀对象 QQMapWX 识别。",
+   "confidence": 0.85,
+   "frameworks": []
+  },
+  {
+   "id": "com.aladdin.miniapp",
+   "name": "阿拉丁小程序统计",
+   "vendor": "阿拉丁",
+   "category": "统计分析",
+   "platforms": [
+    "miniapp"
+   ],
+   "packages": [],
+   "classes": [
+    "aldStat"
+   ],
+   "assets": [
+    "ald-stat.js",
+    "ald-stat.min.js"
+   ],
+   "so": [],
+   "collects": [
+    "小程序页面访问与停留",
+    "用户 openid（由开发者传入）",
+    "设备与微信版本信息",
+    "分享与场景值"
+   ],
+   "permissions": [],
+   "purposes": [
+    "小程序流量统计",
+    "渠道分析"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.8,
+   "frameworks": []
+  },
+  {
+   "id": "com.sensorsdata.miniapp",
+   "name": "神策数据小程序 SDK",
+   "vendor": "神策网络科技",
+   "category": "统计分析",
+   "platforms": [
+    "miniapp"
+   ],
+   "packages": [],
+   "classes": [
+    "sensors",
+    "sa"
+   ],
+   "assets": [
+    "sensorsdata.min.js",
+    "sensorsdata.es6.min.js",
+    "sensorsdata.custom.min.js"
+   ],
+   "so": [],
+   "collects": [
+    "小程序页面与点击事件",
+    "用户标识（匿名 ID/openid）",
+    "设备与微信版本信息"
+   ],
+   "permissions": [],
+   "purposes": [
+    "小程序用户行为分析"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "",
+   "confidence": 0.8,
+   "frameworks": []
+  },
+  {
+   "id": "com.alibaba.livecloud",
+   "name": "阿里云直播推流（AlivcLivePusher）",
+   "vendor": "阿里云",
+   "category": "直播",
+   "platforms": [
+    "android",
+    "ios"
+   ],
+   "packages": [
+    "com.alibaba.livecloud",
+    "com.aliyun.alivc"
+   ],
+   "classes": [
+    "com.alibaba.livecloud.pusher.AlivcLivePusher"
+   ],
+   "assets": [],
+   "so": [
+    "libalivc-live-pusher.so"
+   ],
+   "collects": [
+    "摄像头画面与麦克风音频",
+    "设备信息（机型/系统版本）",
+    "网络状态与推流质量数据"
+   ],
+   "permissions": [
+    "android.permission.CAMERA",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.ACCESS_NETWORK_STATE"
+   ],
+   "purposes": [
+    "直播推流"
+   ],
+   "sdkType": "第三方SDK",
+   "notes": "包名前缀 com.alibaba.livecloud 为阿里云直播推流 SDK 的经典命名空间，新版可能迁到 com.aliyun.alivc，两条都收录。",
+   "confidence": 0.6,
+   "frameworks": []
+  }
+ ]
+}

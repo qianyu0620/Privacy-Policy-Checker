@@ -1,0 +1,124 @@
+"""DEX 常量池扫描 —— 只提取「类名前缀」，不做反编译。
+
+目标很窄：从 classes*.dex 里捞出「这个包里到底存在哪些第三方包」，
+用于和 SDK 指纹库比对。不需要指令流、不需要方法体，因此不去解析
+DEX 的 header / string_ids / class_defs（那要处理混淆、多 dex、奇偶版本），
+而是直接在字节流里扫 `Lpackage/Class;` 形式的类型描述符。
+
+为什么这么干：
+  * DEX 里所有类名都以 MUTF-8 明文存在 string data 段，扫字节就能拿到；
+  * 混淆过的 App 也没法藏住「com.umeng.analytics」这种被 SDK 内部硬引用
+    的类路径（反射调用除外，那种本来也就检测不到）；
+  * 一次全量解析需要几十毫秒并且要为每个 dex 建索引，而按块流式扫描
+    65MB 的 dex 只要 0.28s，内存恒定。
+
+安全边界：只读、流式、单文件上限由 limits 控制，不执行代码。
+"""
+from __future__ import annotations
+
+import re
+import zipfile
+from typing import Dict, Iterable, List, Set, Tuple
+
+# 类型描述符：L + 若干 package/Class 段 + ;
+# 段字符集按 DEX 规范收紧到字母/数字/_/$，避免把 base64 之类误当类名。
+_TYPE_DESC = re.compile(rb"L([A-Za-z][A-Za-z0-9_$]*(?:/[A-Za-z0-9_$]+){1,14});")
+
+# 单块读取大小：兼顾速度与内存；尾部 4KB 重叠，防止类名被切在块边界。
+_CHUNK = 8 * 1024 * 1024
+_OVERLAP = 4096
+
+# 明显属于系统/标准库的前缀，报告里列出来没意义（但保留计数供调试）。
+_NOISE_PREFIXES = (
+    "android/", "androidx/", "java/", "javax/", "kotlin/", "kotlinx/",
+    "dalvik/", "org/json/", "org/xml/", "org/w3c/", "sun/", "jdk/",
+    "com/android/", "org/apache/", "org/intellij/", "org/jetbrains/",
+)
+
+
+def _is_noise(prefix: str) -> bool:
+    return prefix.startswith(_NOISE_PREFIXES)
+
+
+def scan_dex_stream(chunks: Iterable[bytes], seg_len: int = 2,
+                    keep_noise: bool = False) -> Dict[str, int]:
+    """流式扫描 DEX 字节，返回 {包名前缀: 出现次数}。
+
+    seg_len 决定取类名前面几段作为「包」：
+      2 → com/umeng            （第三方 SDK 识别的粒度，推荐）
+      3 → com/umeng/analytics  （更细，噪声也更多）
+    """
+    counts: Dict[str, int] = {}
+    carry = b""
+    for chunk in chunks:
+        if not chunk:
+            continue
+        buf = carry + chunk if carry else chunk
+        cut = max(0, len(buf) - _OVERLAP)
+        scan = buf[:cut] if cut else buf
+        for m in _TYPE_DESC.finditer(scan):
+            desc = m.group(1).decode("ascii", "replace")
+            parts = desc.split("/")
+            prefix = "/".join(parts[:seg_len])
+            if not keep_noise and _is_noise(prefix):
+                continue
+            counts[prefix] = counts.get(prefix, 0) + 1
+        carry = buf[cut:]
+    return counts
+
+
+def scan_dex_file(path: str, seg_len: int = 2, keep_noise: bool = False) -> Dict[str, int]:
+    def _reader():
+        with open(path, "rb") as f:
+            while True:
+                b = f.read(_CHUNK)
+                if not b:
+                    return
+                yield b
+    return scan_dex_stream(_reader(), seg_len=seg_len, keep_noise=keep_noise)
+
+
+def scan_apk_dex(zf: zipfile.ZipFile, max_dex_bytes: int = 80 * 1024 * 1024,
+                 seg_len: int = 2, keep_noise: bool = False) -> Tuple[Dict[str, int], List[str], int]:
+    """扫描 APK 内所有 dex（含 split 的 classes2.dex、assets 下的动态 dex）。
+
+    返回 (前缀计数, 已扫描文件列表, 跳过的字节总量)。
+    超大 dex（加固/加固壳内嵌）不读入内存，直接跳过并如实报告，
+    免得一次分析把进程内存打满。
+    """
+    counts: Dict[str, int] = {}
+    scanned: List[str] = []
+    skipped = 0
+    for info in zf.infolist():
+        name = info.filename
+        if not name.endswith(".dex"):
+            continue
+        if info.file_size > max_dex_bytes:
+            skipped += info.file_size
+            continue
+        try:
+            with zf.open(info) as f:
+                def _reader(handle=f):
+                    while True:
+                        b = handle.read(_CHUNK)
+                        if not b:
+                            return
+                        yield b
+                part = scan_dex_stream(_reader(), seg_len=seg_len, keep_noise=keep_noise)
+        except (zipfile.BadZipFile, RuntimeError, OSError):
+            continue
+        for k, v in part.items():
+            counts[k] = counts.get(k, 0) + v
+        scanned.append(name)
+    return counts, scanned, skipped
+
+
+def packages_from_counts(counts: Dict[str, int], limit: int = 400) -> List[str]:
+    """把 `com/umeng` 形态的前缀转成 `com.umeng`，按出现次数降序返回。"""
+    items = []
+    for prefix, n in counts.items():
+        if not prefix:
+            continue
+        items.append((prefix.replace("/", "."), n))
+    items.sort(key=lambda kv: (-kv[1], kv[0]))
+    return [name for name, _ in items[:limit]]

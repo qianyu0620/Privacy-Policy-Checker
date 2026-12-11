@@ -47,7 +47,15 @@ from privacy_compliance.providers import PROVIDERS  # noqa: E402  （复用插�
 WEB_DIR = os.path.join(HERE, "static")
 DEFAULT_OUT = os.path.join(os.path.expanduser("~"), ".privacy-compliance", "out")
 
-MAX_BODY = 64 * 1024 * 1024  # 64MB：够放下任意长度的 docx 政策
+# 64MB 足够放任意长度的 docx 政策正文。
+# 但包解析不能走这个上限：安装包要 base64 后传输，体积涨 4/3，
+# 一个 50MB 的 APK 就是 67MB 请求体 —— 正好卡在这条线上被拒，
+# 而拒绝发生在读 body 之前（直接断开连接），前端只能看到网络错误。
+# 所以 /api/artifact/parse 单独放宽，见 ARTIFACT_MAX_BODY 与 _read_json 的参数。
+MAX_BODY = 64 * 1024 * 1024
+# 与前端 BETA_MAX（200MiB 原文件）对齐：200MiB 原文件 → base64 约 267MB。
+# 留到 300MB，超过仍拒（不静默截断）。
+ARTIFACT_MAX_BODY = 300 * 1024 * 1024
 ALLOWED_UPLOAD_EXT = (".docx", ".pdf", ".txt", ".md")
 
 
@@ -96,12 +104,32 @@ class Handler(BaseHTTPRequestHandler):
     def _error(self, message, status=400, detail=None):
         self._json({"ok": False, "error": message, "detail": detail}, status)
 
-    def _read_json(self):
+    def _discard(self, length):
+        """把 length 字节从连接上读掉扔掉，避免回错时客户端撞上 Broken pipe。"""
+        left = length
+        while left > 0:
+            chunk = self.rfile.read(min(left, 1 << 16))
+            if not chunk:
+                break
+            left -= len(chunk)
+
+    def _read_json(self, limit=None):
+        """读并解析请求体。limit 用于需要更大体积的路由（如安装包解析）。"""
+        cap = MAX_BODY if limit is None else limit
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
             return {}
-        if length > MAX_BODY:
-            raise ValueError("请求体过大（%d 字节），拒绝处理" % length)
+        if length > cap:
+            # 必须先把 body 读掉再回错。直接 raise 会在客户端还在 sendall 时
+            # 关掉连接，浏览器只看到 "Failed to fetch"/Broken pipe，
+            # 我们精心写好的提示一个字都传不到用户眼前。
+            # 分块丢弃，不累计到内存（length 可以声明成任意大的数）。
+            self._discard(length)
+            raise ValueError(
+                "请求体过大（%.1fMB），本接口上限 %.0fMB。"
+                "安装包会 base64 后传输，体积约为原文件的 1.33 倍，"
+                "请换小一点的包或先精简包内容再试。"
+                % (length / 1048576.0, cap / 1048576.0))
         raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
 
@@ -120,6 +148,9 @@ class Handler(BaseHTTPRequestHandler):
             self._route_post()
         except json.JSONDecodeError as exc:
             self._error("请求不是合法 JSON：" + str(exc), 400)
+        except ValueError as exc:
+            # 体积超限、必填字段缺失等都在这里：是调用方的问题，不是服务端崩了
+            self._error(str(exc), 400)
         except FileNotFoundError as exc:
             self._error(str(exc), 404)
         except PermissionError as exc:
@@ -135,6 +166,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(privacy_cli.cmd_health({"outDir": OUT_DIR}))
         if path == "/api/probe":
             return self._json(privacy_cli.cmd_probe({}))
+        if path == "/api/beta":
+            return self._json(privacy_cli.cmd_beta({}))
         if path == "/api/projects":
             # ?id=xxx 取单个项目，不带 id 就是列表（两种宿主同一套 URL）
             pid = (parse_qs(urlparse(self.path).query).get("id") or [""])[0].strip()
@@ -159,11 +192,23 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/api/analyze", "/api/export", "/api/policy", "/api/upload"):
             req = self._read_json()
             return self._handle_command(path[len("/api/"):], req)
+        if path == "/api/artifact/parse":
+            # Beta 包解析。开关状态在命令内部判定，路由恒注册——
+            # 用户在面板里切开关立刻生效，不用重启本地服务。
+            return self._handle_artifact_parse(
+                self._read_json(limit=ARTIFACT_MAX_BODY))
         if path == "/api/fetch-url":
             # 第三方 SDK 清单网址：模型不能上网，由本机抓成纯文本再交给模型。
             return self._handle_command("fetch_url", self._read_json())
         if path == "/api/test-model":
             return self._handle_test_model(self._read_json())
+        if path == "/api/models":
+            # 拉服务商当前可用的模型，供下拉选择；拉不到会退回预置列表。
+            return self._handle_command("list_models", self._read_json())
+        if path == "/api/beta":
+            # Beta 包解析开关：读（不带 body）/ 写（带 {"enabled": bool}）。
+            # 状态在 privacy_compliance/flag.py 里落磁盘，两个宿主进程共享。
+            return self._handle_command("beta", self._read_json())
         if path in ("/api/projects", "/api/projects/save"):
             return self._handle_project_save(self._read_json())
         if path == "/api/projects/delete" or (
@@ -209,6 +254,33 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_test_model(self, req):
         """探 baseUrl + apiKey + model 是否连通（实现见 privacy_cli.cmd_test_model）。"""
         result = privacy_cli.cmd_test_model(req)
+        return self._json(result, 200 if result.get("ok", True) else 400)
+
+    def _handle_artifact_parse(self, req):
+        """Beta 包解析：APK / WXAPKG 只读解析，不落盘执行。
+
+        解析器在 beta_package_analysis 里，纯标准库、不联网。
+        入口先查开关：没开就回 beta-disabled，前端据此提示用户去开。
+        """
+        from privacy_compliance import flag as flag_mod
+        state = flag_mod.is_enabled()
+        if not state.get("enabled"):
+            return self._json({
+                "ok": False, "code": "beta-disabled", "enabled": False,
+                "error": "Beta 包解析未开启，请在设置里打开「Beta 包解析」开关",
+            }, 404)
+        if not (req.get("path") or req.get("dataBase64")):
+            return self._error("path 或 dataBase64 至少要给一个")
+        try:
+            result = privacy_cli.cmd_artifact_parse(req)
+        except ValueError as exc:
+            # 超限、格式不识别、文件不存在都属于用户可理解的输入问题
+            return self._json({"ok": False, "code": "parse-failed",
+                               "error": str(exc)}, 400)
+        except Exception:
+            return self._json({"ok": False, "code": "parse-failed",
+                               "error": "解析失败",
+                               "detail": traceback.format_exc()[-800:]}, 500)
         return self._json(result, 200 if result.get("ok", True) else 400)
 
     # -- 静态与下载 ------------------------------------------------------

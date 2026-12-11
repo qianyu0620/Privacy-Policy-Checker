@@ -1,0 +1,208 @@
+"""包内字节流里的「隐私政策痕迹」扫描。
+
+为什么需要这一层
+----------------
+判定「App 有没有隐私政策」这件事，静态包里其实有硬证据：如果整个包的字符串
+常量里连一处「隐私政策」字样、也没有任何指向 privacy 的 URL，那它大概率连
+入口都没有——这不是「文本写得不好」，而是 5.1.1.1「App 无隐私政策」的直接
+线索。反过来，找到了入口地址只说明**声明**存在，不能推出「可访问」「能打开」，
+那仍然要人工点。
+
+所以本模块只回答两件事：
+  * 包里是否存在隐私政策入口（字符串/URL）；
+  * 这些入口是 http 还是 https（明文入口本身就是 5.8.6.1 的风险线索）。
+
+不做结论、不做语义判断，也不把「有入口」当成合规——入口点了打不开是常见的。
+
+匹配口径
+--------
+DEX 里的字符串是 MUTF-8，中文以 UTF-8 字节出现，所以直接在字节流上搜 UTF-8
+片段即可，不必解析 string_ids（解析要处理混淆与多 dex，成本高而收益为零）。
+英文一律大小写不敏感；中文本来就是精确短语。
+
+安全边界：只读、流式、不落盘、不执行包内代码，读取量由调用方的上限控制。
+"""
+from __future__ import annotations
+
+import re
+import zipfile
+from typing import Dict, Iterable, List, Optional
+
+# 中文短语按「精确子串」匹配，英文按小写子串匹配。
+# 只放**专指短语**：`政策`/`协议`/`隐私` 这类泛词会把「隐私计算」「保密协议」全命中，
+# 用在判断「有没有隐私政策入口」上会造出假阳性（宽松档踩过完全一样的坑）。
+_POLICY_PHRASES = [
+    "隐私政策", "隐私权政策", "隐私保护政策", "个人信息保护政策",
+    "隐私政策摘要", "个人信息处理规则",
+]
+
+# 英文关键词：要求带 privacy 或 personal information，且必须像标题/链接片段
+_EN_POLICY = re.compile(
+    rb"(?:privacy[\s_-]?(?:policy|notice|statement|agreement)"
+    rb"|personal[\s_-]?information[\s_-]?(?:protection|processing|policy))",
+    re.I,
+)
+
+# 指向隐私页的 URL：域名/路径里带 privacy 才算，避免把普通隐私相关的图片路径算进来
+_URL = re.compile(rb"https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]{6,200}", re.I)
+_PRIVACY_IN_URL = re.compile(rb"privac|yinsi|personal[-_]?info", re.I)
+
+_CHUNK = 4 * 1024 * 1024
+_OVERLAP = 512
+
+
+class _Acc:
+    """累加器：跨块保留尾部，避免短语被切在块边界。"""
+
+    def __init__(self, max_urls: int = 20):
+        self.hits: Dict[str, int] = {}
+        self.urls: List[str] = []
+        self._seen_urls = set()
+        self.max_urls = max_urls
+        self.carry = b""
+
+    def feed(self, buf: bytes) -> None:
+        if not buf:
+            return
+        data = self.carry + buf if self.carry else buf
+        # 尾部 _OVERLAP 字节留到下一块，防止短语被切在块边界。
+        # 同样必须配 flush()：否则最后一个文件的尾部永远扫不到，
+        # 表现为「政策链接明明在包里却报 hasEntry=false」。
+        if len(data) <= _OVERLAP:
+            self.carry = data
+            return
+        cut = len(data) - _OVERLAP
+        self._scan(data[:cut])
+        self.carry = data[cut:]
+
+    def flush(self) -> None:
+        if self.carry:
+            self._scan(self.carry)
+            self.carry = b""
+
+    def _scan(self, scan: bytes) -> None:
+        for ph in _POLICY_PHRASES:
+            b = ph.encode("utf-8")
+            n = scan.count(b)
+            if n:
+                self.hits[ph] = self.hits.get(ph, 0) + n
+
+        if _EN_POLICY.search(scan):
+            self.hits["privacy policy (en)"] = self.hits.get("privacy policy (en)", 0) + 1
+
+        if len(self.urls) < self.max_urls:
+            for m in _URL.finditer(scan):
+                u = m.group(0)
+                if not _PRIVACY_IN_URL.search(u):
+                    continue
+                try:
+                    text = u.decode("utf-8", "replace")
+                except Exception:
+                    continue
+                if text in self._seen_urls:
+                    continue
+                self._seen_urls.add(text)
+                self.urls.append(text)
+                if len(self.urls) >= self.max_urls:
+                    break
+
+
+def scan_chunks(chunks: Iterable[bytes]) -> Dict[str, object]:
+    """流式扫描，返回 {hasEntry, phrases, urls, httpsUrls, httpUrls}。"""
+    acc = _Acc()
+    for c in chunks:
+        acc.feed(c)
+    acc.flush()
+    urls = acc.urls
+    https = [u for u in urls if u.lower().startswith("https://")]
+    http = [u for u in urls if u.lower().startswith("http://")]
+    return {
+        "hasEntry": bool(acc.hits) or bool(urls),
+        "phrases": acc.hits,
+        "urls": urls,
+        "httpsUrls": https,
+        "httpUrls": http,
+        # 找到的入口里只要有一条是明文 http，就值得单独提出来
+        "plaintextEntry": bool(http) and not https,
+    }
+
+
+def _entry_reader(zf: zipfile.ZipFile, names: List[str], max_bytes: int):
+    """按条目顺序流式读出内容；单个条目超过预算就整体跳过并记账。"""
+    budget = max_bytes
+    for name in names:
+        if budget <= 0:
+            return
+        try:
+            info = zf.getinfo(name)
+        except KeyError:
+            continue
+        if info.file_size > budget:
+            continue
+        try:
+            with zf.open(info) as f:
+                while True:
+                    b = f.read(_CHUNK)
+                    if not b:
+                        break
+                    budget -= len(b)
+                    yield b
+                    if budget <= 0:
+                        return
+        except (zipfile.BadZipFile, OSError, RuntimeError):
+            # 加密条目（有的加固壳会把 assets 加密）读不出来，跳过即可
+            continue
+
+
+# 值得扫的条目：dex 是字符串主仓库；Info.plist / assets 里常放 H5 链接配置
+_TEXTY = (".dex", ".plist", ".json", ".xml", ".js", ".html", ".properties", ".txt", ".so")
+
+# 明确不值得扫的大资源（图片/字体/音视频/素材包）
+_SKIP_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".ttf", ".otf",
+             ".woff", ".woff2", ".mp3", ".mp4", ".m4a", ".caf", ".aac", ".wav",
+             ".car", ".metallib", ".p12", ".mobileprovision", ".apk", ".zip")
+
+
+def _looks_binary_entry(name: str) -> bool:
+    """没有扩展名的条目是否是值得扫的二进制（IPA 主二进制就是这样）。
+
+    APK 侧没有扩展名的条目基本只有 MANIFEST/签名块，扫了也无害；
+    IPA 侧主二进制（CFBundleExecutable）**就是**政策 URL 与「隐私政策」
+    字样最常出现的地方，漏掉它会让每个 IPA 都误报「包内无政策入口」。
+    """
+    low = name.lower()
+    if low.endswith("/") or low.endswith(_SKIP_EXT):
+        return False
+    base = low.rsplit("/", 1)[-1]
+    return "." not in base
+
+
+def scan_zip(zf: zipfile.ZipFile, max_bytes: int = 64 * 1024 * 1024) -> Dict[str, object]:
+    """扫 zip 里所有像文本的条目（APK 与 IPA 通用）。"""
+    try:
+        names = [i.filename for i in zf.infolist()]
+    except (zipfile.BadZipFile, OSError):
+        return {"hasEntry": False, "phrases": {}, "urls": [],
+                "httpsUrls": [], "httpUrls": [], "plaintextEntry": False,
+                "scanned": [], "skipped": "读取条目失败"}
+    targets = [n for n in names
+               if (n.lower().endswith(_TEXTY) or _looks_binary_entry(n))
+               and not n.endswith("/")]
+    return dict(scan_chunks(_entry_reader(zf, targets, max_bytes)),
+                scanned=targets[:400], skipped="")
+
+
+def scan_bytes(data: bytes, max_bytes: int = 64 * 1024 * 1024) -> Dict[str, object]:
+    """裸字节扫描（wxapkg 这类没有 zip 结构的包用）。"""
+    def _gen():
+        budget = max_bytes
+        for i in range(0, len(data), _CHUNK):
+            if budget <= 0:
+                return
+            b = data[i:i + _CHUNK]
+            budget -= len(b)
+            yield b
+    return dict(scan_chunks(_gen()), scanned=["<bytes>"], skipped="")
+
+
+__all__ = ["scan_chunks", "scan_zip", "scan_bytes"]

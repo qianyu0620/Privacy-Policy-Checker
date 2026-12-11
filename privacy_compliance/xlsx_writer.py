@@ -20,6 +20,25 @@ from .docx_writer import TEMPLATE_XLSX, get_profile, template_paths
 HEADERS = ["序号", "检测对象", "应用类型", "问题类型", "检测项", "检测要求",
            "检测标准规范", "检测结果", "整改优先级", "问题描述", "整改建议"]
 
+# APP 类模板（小程序/鸿蒙/Android/iOS）比号类模板多两列「系统」「版本」。
+# 所以不能按位置写死 11 个值 —— 必须按表头名映射，否则第 9 列之后整体左移，
+# 「整改优先级」的值会落进「系统」列，「问题描述」落进「版本」列。
+HEADER_VALUE_KEYS = {
+    "序号": "_index",
+    "检测对象": "_product",
+    "应用类型": "_app_type",
+    "问题类型": "_problem_type",
+    "检测项": "_item",
+    "检测要求": "_requirement",
+    "检测标准规范": "_standard",
+    "检测结果": "_result",
+    "系统": "_system",
+    "版本": "_version",
+    "整改优先级": "_priority",
+    "问题描述": "_process",
+    "整改建议": "_advice",
+}
+
 # 模板里实测的列宽，用于新增行时保持一致
 COL_WIDTHS = [12.3240740740741, 17.5648148148148, 14.3425925925926, 18.5833333333333,
               27.4444444444444, 45.2222222222222, 43.0, 16.962962962963,
@@ -35,13 +54,25 @@ class XlsxBuilder:
         if not os.path.exists(self.template):
             raise FileNotFoundError("找不到汇总表模板：" + self.template)
 
+    @staticmethod
+    def _read_headers(ws) -> List[str]:
+        """读第 2 行表头。空单元格跳过，返回与列号对齐的 (列号, 表头名) 列表。"""
+        out = []
+        for c in range(1, ws.max_column + 1):
+            v = ws.cell(row=2, column=c).value
+            if v is None:
+                continue
+            out.append((c, str(v).strip()))
+        return out
+
     def build(self, out_path: str, findings, rules_by_no: Dict,
-              product_name: str, app_name: str = None) -> str:
+              product_name: str, app_name: str = None, info: Dict = None) -> str:
         shutil.copyfile(self.template, out_path)
         wb = load_workbook(out_path)
         ws = wb["Sheet1"]
 
         p = self.profile
+        info = info or {}
         # 标题
         ws["A1"] = "%s检测结果汇总表" % product_name
 
@@ -53,12 +84,15 @@ class XlsxBuilder:
             rule = rules_by_no[f.no]
             rows.append((rule, f))
         # 排序：按编号自然序
-        rows.sort(key=lambda x: [int(p) for p in x[0].no.split(".") if p.isdigit()])
+        rows.sort(key=lambda x: [int(p) for p in x[0].no.split(".") if x[0].no and p.isdigit()])
+
+        headers = self._read_headers(ws)
+        # 模板里没见过的表头不写（宁可留空，也不要写错列）。
+        width = max([c for c, _ in headers], default=len(HEADERS))
 
         # 清掉模板占位数据行（第 3 行起）
-        last_row = ws.max_row
-        for r in range(3, last_row + 1):
-            for c in range(1, len(HEADERS) + 1):
+        for r in range(3, ws.max_row + 1):
+            for c in range(1, width + 1):
                 ws.cell(row=r, column=c).value = None
 
         data_font = Font(name="宋体", size=12)
@@ -67,28 +101,35 @@ class XlsxBuilder:
         for i, (rule, f) in enumerate(rows):
             r = 3 + i
             problem_type = rule.category + p["xlsx_problem_type_suffix"]
-            if p["xlsx_item_col"] == "no_title":
-                item = "%s %s" % (rule.no, rule.title)
-            else:
-                item = rule.no
-            values = [
-                i + 1,
+            # E 列「检测项」= 编号紧接标题，中间**不留空格**。
+            # 依据是两份已签字的真实产出：微信版 6 行全部是「5.1.2.4未声明个人信息出境情况」，
+            # 支付宝版 10 行里 4 行无空格、6 行有空格 —— 那是作者手打的抖动，
+            # 不是规范。统一取无空格，两版口径一致。
+            item = "%s%s" % (rule.no, rule.title)
+            values = {
+                "_index": i + 1,
                 # B 列「检测对象」写用户填的检测对象名称；C 列「应用类型」由平台档案决定。
                 # 参考产出里 B 列写的是用户填的检测对象名称，不是应用类型，
                 # 所以这里不能用 app_name。
-                product_name,
-                p["app_type"],
-                problem_type,
-                item,
-                rule.requirement,
-                rule.standard,
-                NONCONFORM,
-                rule.priority,
-                f.process or "",
-                f.advice or "",
-            ]
-            for c, v in enumerate(values, start=1):
-                cell = ws.cell(row=r, column=c, value=v)
+                "_product": product_name,
+                "_app_type": p["app_type"],
+                "_problem_type": problem_type,
+                "_item": item,
+                "_requirement": rule.requirement,
+                "_standard": rule.standard,
+                "_result": NONCONFORM,
+                # 「系统」列：Android / iOS / 微信小程序 等，直接取应用类型
+                "_system": p.get("xlsx_system") or p["app_type"],
+                "_version": info.get("version") or "",
+                "_priority": rule.priority,
+                "_process": f.process or "",
+                "_advice": f.advice or "",
+            }
+            for c, name in headers:
+                key = HEADER_VALUE_KEYS.get(name)
+                if key is None:
+                    continue
+                cell = ws.cell(row=r, column=c, value=values.get(key, ""))
                 cell.font = data_font
                 cell.alignment = align
 

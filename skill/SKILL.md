@@ -1,7 +1,7 @@
 ---
 name: privacy-compliance
-description: 公众号/生活号隐私合规检测。导入隐私政策文本，按 97 项检测清单自动研判「符合/不符合/待核实」，标注哪些项必须本人抓包或实测，导出与标准模板格式一致的 Word 报告和 Excel 汇总表。
-whenToUse: 用户提到隐私合规检测、隐私政策检测、公众号/生活号/小程序合规报告、97 项检测项、抓包实测待办，或要求用 privacy_compliance_analyze / privacy_compliance_export 工具、或要打开「隐私合规检测」面板时。
+description: 公众号/生活号/App 隐私合规检测。导入隐私政策文本，按 97/184 项检测清单自动研判「符合/不符合/待核实」，标注哪些项必须本人抓包或实测，导出与标准模板格式一致的 Word 报告和 Excel 汇总表；另可静态解析 APK/IPA/小程序包，列出包内权限、敏感接口与第三方 SDK，并由 AI 给出建议结论。
+whenToUse: 用户提到隐私合规检测、隐私政策检测、公众号/生活号/小程序/App 合规报告、97 项或 184 项检测项、抓包实测待办、apk/ipa/wxapkg 包解析与权限调用时机研判，或要求用 privacy_compliance_analyze / privacy_compliance_export / beta_package_analysis_parse 工具、或要打开「隐私合规检测」面板时。
 metadata:
   tool: privacy_compliance_analyze
   panel: dsh-privacy-compliance
@@ -67,6 +67,13 @@ metadata:
 
 **需人工操作 ≠ 带复核**（`worklist[].group`）：`manual` = 默认人工项，工具不下结论（`kind` 为 `人工操作` / `抓包验证`）；`review` = 工具已给结论，但要对照实际功能复核后才能写进报告（`kind` 统一叫 `待复核`，要抓包的为 `抓包验证`）。`worklistStats.byGroup` 给两拨的数量，页面两个 tab 分别列。
 
+**规则库会静默判错——改动后必须跑 `tests/test_rule_accuracy.py`**（2026-12-10 补）：这些用例拿两份**已签字的真实报告**当基准，钉住「这两份政策应当判不符合的检测项」。踩过的坑：
+
+- **占位词进了关键词**：规则是从报告里抽的，而报告对银行名做了脱敏，于是 `5.5.2.5` 的 `kw_all` 变成 `["征信机构","某银行"]`、`5.5.3.6` 是 `"某银行批准"`、`5.7.6.1` 是 `"某银行账户信息"`。真实政策写的是「我行」/具体银行名，占位词永不命中 → `5.5.2.5` 在**任何**银行政策上恒判不符合，纯误报。已统一换成真实政策里必然出现的表述（`金融信用信息基础数据库` / `具备相应资质` / `银行账户信息`）。`test_no_placeholder_keywords` + `test_no_placeholder_in_visible_text` 两个用例守着，**alteration 时连 `pass_note`/`advice` 一起查**——`5.6.2.4` 的 advice 里就漏过「某银行卡」，还会原样印进报告。
+- **判据挂错项**：`5.1.1.1`（问「有没有收集使用规则」）曾挂 `kw_none ["SDK方使用"]`，把「政策同时写了『不与第三方共享』和『SDK方使用』」判成「根本没有规则」。表述矛盾是共享告知那一项的事，不该拿掉整项的结论。
+- **同一事实两平台不同结论**：`5.1.2.4` 微信侧只要命中「存储于中国境内」就算过、只在提到「数据出境/跨境传输」时才不过；支付宝侧却要求明确声明是否出境。同一段文字换个平台口径结论就反了。已把微信侧对齐支付宝侧：必须正面表态（涉及则说明类型，不涉及则明确声明），并补 `lenient`（通篇一个字没提出境才算硬伤）。**真实微信报告判的是「不符合」，理由正是「未明确声明不涉及出境」**。
+- 教训：这些错都**不会让任何单元测试变红**（单元测试只验证引擎能跑），只会让报告错。改规则库后必须跑准确度用例。
+
 **不符合项的整改建议不能是「无」**：规则库 advice 优先；没有就由 `enrich.ensure_advice` 按该项未命中的判据生成「应 / 建议在隐私政策中补充完善：A；B。」（分析时与导出前各补一次，导出前那次兜住用户手工改空的）。
 
 **符合项的截图指引**：每行带 `shotHint`（`enrich.screenshot_hint`），按证据原文回定位到政策小标题：「截图位置：隐私政策「十、如何联系我们」部分，原文「…」（连同该段小标题一起截图）。」定位不到时给出该去政策里检索的关键词。
@@ -81,8 +88,11 @@ metadata:
 1. privacy_compliance_probe            → 确认模板与规则库就绪
 2. privacy_compliance_analyze          → path=<政策 docx>, platform="weixin", standard="strict", useAi=true, apiKey=<用户给的>
 3. 读返回的 worklist           → needed=true 的项就是"必须你本人抓包/实测"的清单
-4. privacy_compliance_export           → 把 rows 原样回传，productName 必填
+4. beta_package_analysis_parse → path=<apk>, platform="android", policy=<政策正文>, useAi=true, apiKey=<同一个>
+5. privacy_compliance_export           → 把 rows 原样回传，productName 必填
 ```
+
+第 4 步是可选的，只在用户给了安装包时做。它不产出结论，只产出「去哪儿测、测什么」以及 AI 的建议结论；两边的编号能对上（都用同一套规则号），可以互相印证：政策说没收集、包里却有调用点，就是 5.8.5.1（隐瞒收集功能）的强证据。
 
 `privacy_compliance_analyze` 的关键返回字段：
 
@@ -93,13 +103,55 @@ metadata:
 - `ai`：`{used, reason, aiCount, fallbackCount}`，AI 没生效时看这里
 - `sdk`：提供了清单时的比对结果；`serviceType`：对立项实际采用的服务类型
 
+### Beta 包解析（APK / IPA / 小程序）
+
+政策分析只覆盖 97 项里"政策文本"的那一半。另一半——「应用实际申明了什么权限、代码里有没有调用敏感接口、第三方 SDK 把哪些字段带去了哪」——只能从安装包里读。`beta_package_analysis_parse` 做的就是这件事，但它的产出**永远不是结论**：
+
+- 静态解析只能证明「包里具备这个能力」，证明不了「运行时真的采集了、采集了什么、传给了谁」。所以 judge 层给出的 `suggested` 只有 `倾向不符合 / 需实测 / 倾向符合`，`conclusion` 恒为待核实。
+- 每一项都带 `evidence`（具体权限名、类名、配置项）与 `ask`（**还要去测什么**）。`ask` 是给检测人的，不是给报告读者的。
+- `judgeStats.byKind` 按证据来源分组（permission / manifest / sdk / api / usage / capability / policy），看分布就知道这份包能支撑多少项。
+
+开关在设置里（`beta_package_analysis_config`），关着时工具直接返回 `beta-disabled` 而不是假装没数据。之所以默认关：解析 80MB 的 dex 要几秒，且会读用户给的任意文件。
+
+**让 AI 研判包内事实（`useAi: true`）**
+
+`beta_package_analysis/ai_judge.py` 把「规则号 → 证据」摊成 prompt，让模型给出建议结论。这一层的关键约束都在 `SYSTEM_PROMPT` 里，改动前先读：
+
+- **只有事实本身即构成违规形态才判不符合**（debuggable 发布、明文传输、用途说明纯套话、政策说不收集而包里有明确调用点）。
+- 凡涉及「实际采集行为」一律待核实，并在 `advice` 里写清还缺什么、怎么测——这段会进报告的「测试过程」。
+- 明确写了「不要为了凑结论而判不符合」。不写这句，模型会把每一项都判成不符合，报告就没法用了。
+
+参数：`useAi` + `apiKey`（必填）、`baseUrl` / `model`、`reportStandard`（报告判定要求摘录）、`standard`。
+
+**模型不限于 DeepSeek chat**：`baseUrl` 可填任意 OpenAI 兼容网关（Kimi/通义/智谱/硅基流动/本地 Ollama），`model` 填对应模型名。要查某服务商当前有哪些模型可用，调 `privacy_compliance_list_models`（provider / baseUrl / apiKey）——它问服务商的 `/models` 接口，拉不到就返回预置列表（`source` 字段说明来源：`remote` / `preset` / `empty`），任何情况下都不报错中断。面板上对应「拉取模型列表」按钮。
+
+**推理模型自动适配**：`deepseek-reasoner`、`o1/o3`、`QwQ` 这类模型不接受 `response_format` / `temperature`，传了会 400。`DeepSeekClient.chat` 会识别「某参数不被支持」的报错并摘掉该参数重试，最终以「两个可选参数都不带」的形态发包；模型名写错这类真错误原样抛出，不会被降级逻辑吞掉。`reportStandard` 不传时用 `ai_judge.default_report_standard(platform)`：从规则库 184 条的 `standard` 字段抽出被引用的法规清单，让模型按报告实际那套法规判，而不是凭通用经验。
+
+返回的 `ai` 字段：
+```
+{ used, total, aiJudged, aiNotJudged, byAiConclusion, failedBatches, note }
+```
+`failedBatches` 非空说明有批次没拿到结论（Key 无效、网络、模型漏答）。**这时不能说"AI 研判完成"**——`aiJudged` 才是真实数量。对应每个 finding 上的 `ai` / `aiNote` 二者必有其一：有结论的进 `ai`，没结论的进 `aiNote` 并写明原因。
+
+成本与裁剪：只研判方向最强的前 60 项（`倾向不符合` > `需实测` > `倾向符合`），其余标 `aiNote`。缓存键 = 包指纹（包名+版本+大小）× 平台口径 × 模型 × 档位 × 判定要求哈希——换平台或换包必须重跑，否则会把 Android 结论套到 iOS 报告上。
+
+**包内事实 ≠ 报告结论。** 面板里 AI 建议单独渲染成一块（`.beta-ai`）并标「AI 建议」+ 置信度，与静态证据视觉上分开；概览行固定写「建议结论须本人确认后写入报告」。
+
 ## 铁律
 
 1. **不要把 `待核实` 说成 `符合`。** 待核实的含义是「光看政策文本判不了，必须实测」，这是**结论**，不是失败。
 2. **不要替用户编造测试过程。** `process` 字段只能写政策文本里能读出来的东西；要实测的项必须留「待人工实测核实」并说明测什么。
 3. **导出时 rows 必须原样回传。** 用户可能在 Web 面板里改过某些项（`auto=false`），那些改动必须保留。
 4. **数字要自洽。** 概述里的「共发现 N 个问题点」由工具重算，不要手工改；真实历史报告里就出现过手写数字与实际条数不符的事故。
-5. **平台口径别串。** 微信版汇总表 D 列写「隐私政策文本」（无"问题"后缀）、E 列只写编号；支付宝版 D 列写「隐私政策文本问题」、E 列写「编号 标题」。
+5. **平台口径别串。** 汇总表 D 列（问题类型）微信版写「隐私政策文本」（无"问题"后缀）、支付宝版写「隐私政策文本问题」。
+   E 列（检测项）**两版都是「编号紧接标题、中间不留空格」**，如 `5.1.2.4未声明个人信息出境情况`。
+   早期版本微信版只写编号，与两份已签字产出都不符（微信真实表 6 行全无空格；支付宝 10 行里 4 无 6 有，是作者手打抖动），已统一。
+   别被支付宝那 6 行带空格骗了，也不是「编号 标题」。
+
+6. **改规则 JSON 不用重启进程。** `engine.load_rules()` 会比对 `items_<平台>.json` 与 `overlay_<平台>.json` 的
+   `(path, st_mtime_ns, st_size)` 指纹（`_RULES_STAMP`），变了就重建缓存。**但改了 `.py` 必须重启**
+   `webui/server.py`，Python 不会热重载模块。改完跑 `python -m unittest tests.test_rule_accuracy`（10 项，含一条
+   断言 8 个平台的条目标题/要求里不许残留 `〈` 占位符——占位符会原样进报告标题和汇总表 E 列，是客户可见的硬伤）。
 
 ## Web 面板
 
@@ -165,8 +217,8 @@ python3 scripts/learn_from_reports.py --src "<报告目录>" [--dry]
 
 ## 项目位置
 
-- 仓库（发布源）：`/Users/<local-user>/Documents/deepseek-harness/default-workspace/dist/dsh-privacy-compliance`（`git` 仓库在这层，remote = github.com/qianyu0620/Privacy-Policy-Checker）
-- DSH 插件（运行时）：`/Users/<local-user>/Documents/deepseek-harness/default-workspace/dsh-privacy-compliance`，profile 用 `link:` 指过来
+- 仓库（发布源）：`dist/dsh-privacy-compliance`（`git` 仓库在这层，remote = github.com/qianyu0620/Privacy-Policy-Checker）；工作区根路径因机器而异，用 `$WORKSPACE/dist/dsh-privacy-compliance` 指代
+- DSH 插件（运行时）：`$WORKSPACE/dsh-privacy-compliance`，profile 用 `link:` 指过来
 - 本地版导出的目录：`~/.privacy-compliance/out`（插件与本地版共用同一个）
 - 项目存档（自动保存）：`~/.privacy-compliance/projects.json`
 - 客户实体词典：`data/redact_private.json`（**不进仓库**，`.gitignore` 已排除）

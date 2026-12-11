@@ -7,73 +7,50 @@
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
+
 <header class="top">
   <div class="brand">
-    <span class="logo" aria-hidden="true">检</span>
-    <h1>隐私合规检测工作台</h1>
-    <span class="ver" id="appVersion"></span>
+    <span class="mark" aria-hidden="true">检</span>
+    <div class="brand-txt">
+      <h1>隐私合规检测</h1>
+      <span class="ver" id="appVersion"></span>
+    </div>
   </div>
+
+  <nav class="steps" id="steps" aria-label="检测流程">
+    <a class="step" href="#card-target" data-step="1"><b>1</b><span>检测对象</span></a>
+    <a class="step" href="#card-policy" data-step="2"><b>2</b><span>隐私政策</span></a>
+    <a class="step" href="#cardResult" data-step="3"><b>3</b><span>检测结论</span></a>
+    <a class="step" href="#cardExport" data-step="4"><b>4</b><span>导出报告</span></a>
+  </nav>
+
   <div class="top-right">
     <span class="saveflag" id="saveFlag"></span>
-    <button class="btn ghost sm" id="btnProjects">项目栏</button>
     <span class="env" id="env">检测环境…</span>
+    <button class="btn subtle" id="btnProjects">项目</button>
   </div>
 </header>
 
 <main class="wrap">
 
-  <p class="lead">把隐私政策交进来，逐项给出结论；该你亲手抓包、实测的项单独列出，最后导出与标准模板一致的 Word 报告和 Excel 汇总表。</p>
+  <p class="lead">导入隐私政策，逐项给出结论；该你亲手抓包、实测的项单独列出。导出的 Word 与 Excel 与标准模板格式一致。</p>
 
-  <!-- AI 研判设置（可选，默认收起） -->
-  <details class="ai-strip" id="card-model">
-    <summary>
-      <span class="side">AI 语义研判</span>
-      <span class="mini">选填。使用外部模型时，政策文本及填写的 SDK 清单会发送至该服务。不开启 AI 则只用本机规则。</span>
-    </summary>
-    <div class="ai-body">
-      <div class="grid">
-        <label class="f">
-          <span>服务商</span>
-          <select id="provider"></select>
-        </label>
-        <label class="f grow">
-          <span>接口地址 baseUrl</span>
-          <input id="baseUrl" placeholder="https://api.deepseek.com" spellcheck="false">
-        </label>
-        <label class="f grow">
-          <span>API Key</span>
-          <input id="apiKey" type="password" placeholder="sk-..." spellcheck="false">
-        </label>
-        <label class="f">
-          <span>模型</span>
-          <input id="model" list="modelList" placeholder="deepseek-chat" spellcheck="false">
-          <datalist id="modelList"></datalist>
-        </label>
-      </div>
-      <p class="hint" id="providerNote"></p>
-      <div class="row">
-        <button class="btn ghost" id="btnTest">测试连通</button>
-        <span class="mini" id="testResult"></span>
-      </div>
-    </div>
-  </details>
-
-  <!-- 一、检测对象 -->
-  <section class="sheet">
-    <div class="side">
-      <span class="num" aria-hidden="true">一</span>
+  <!-- 1 检测对象 -->
+  <section class="panel" id="card-target">
+    <div class="panel-hd">
+      <span class="num" aria-hidden="true">1</span>
       <h2>检测对象</h2>
-      <p class="side-note">名称会写进报告封面；平台口径决定用哪套检测清单。</p>
+      <p class="panel-note">名称写进报告封面，平台口径决定用哪套清单。</p>
     </div>
-    <div class="body">
-      <div class="grid cols2">
+    <div class="panel-bd">
+      <div class="fields">
         <label class="f">
-          <span>项目名（自动保存）</span>
-          <input id="projectName" placeholder="如：XX信用卡服务号-2026Q1">
+          <span>项目名</span>
+          <input id="projectName" placeholder="如：XX信用卡服务号-2026Q1" autocomplete="off">
         </label>
         <label class="f">
           <span>检测对象名称</span>
-          <input id="productName" placeholder="如：XX银行信用卡服务号">
+          <input id="productName" placeholder="如：XX银行信用卡服务号" autocomplete="off">
         </label>
         <label class="f">
           <span>平台口径</span>
@@ -83,39 +60,32 @@
             <option value="zhifubao">支付宝生活号（97 项）</option>
             <option value="miniapp">微信小程序（182 项）</option>
             <option value="harmony">鸿蒙元服务（182 项）</option>
-            <option value="app">Android / iOS 应用（184 项）</option>
+            <option value="android">Android 应用（184 项）</option>
+            <option value="ios">iOS 应用（184 项）</option>
           </select>
         </label>
         <label class="f">
           <span>判定标准</span>
           <select id="standard">
-            <option value="lenient" selected>宽松（只看硬伤，工作台默认）</option>
-            <option value="strict">严格（正式报告口径）</option>
+            <option value="lenient" selected>宽松 · 只报硬伤</option>
+            <option value="strict">严格 · 正式报告口径</option>
           </select>
         </label>
       </div>
 
-      <details class="adv">
-        <summary>报告 2.1 表信息与服务类型（选填）</summary>
-        <div class="grid cols2">
-          <label class="f">
-            <span>类型</span>
-            <input id="i_type" placeholder="如：金融营销 / 信用卡服务">
-          </label>
-          <label class="f">
-            <span>微信号 / 原始ID</span>
-            <input id="i_wechat_id" placeholder="gh_xxxxxxxx">
-          </label>
-          <label class="f">
-            <span>认证主题</span>
-            <input id="i_cert_subject" placeholder="如：XX银行股份有限公司">
-          </label>
-          <label class="f">
-            <span>账号类型</span>
-            <input id="i_account_type" placeholder="如：企业认证">
-          </label>
-          <label class="f span2">
-            <span>服务类型（决定 5.3.1.4 / 5.3.1.5 哪一项适用）</span>
+      <details class="more">
+        <summary>报告 2.1 表信息与服务类型</summary>
+        <div class="fields">
+          <label class="f"><span>类型</span><input id="i_type" placeholder="如：金融营销 / 信用卡服务"></label>
+          <label class="f"><span>账号类型</span><input id="i_account_type" placeholder="如：企业认证"></label>
+          <label class="f"><span>微信号 / 原始ID</span><input id="i_wechat_id" placeholder="gh_xxxxxxxx"></label>
+          <label class="f"><span>认证主题</span><input id="i_cert_subject" placeholder="如：XX银行股份有限公司"></label>
+          <label class="f"><span>包名 / Bundle ID</span><input id="i_package" placeholder="com.example.app"></label>
+          <label class="f"><span>软件大小</span><input id="i_size" placeholder="如：95.6M"></label>
+          <label class="f"><span>软件版本</span><input id="i_version" placeholder="如：3.2.2"></label>
+          <label class="f"><span>签名信息</span><input id="i_signature" placeholder="CN=…, OU=…, O=… 解析安装包后自动填"></label>
+          <label class="f wide">
+            <span>服务类型<em>决定 5.3.1.4 / 5.3.1.5 哪一项适用</em></span>
             <select id="i_svc">
               <option value="auto">自动：按上面「类型」栏判断是否属 39 种常见服务类型</option>
               <option value="standard">属于常见服务类型（地图导航、网上购物、手机银行等）→ 判 5.3.1.4</option>
@@ -125,32 +95,38 @@
         </div>
       </details>
 
-      <details class="adv">
-        <summary>第三方 SDK 清单（选填）</summary>
-        <p class="hint" style="margin-top:0">填检测对象实际接入的第三方 SDK，每行一个。工具会拿它逐个核对隐私政策有没有披露。</p>
-        <div class="row" style="margin-top:0">
-          <input id="i_sdk_url" placeholder="https://… 清单网址（需公网可访问），或直接在下方粘贴">
-          <button class="btn sm" id="btn_fetch_sdk" type="button">抓取清单</button>
+      <details class="more">
+        <summary>第三方 SDK 清单</summary>
+        <p class="hint">填检测对象实际接入的第三方 SDK，每行一个，工具会逐个核对政策有没有披露。</p>
+        <div class="inline-row">
+          <input id="i_sdk_url" placeholder="https://… 清单网址（需公网可访问），或直接在下方粘贴" autocomplete="off">
+          <button class="btn subtle" id="btn_fetch_sdk" type="button">抓取</button>
         </div>
         <textarea id="i_sdk" rows="4" placeholder="每行一个，如：极光推送：消息推送"></textarea>
       </details>
     </div>
   </section>
 
-  <!-- 二、隐私政策 -->
-  <section class="sheet">
-    <div class="side">
-      <span class="num" aria-hidden="true">二</span>
+  <!-- 2 隐私政策 -->
+  <section class="panel" id="card-policy">
+    <div class="panel-hd">
+      <span class="num" aria-hidden="true">2</span>
       <h2>隐私政策</h2>
-      <p class="side-note">支持 docx、pdf、txt、md，或直接粘贴正文。</p>
+      <p class="panel-note">docx、pdf、txt、md，或直接粘贴正文。</p>
     </div>
-    <div class="body">
+    <div class="panel-bd">
       <div class="drop" id="drop">
         <input type="file" id="file" accept=".docx,.pdf,.txt,.md">
-        <p>把隐私政策文件拖到这里，或点击选择　<span class="mini" id="fileName"></span></p>
+        <svg class="drop-ico" viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+          <path d="M6 3.5h7.5L18 8v12.5H6z" stroke-linejoin="round"/>
+          <path d="M13.5 3.5V8H18" stroke-linejoin="round"/>
+          <path d="M9 13h6M9 16.5h4" stroke-linecap="round"/>
+        </svg>
+        <p>把政策文件拖到这里，或点击选择</p>
+        <span class="mini" id="fileName"></span>
       </div>
-      <textarea id="policyText" rows="8" placeholder="也可以直接把隐私政策正文粘贴到这里……"></textarea>
-      <div class="row end">
+      <textarea id="policyText" rows="8" placeholder="也可以直接把隐私政策正文粘贴到这里"></textarea>
+      <div class="actionbar">
         <span class="mini" id="analyzeNote"></span>
         <label class="cb"><input type="checkbox" id="useAi" checked> 用 AI 辅助研判</label>
         <button class="btn primary" id="btnAnalyze">开始检测</button>
@@ -158,35 +134,93 @@
     </div>
   </section>
 
-  <!-- 三、检测结论 -->
-  <section class="sheet hidden" id="cardResult">
-    <div class="side">
-      <span class="num" aria-hidden="true">三</span>
-      <h2>检测结论</h2>
-      <div class="stamp" aria-hidden="true"><span>合规<br>检测</span><small id="stampDate"></small></div>
+  <!-- 研判设置（次要） -->
+  <div class="setup-head">
+    <h2>研判设置</h2>
+    <p>不配置也能用：关掉 AI 时只走本机规则引擎。</p>
+  </div>
+
+  <details class="strip" id="card-model">
+    <summary>
+      <span class="strip-t">AI 语义研判</span>
+      <span class="strip-n">使用外部模型时，政策文本与填写的 SDK 清单会发送至该服务</span>
+      <span class="strip-act">设置</span>
+    </summary>
+    <div class="strip-bd">
+      <div class="fields">
+        <label class="f"><span>服务商</span><select id="provider"></select></label>
+        <label class="f wide"><span>接口地址</span><input id="baseUrl" placeholder="https://api.deepseek.com" spellcheck="false" autocomplete="off"></label>
+        <label class="f wide"><span>API Key</span><input id="apiKey" type="password" placeholder="sk-…" spellcheck="false" autocomplete="off"></label>
+        <label class="f"><span>模型</span><input id="model" list="modelList" placeholder="deepseek-chat" spellcheck="false" autocomplete="off"><datalist id="modelList"></datalist></label>
+        <label class="f"><span>可用模型</span><button class="btn subtle" id="btnModels" type="button">拉取列表</button></label>
+      </div>
+      <p class="hint" id="providerNote"></p>
+      <div class="inline-row">
+        <button class="btn subtle" id="btnTest">测试连通</button>
+        <span class="mini" id="testResult"></span>
+        <span class="mini" id="modelResult"></span>
+      </div>
     </div>
-    <div class="body">
+  </details>
+
+  <details class="strip" id="card-beta">
+    <summary>
+      <span class="strip-t">Beta 包解析</span>
+      <span class="strip-n">导入 APK / IPA / 小程序包，读出权限、组件与第三方 SDK，列出该去实测的项</span>
+      <span class="badge" id="betaBadge">已关闭</span>
+      <span class="strip-act">设置</span>
+    </summary>
+    <div class="strip-bd">
+      <div class="inline-row">
+        <label class="cb"><input type="checkbox" id="betaToggle"> 开启 Beta 包解析</label>
+        <span class="mini" id="betaNote">开关本机生效，无需重启。</span>
+      </div>
+      <p class="hint">开启后可在这里导入安装包。解析只读内存、不落盘执行，条目数与单文件体积都有上限。结果只给「待核实」证据，不代替抓包实测。</p>
+      <label class="f"><span>安装包</span><input type="file" id="betaFile" accept=".apk,.ipa,.wxapkg,.wxa"></label>
+      <label class="cb block"><input type="checkbox" id="betaUseAi"> 解析后让 AI 研判（用上面「AI 语义研判」的 Key 与模型）</label>
+      <p class="hint">静态证据只能证明「包里具备这个能力」，证明不了「运行时真这么干」。勾选后模型会结合权限、Manifest 配置、代码里的敏感 API 引用、SDK 指纹与 iOS 用途说明，对每个检测项给出<strong>建议结论</strong>与依据，并说明还缺什么、该抓什么包。最终结论仍以你的实测为准。</p>
+      <div class="inline-row">
+        <button class="btn subtle" id="btnBetaParse">解析</button>
+        <span class="mini" id="betaResult"></span>
+      </div>
+      <div class="beta-sum hidden" id="betaSummary"></div>
+      <div class="beta-findings hidden" id="betaFindings"></div>
+      <details class="beta-raw-wrap hidden" id="betaRawWrap">
+        <summary class="mini">查看原始解析结果（JSON）</summary>
+        <pre class="beta-out" id="betaOut"></pre>
+      </details>
+    </div>
+  </details>
+
+  <!-- 3 检测结论 -->
+  <section class="panel hidden" id="cardResult">
+    <div class="panel-hd">
+      <span class="num" aria-hidden="true">3</span>
+      <h2>检测结论</h2>
+      <p class="panel-note" id="stampDate"></p>
+    </div>
+    <div class="panel-bd">
       <p class="note" id="resultNote"></p>
       <div class="stats" id="stats"></div>
-      <div class="box" id="manualBox"></div>
+      <div class="review-standard" id="manualBox"></div>
       <div class="tabs" id="tabs"></div>
       <div class="filters">
-        <input id="search" placeholder="搜索编号、标题或关键词">
+        <input id="search" placeholder="搜索编号、标题或关键词" autocomplete="off">
         <label class="cb"><input type="checkbox" id="onlyEdited"> 只看我改过的</label>
       </div>
       <div id="items"></div>
     </div>
   </section>
 
-  <!-- 四、导出报告 -->
-  <section class="sheet hidden" id="cardExport">
-    <div class="side">
-      <span class="num" aria-hidden="true">四</span>
+  <!-- 4 导出报告 -->
+  <section class="panel hidden" id="cardExport">
+    <div class="panel-hd">
+      <span class="num" aria-hidden="true">4</span>
       <h2>导出报告</h2>
-      <p class="side-note" id="exportNote"></p>
+      <p class="panel-note" id="exportNote"></p>
     </div>
-    <div class="body">
-      <div class="row">
+    <div class="panel-bd">
+      <div class="inline-row">
         <button class="btn primary" id="btnExport">复核整改建议</button>
         <span class="mini" id="exportStatus"></span>
       </div>
@@ -196,18 +230,19 @@
     </div>
   </section>
 
-  <details class="adv" id="privacy-notice"><summary>本工作台的隐私政策与第三方声明</summary><p>版本：v1.7.0 · 更新日期：2026-12-08</p><p>本说明适用于「隐私合规检测工作台」（以下简称“本程序”）的本地版和 DeepSeek Harness 插件版。</p><h3>一、处理范围</h3><p>本程序用于读取用户主动导入的隐私政策，生成检测结论、人工复核清单及 Word/Excel 报告。默认的规则分析在本机完成。本程序不内置遥测、广告 SDK、用户画像、后台统计或向作者自动上传项目的机制。</p><p>本程序可能在本机处理：</p><p>用户主动导入或粘贴的政策正文、政策文件名和检测对象信息；</p><p>用户在检测项中填写的测试过程、整改建议及主动粘贴/上传的 PNG/JPEG 证据图片；</p><p>用户主动提供的第三方 SDK 清单；</p><p>检测结果、人工修改和导出记录。</p><p>项目进度默认保存到本机 ~/.privacy-compliance/projects/，导出文件默认保存到本机 ~/.privacy-compliance/out/。项目文件不保存 API Key。用户应自行保护本机账户、磁盘和备份中的这些文件。</p><h3>二、可选的外部模型服务</h3><p>点击「开始检测」时，若「用 AI 辅助研判」已勾选且所选接口可用，政策正文及用户填写的 SDK 清单才会发送到所选模型服务；证据图片不会发送给模型。不开启 AI 时，分析使用本机规则引擎。</p><p>模型地址、模型名称和 API Key 会写入当前浏览器或插件页面的本地存储（localStorage），不写入项目存档。使用共享设备时，请清空密钥或清除该站点数据。点击「测试连通」也会向配置的接口发送测试请求；有密钥时会用于接口鉴权。模型服务的收集、保存、跨境传输和删除规则由用户选择的服务商决定，使用前应阅读该服务商的隐私政策和服务条款。</p><h3>三、第三方服务与网络请求清单</h3><p><strong>用户选择的 AI 模型服务（默认可填写 DeepSeek API）</strong>：用户开启 AI 并点击检测；政策正文、SDK 清单；不含证据图片；语义研判</p><p><strong>用户填写的 SDK 清单网址</strong>：用户主动点击「抓取清单」；HTTP/HTTPS 请求及必要的响应读取；将网页清单转为文本供用户核对</p><p><strong>GitHub 仓库</strong>：用户点击项目链接或主动访问；由浏览器按 GitHub 规则产生的请求；项目源码、版本和问题反馈</p><p>SDK 清单网址仅允许公网 HTTP/HTTPS 地址；本程序不会默认访问任何网址。模型服务地址由用户配置，网络访问由用户和所选服务商控制。</p><h3>四、图片与报告</h3><p>证据图片会随项目自动保存到运行工作台的设备；确认导出时还会提交给该设备的报告生成程序，用于嵌入 Word；图片不进入 AI 请求。程序会限制 PNG/JPEG 单张 512 KiB、每个字段 4 张、每个项目总解码大小 3 MiB，并在后端重新校验格式和大小。</p><h3>五、用户权利与联系</h3><p>用户可以在项目栏删除项目；已导出、下载或备份的副本不会随项目删除，需要分别清理，也可以停止使用 AI 或清空模型设置。由于本程序不建立运营方云端账户和远程用户数据库，本程序本身没有独立的云端账户注销流程。第三方模型服务产生的数据，应向相应服务商行使查询、删除或其他权利。</p><p>问题反馈与代码变更：&lt;https://github.com/qianyu0620/Privacy-Policy-Checker/issues&gt;。</p><h3>六、第三方软件组件</h3><p>python-docx、openpyxl 和 lxml 用于本地文档读写；安装 pypdf 时可解析 PDF，安装 Pillow 时可校验图片。这些库不是接收项目材料的在线服务。插件版另依赖 DSH 宿主；宿主及上述组件分别适用各自的许可证。本项目代码使用 MIT 许可证，不改变第三方组件原有许可。</p><h3>七、变更</h3><p>本说明随程序版本更新。重大变更会记录在 README 的版本记录中。请以当前安装版本附带的说明为准。</p></details>
-    <p class="foot">规则检测在本机完成。使用外部 AI 接口时，政策文本及填写的 SDK 清单会发送至所选模型服务，证据图片不会发送给模型。　·　<a href="https://github.com/qianyu0620/Privacy-Policy-Checker" target="_blank" rel="noopener">by 槿鸢-qianyu0620</a></p>
+  <details class="privacy" id="privacy-notice"><summary>本工作台的隐私政策与第三方声明</summary><p>版本：v1.8.0 · 更新日期：2026-12-11</p><p>本说明适用于「隐私合规检测工作台」（以下简称“本程序”）的本地版和 DeepSeek Harness 插件版。</p><h3>一、处理范围</h3><p>本程序用于读取用户主动导入的隐私政策，生成检测结论、人工复核清单及 Word/Excel 报告。默认的规则分析在本机完成。本程序不内置遥测、广告 SDK、用户画像、后台统计或向作者自动上传项目的机制。</p><p>本程序可能在本机处理：</p><p>用户主动导入或粘贴的政策正文、政策文件名和检测对象信息；</p><p>用户在检测项中填写的测试过程、整改建议及主动粘贴/上传的 PNG/JPEG 证据图片；</p><p>用户主动提供的第三方 SDK 清单；</p><p>检测结果、人工修改和导出记录。</p><p>项目进度默认保存到本机 ~/.privacy-compliance/projects/，导出文件默认保存到本机 ~/.privacy-compliance/out/。项目文件不保存 API Key。用户应自行保护本机账户、磁盘和备份中的这些文件。</p><h3>二、可选的外部模型服务</h3><p>点击「开始检测」时，若「用 AI 辅助研判」已勾选且所选接口可用，政策正文及用户填写的 SDK 清单才会发送到所选模型服务；证据图片不会发送给模型。不开启 AI 时，分析使用本机规则引擎。</p><p>模型地址、模型名称和 API Key 会写入当前浏览器或插件页面的本地存储（localStorage），不写入项目存档。使用共享设备时，请清空密钥或清除该站点数据。点击「测试连通」也会向配置的接口发送测试请求；有密钥时会用于接口鉴权。模型服务的收集、保存、跨境传输和删除规则由用户选择的服务商决定，使用前应阅读该服务商的隐私政策和服务条款。</p><h3>三、第三方服务与网络请求清单</h3><p><strong>用户选择的 AI 模型服务（默认可填写 DeepSeek API）</strong>：用户开启 AI 并点击检测；政策正文、SDK 清单；不含证据图片；语义研判</p><p><strong>用户填写的 SDK 清单网址</strong>：用户主动点击「抓取清单」；HTTP/HTTPS 请求及必要的响应读取；将网页清单转为文本供用户核对</p><p><strong>GitHub 仓库</strong>：用户点击项目链接或主动访问；由浏览器按 GitHub 规则产生的请求；项目源码、版本和问题反馈</p><p>SDK 清单网址仅允许公网 HTTP/HTTPS 地址；本程序不会默认访问任何网址。模型服务地址由用户配置，网络访问由用户和所选服务商控制。</p><h3>四、图片与报告</h3><p>证据图片会随项目自动保存到运行工作台的设备；确认导出时还会提交给该设备的报告生成程序，用于嵌入 Word；图片不进入 AI 请求。程序会限制 PNG/JPEG 单张 512 KiB、每个字段 4 张、每个项目总解码大小 3 MiB，并在后端重新校验格式和大小。</p><h3>五、用户权利与联系</h3><p>用户可以在项目栏删除项目；已导出、下载或备份的副本不会随项目删除，需要分别清理，也可以停止使用 AI 或清空模型设置。由于本程序不建立运营方云端账户和远程用户数据库，本程序本身没有独立的云端账户注销流程。第三方模型服务产生的数据，应向相应服务商行使查询、删除或其他权利。</p><p>问题反馈与代码变更：&lt;https://github.com/qianyu0620/Privacy-Policy-Checker/issues&gt;。</p><h3>六、第三方软件组件</h3><p>python-docx、openpyxl 和 lxml 用于本地文档读写；安装 pypdf 时可解析 PDF，安装 Pillow 时可校验图片。这些库不是接收项目材料的在线服务。插件版另依赖 DSH 宿主；宿主及上述组件分别适用各自的许可证。本项目代码使用 MIT 许可证，不改变第三方组件原有许可。</p><h3>七、变更</h3><p>本说明随程序版本更新。重大变更会记录在 README 的版本记录中。请以当前安装版本附带的说明为准。</p></details>
+
+  <p class="foot">规则检测在本机完成。使用外部 AI 接口时，政策文本及填写的 SDK 清单会发送至所选模型服务，证据图片不会发送给模型。<a href="https://github.com/qianyu0620/Privacy-Policy-Checker" target="_blank" rel="noopener">by 槿鸢-qianyu0620</a></p>
 
 </main>
 
 <aside class="drawer hidden" id="drawer">
   <div class="drawer-hd">
-    <h2>项目栏</h2>
-    <button class="btn ghost sm" id="btnCloseDrawer">关闭</button>
+    <h2>项目</h2>
+    <button class="btn subtle sm" id="btnCloseDrawer">关闭</button>
   </div>
   <div class="drawer-tools">
-    <button class="btn ghost sm" id="btnNewProject">＋ 新建</button>
+    <button class="btn subtle sm" id="btnNewProject">新建项目</button>
     <span class="mini" id="projectDir"></span>
   </div>
   <div class="plist" id="plist"></div>
@@ -216,5 +251,6 @@
 
 <div class="toast" id="toast"></div>
 <script src="/static/app.js"></script>
+<script src="/static/chrome.js"></script>
 </body>
 </html>

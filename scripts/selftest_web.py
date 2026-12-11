@@ -82,7 +82,11 @@ def main():
     st, body = get(base, "/static/app.js")
     check("app.js 200", st == 200 and b"function" in body)
     st, body = get(base, "/static/style.css")
-    check("style.css 200", st == 200 and b"--paper" in body and b".item" in body and b".sheet" in body)
+    # 断言的是样式契约而不是具体配色：「令牌 + 条目容器 + 结论色」三者缺一
+    # 界面就塌（--bad/--warn/--ok 决定 .item 左侧竖条的语义色）。
+    check("style.css 200", st == 200 and b"--bad" in body and b".item" in body and b".panel" in body)
+    st, body = get(base, "/static/chrome.js")
+    check("chrome.js 200", st == 200 and b"pc-theme" in body and b"steps" in body)
     st, raw = get(base, "/api/health")
     health = json.loads(raw.decode())
     check("health ok", health.get("ok") is True)
