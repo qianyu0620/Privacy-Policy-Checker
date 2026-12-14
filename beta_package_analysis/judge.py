@@ -516,6 +516,7 @@ def _ios_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
                        "倾向不符合", "high", source="ATS"))
 
     out.extend(_sdk_evidence(pkg, "ios"))
+    out.extend(_privacy_manifest_evidence(pkg))
 
     for fw in pkg.get("thirdPartyFrameworks") or []:
         out.append(_ev(
@@ -524,6 +525,72 @@ def _ios_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
             "确认该框架的归属与采集行为，是否已在政策「第三方SDK」清单中披露",
             "需实测", "medium", source="framework:" + fw,
         ))
+    return out
+
+
+def _privacy_manifest_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """iOS 17 隐私清单（PrivacyInfo.xcprivacy）→ 证据。
+
+    清单是包方自己写给苹果的声明，比 Info.plist 弹窗文案更接近
+    「采集了什么」的官方口径，但它仍只是**声明**：声明了不代表真的采了，
+    没声明也不代表没采（老包/未适配新 Xcode 的包会整个缺失）。
+    所以全部只出「需实测」，唯一的方向性信号是「声明了跟踪却没写 ATT 说明」。
+    """
+    out: List[Dict[str, Any]] = []
+    manifests = pkg.get("privacyManifests") or []
+    if not manifests:
+        if pkg.get("privacyManifestMissing"):
+            out.append(_ev(
+                "privacy-manifest", "5.1.3.1",
+                "包内未找到 PrivacyInfo.xcprivacy（iOS 17 隐私清单）",
+                "确认构建 Xcode 版本与上架时间；2024 春季后上架/更新的应用应提供清单，"
+                "缺失时需人工核对其数据收集声明是否与政策一致",
+                "需实测", "low", source="privacyManifest:missing",
+            ))
+        return out
+
+    for m in manifests:
+        owner = m.get("owner") or "main"
+        where = "主 App" if owner == "main" else "组件 %s" % owner
+        for a in m.get("accessedAPIs") or []:
+            out.append(_ev(
+                "privacy-manifest", "5.7.3.1",
+                "%s 的隐私清单声明使用 %s（理由码 %s）"
+                % (where, a.get("label") or a.get("category"),
+                   "、".join(a.get("reasons") or []) or "未填"),
+                "Required Reason API 是设备指纹的常见来源；核对其申报理由与实际用途，"
+                "确认未用于跨应用用户关联",
+                "需实测", "medium", source="xcprivacy:" + owner + ":" + str(a.get("category")),
+            ))
+        for c in m.get("collectedDataTypes") or []:
+            cats = "、".join(c.get("categories") or []) or "未分类"
+            out.append(_ev(
+                "privacy-manifest", "5.1.3.1",
+                "%s 的隐私清单声明收集：%s%s"
+                % (where, cats,
+                   "（用于跟踪）" if c.get("tracking") else
+                   ("（与用户身份关联）" if c.get("linked") else "")),
+                "与隐私政策的信息收集清单逐项比对，确认类别、关联性与用途一致",
+                "需实测", "medium", source="xcprivacy:collect:" + owner + ":" + cats,
+            ))
+        domains = m.get("trackingDomains") or []
+        if m.get("tracking") or domains:
+            if not pkg.get("trackingEnabled"):
+                out.append(_ev(
+                    "privacy-manifest", "5.8.7.1",
+                    "%s 的隐私清单声明了跨应用跟踪（跟踪域 %s 个），"
+                    "但 Info.plist 未声明 NSUserTrackingUsageDescription" % (where, len(domains)),
+                    "确认是否启用 ATT 授权流程；声明跟踪却无 ATT 说明属政策与实现不一致",
+                    "倾向不符合", "high", source="xcprivacy:tracking:" + owner,
+                ))
+            else:
+                out.append(_ev(
+                    "privacy-manifest", "5.8.7.1",
+                    "%s 的隐私清单声明了跨应用跟踪（跟踪域：%s）"
+                    % (where, "、".join(domains[:3]) or "未列出"),
+                    "实测定向广告/个性化推荐是否使用可重置标识，并提供关闭入口",
+                    "需实测", "high", source="xcprivacy:tracking:" + owner,
+                ))
     return out
 
 
@@ -656,6 +723,23 @@ def _miniapp_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
             "包内未发现隐私政策/协议页面（按文件名与内容特征扫描）",
             "在小程序内实际查找隐私政策入口，确认是否可正常访问",
             "需实测", "medium", source="policyPages"))
+
+    # 微信小程序隐私协议接口：2023.9 起，调用隐私类接口前必须弹出
+    # 「用户隐私保护提示」并取得同意。只调敏感接口、却完全没接隐私协议
+    # 三件套之一，是值得实测的形态（可能走宿主统一弹窗，故不给方向）。
+    apis = {str(c.get("api") or "") for c in pkg.get("capabilities") or []}
+    privacy_hooks = {"wx.getPrivacySetting", "wx.onNeedPrivacyAuthorization",
+                     "wx.requirePrivacyAuthorize"}
+    sensitive = {a for a in apis if a.startswith("wx.")} - privacy_hooks - {
+        "wx.openPrivacyContract", "wx.getSetting", "wx.openSetting"}
+    if sensitive and not (apis & privacy_hooks):
+        out.append(_ev(
+            "capability", "5.2.1.7",
+            "代码引用了 %d 个隐私相关接口，但未发现 getPrivacySetting / "
+            "onNeedPrivacyAuthorization / requirePrivacyAuthorize 等隐私协议接口" % len(sensitive),
+            "实测首次调用敏感接口前是否弹出隐私授权提示；未接入官方隐私协议流程时，"
+            "需确认宿主是否统一兜底",
+            "需实测", "medium", source="privacyProtocol:missing"))
     return out
 
 
@@ -973,16 +1057,21 @@ def summarize(findings: List[Dict[str, Any]]) -> Dict[str, Any]:
     by_kind: Dict[str, int] = {}
     by_suggest: Dict[str, int] = {}
     for f in findings:
-        by_kind[f["kind"]] = by_kind.get(f["kind"], 0) + 1
-        by_suggest[f["suggested"]] = by_suggest.get(f["suggested"], 0) + 1
+        # 统计层必须容忍缺字段：补跑接口（/artifact/ai）收到的 artifact 可能来自
+        # 旧版解析结果或被手工裁剪过，用 f["kind"] 会抛 KeyError，而统计只是
+        # 附带信息，不能因为它把已经跑完的 AI 研判结果一起废掉。
+        kind = f.get("kind") or "未知"
+        suggested = f.get("suggested") or "需实测"
+        by_kind[kind] = by_kind.get(kind, 0) + 1
+        by_suggest[suggested] = by_suggest.get(suggested, 0) + 1
     return {
         "total": len(findings),
         "hit": len(findings),
         "byKind": by_kind,
         "bySuggested": by_suggest,
-        "highConfidence": sum(1 for f in findings if f["confidence"] == "high"),
+        "highConfidence": sum(1 for f in findings if f.get("confidence") == "high"),
         "suspectedNonconform": sum(
-            1 for f in findings if f["suggested"] == "倾向不符合"),
+            1 for f in findings if f.get("suggested") == "倾向不符合"),
         "note": "均为待核实证据，不构成结论；运行时行为需抓包确认",
     }
 

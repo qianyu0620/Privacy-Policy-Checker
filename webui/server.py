@@ -25,6 +25,7 @@ import json
 import mimetypes
 import os
 import socket
+import struct
 import sys
 import threading
 import traceback
@@ -56,6 +57,9 @@ MAX_BODY = 64 * 1024 * 1024
 # 与前端 BETA_MAX（200MiB 原文件）对齐：200MiB 原文件 → base64 约 267MB。
 # 留到 300MB，超过仍拒（不静默截断）。
 ARTIFACT_MAX_BODY = 300 * 1024 * 1024
+# 流式通路（/api/artifact/parse-stream）按原文件字节计上限，不 base64，与前端 BETA_MAX 一致。
+ARTIFACT_MAX_BYTES = 200 * 1024 * 1024
+ARTIFACT_OPTIONS_MAX = 8 * 1024 * 1024
 ALLOWED_UPLOAD_EXT = (".docx", ".pdf", ".txt", ".md")
 
 
@@ -76,7 +80,7 @@ _STATIC_CACHE: dict = {}
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "PrivacyCompliance/1.1"
+    server_version = "PrivacyCompliance/2.0.1-beta"
     protocol_version = "HTTP/1.1"
 
     # -- 基础设施 --------------------------------------------------------
@@ -112,6 +116,18 @@ class Handler(BaseHTTPRequestHandler):
             if not chunk:
                 break
             left -= len(chunk)
+
+    def _read_exact(self, length):
+        """读满 length 字节（rfile.read 可能短读）。"""
+        chunks = []
+        left = length
+        while left > 0:
+            chunk = self.rfile.read(min(left, 1 << 20))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            left -= len(chunk)
+        return b"".join(chunks)
 
     def _read_json(self, limit=None):
         """读并解析请求体。limit 用于需要更大体积的路由（如安装包解析）。"""
@@ -197,6 +213,14 @@ class Handler(BaseHTTPRequestHandler):
             # 用户在面板里切开关立刻生效，不用重启本地服务。
             return self._handle_artifact_parse(
                 self._read_json(limit=ARTIFACT_MAX_BODY))
+        if path == "/api/artifact/parse-stream":
+            # 安装包流式解析：帧格式 = 4 字节大端选项长度 + 选项 JSON + 文件原始字节。
+            # 与 /api/artifact/parse 同一个解析器、同一个开关判定，只是不经过 base64。
+            return self._handle_artifact_stream()
+        if path == "/api/artifact/ai":
+            # 补跑包侧 AI：让「先解析包、后导入政策」也能交叉核对。
+            # body 里带着整个 artifact（findings 可达数百条），沿用大包上限。
+            return self._handle_artifact_ai(self._read_json(limit=ARTIFACT_MAX_BODY))
         if path == "/api/fetch-url":
             # 第三方 SDK 清单网址：模型不能上网，由本机抓成纯文本再交给模型。
             return self._handle_command("fetch_url", self._read_json())
@@ -280,6 +304,85 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return self._json({"ok": False, "code": "parse-failed",
                                "error": "解析失败",
+                               "detail": traceback.format_exc()[-800:]}, 500)
+        return self._json(result, 200 if result.get("ok", True) else 400)
+
+    def _handle_artifact_ai(self, req):
+        """对已解析的安装包补跑 AI 研判（实现见 privacy_cli.cmd_artifact_ai）。
+
+        与 /api/artifact/parse 同一个 Beta 开关判定：包解析本身是 Beta 能力，
+        拿着包结果反复研判同样不该在开关关掉时可用。
+        """
+        from privacy_compliance import flag as flag_mod
+        state = flag_mod.is_enabled()
+        if not state.get("enabled"):
+            return self._json({
+                "ok": False, "code": "beta-disabled", "enabled": False,
+                "error": "Beta 包解析未开启，请在设置里打开「Beta 包解析」开关",
+            }, 404)
+        try:
+            result = privacy_cli.cmd_artifact_ai(req)
+        except ValueError as exc:
+            return self._json({"ok": False, "code": "ai-failed", "error": str(exc)}, 400)
+        except Exception:
+            return self._json({"ok": False, "code": "ai-failed",
+                               "error": "AI 研判失败",
+                               "detail": traceback.format_exc()[-800:]}, 500)
+        return self._json(result, 200 if result.get("ok", True) else 400)
+
+    def _handle_artifact_stream(self):
+        """安装包流式解析：不 base64、不落盘，字节读进内存后直接交给解析器。
+
+        为什么单独开一条：169MB 的银行 APK base64 后 226MB，走 JSON 的话
+        json.loads 会同时持有字节串、解码后的 str 和解析结果三份内存，
+        峰值上 GB；这里只留一份原始字节。
+        """
+        from privacy_compliance import flag as flag_mod
+        length = int(self.headers.get("Content-Length") or 0)
+        state = flag_mod.is_enabled()
+        if not state.get("enabled"):
+            self._discard(length)
+            return self._json({
+                "ok": False, "code": "beta-disabled", "enabled": False,
+                "error": "Beta 包解析未开启，请在设置里打开「Beta 包解析」开关",
+            }, 404)
+        if length <= 0:
+            return self._error("空的上传")
+        if length > ARTIFACT_MAX_BYTES + ARTIFACT_OPTIONS_MAX + 4:
+            # 先把 body 读掉再回错，否则浏览器只看到 Failed to fetch。
+            self._discard(length)
+            return self._json({
+                "ok": False, "code": "too-large",
+                "error": "安装包超过 %dMB 上限，已拒绝解析" % (ARTIFACT_MAX_BYTES // 1048576),
+            }, 413)
+        n = struct.unpack(">I", self._read_exact(4))[0]
+        if n > ARTIFACT_OPTIONS_MAX:
+            self._discard(max(0, length - 4))
+            return self._json({
+                "ok": False, "code": "bad-request",
+                "error": "选项区超过 %dMB 上限" % (ARTIFACT_OPTIONS_MAX // 1048576),
+            }, 400)
+        raw_opts = self._read_exact(n)
+        try:
+            req = json.loads(raw_opts.decode("utf-8"))
+        except Exception as exc:
+            self._discard(max(0, length - 4 - n))
+            return self._json({
+                "ok": False, "code": "bad-request",
+                "error": "选项不是合法 JSON：%s" % exc,
+            }, 400)
+        data = self._read_exact(max(0, length - 4 - n))
+        if len(data) > ARTIFACT_MAX_BYTES:
+            return self._json({
+                "ok": False, "code": "too-large",
+                "error": "安装包超过 %dMB 上限，已拒绝解析" % (ARTIFACT_MAX_BYTES // 1048576),
+            }, 413)
+        try:
+            result = privacy_cli.cmd_artifact_parse(req, raw=data)
+        except ValueError as exc:
+            return self._json({"ok": False, "code": "parse-failed", "error": str(exc)}, 400)
+        except Exception:
+            return self._json({"ok": False, "code": "parse-failed", "error": "解析失败",
                                "detail": traceback.format_exc()[-800:]}, 500)
         return self._json(result, 200 if result.get("ok", True) else 400)
 

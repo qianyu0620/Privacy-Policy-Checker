@@ -70,7 +70,7 @@ SYSTEM_PROMPT = """你是一名移动应用个人信息保护合规检测工程�
 
 
 def _client(api_key: str, base_url: str = "https://api.deepseek.com",
-            model: str = "deepseek-chat", timeout: int = 120):
+            model: str = "", timeout: int = 120):
     from privacy_compliance.ai import DeepSeekClient
     return DeepSeekClient(api_key=api_key, base_url=base_url,
                           model=model, timeout=timeout)
@@ -137,6 +137,18 @@ def _facts_block(pkg: Dict[str, Any], platform: str) -> str:
     ver = pkg.get("versionName") or m.get("versionName") or ""
     lines.append("包名：%s%s" % (ident, ("　版本：" + ver) if ver else ""))
     lines.append("平台口径：%s" % platform)
+
+    # 签名事实也要给模型：自签名证书、证书过期、密钥位数过短都是检测项会关心的
+    # 客观事实，之前只在界面上展示，模型完全看不到。
+    sig = pkg.get("signature") or {}
+    if sig and (sig.get("signatureInfo") or sig.get("summary")):
+        subject = sig.get("signatureInfo") or ""
+        extra = sig.get("summary") or ""
+        lines.append("签名证书：%s%s" % (subject or "-", ("（" + extra + "）") if extra else ""))
+        if sig.get("error"):
+            lines.append("签名校验说明：%s（本工具只读证书，不验签）" % sig["error"])
+    elif sig.get("error"):
+        lines.append("签名：未读到证书（%s）" % sig["error"])
 
     perms = [str(p) for p in (pkg.get("permissions") or m.get("permissions") or []) if p]
     if perms:
@@ -264,12 +276,21 @@ def _clip(s: str, n: int) -> str:
 
 
 def _user_prompt(pkg: Dict[str, Any], platform: str,
-                 batch: List[Dict[str, Any]], policy_brief: str = "") -> str:
+                 batch: List[Dict[str, Any]], policy_brief: str = "",
+                 policy_text: str = "") -> str:
     head = ("以下是安装包的静态提取事实，请对 %d 个检测项逐一判定。\n\n"
             % len(batch))
     body_facts = _facts_block(pkg, platform)
     if policy_brief:
         head += ("【合规检测报告要求摘录】\n" + _clip(policy_brief, 1500) + "\n\n")
+    if policy_text:
+        head += (
+            "【隐私政策原文摘录】\n" + _clip(policy_text, 6000) + "\n\n"
+            "这是被测对象的隐私政策正文。请把包内事实与政策表述交叉核对：政策声称"
+            "不收集/不共享/未使用某类信息或某个第三方，而包内存在对应权限、敏感"
+            "接口或 SDK 时，在 reason 里点名并把结论判为「待核实」，写清要抓什么包"
+            "验证；不得仅凭包内事实直接判「不符合」。\n\n"
+        )
     body = "\n".join(_item_block(f) for f in batch)
     tail = (
         "\n\n只返回一个 JSON 对象，不要加解释、不要用 markdown 代码块：\n"
@@ -281,11 +302,13 @@ def _user_prompt(pkg: Dict[str, Any], platform: str,
 
 
 def _cache_key(pkg: Dict[str, Any], platform: str, model: str, standard: str,
-               policy_brief: str = "") -> str:
+               policy_brief: str = "", policy_text: str = "") -> str:
     # 判定要求变了结论就会变，必须进键——否则先按默认口径跑一遍，
-    # 之后补上自定义要求再跑，会直接吃到旧结论。
+    # 之后补上自定义要求再跑，会直接吃到旧结论。政策原文同理：带不带政策
+    # 交叉核对，包侧结论不同。
     import hashlib
-    tag = hashlib.sha1((policy_brief or "").encode("utf-8")).hexdigest()[:10]
+    tag = hashlib.sha1(((policy_brief or "") + "\n@@\n" + (policy_text or ""))
+                       .encode("utf-8")).hexdigest()[:10]
     return "pkg|%s|%s|%s|%s|%s" % (
         package_fingerprint(pkg), platform, model, standard, tag)
 
@@ -298,17 +321,30 @@ def last_failed_batches() -> List[str]:
     return list(_LAST_FAILED)
 
 
-def _judge_batch(client, pkg, platform, batch, policy_brief="") -> Dict[str, Dict]:
-    from privacy_compliance.ai import AiError, _extract_json, _normalize_conclusion
+def _judge_batch(client, pkg, platform, batch, policy_brief="",
+                 policy_text="") -> Dict[str, Dict]:
+    from privacy_compliance.ai import (AiError, _extract_json, _normalize_conclusion,
+                                       _salvage_items)
     msgs = [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": _user_prompt(pkg, platform, batch, policy_brief)},
+        {"role": "user", "content": _user_prompt(pkg, platform, batch, policy_brief,
+                                                 policy_text)},
     ]
-    raw = client.chat(msgs, max_tokens=4096)
-    data = _extract_json(raw)
-    items = data.get("items")
-    if not isinstance(items, list):
-        raise AiError("模型输出缺少 items 数组：%s" % str(data)[:300])
+    raw = client.chat(msgs, max_tokens=8192)
+    # 截断输出先抢救已写完的条目：整批作废等于白花钱，而且已经答出来的项
+    # 明明有结论却被降级，报告质量反而更差。
+    items = None
+    try:
+        data = _extract_json(raw)
+        got_items = data.get("items")
+        if isinstance(got_items, list):
+            items = got_items
+    except AiError:
+        items = None
+    if items is None:
+        items = _salvage_items(raw)
+        if not items:
+            raise AiError("模型输出缺少可解析的 items 数组：%s" % str(raw)[:300])
 
     wanted = {f["no"] for f in batch}
     out: Dict[str, Dict] = {}
@@ -343,11 +379,13 @@ def adjudicate(pkg: Dict[str, Any], platform: str,
                rules_by_no: Dict[str, Any],
                api_key: str,
                base_url: str = "https://api.deepseek.com",
-               model: str = "deepseek-chat",
+               model: str = "",
                standard: str = "strict",
                policy_brief: str = "",
+               policy_text: str = "",
                batch_size: int = BATCH_SIZE,
-               max_workers: int = MAX_WORKERS) -> List[Dict[str, Any]]:
+               max_workers: int = MAX_WORKERS,
+               max_findings: Optional[int] = None) -> List[Dict[str, Any]]:
     """对 findigs（judge 的产出）逐项做 AI 研判，把建议写回每条。
 
     每个 finding 会被补上：
@@ -357,6 +395,11 @@ def adjudicate(pkg: Dict[str, Any], platform: str,
     """
     global _LAST_FAILED
     _LAST_FAILED = []
+
+    # 模型名留空 → 按 baseUrl 退回该服务商的快速档。必须在算缓存键之前定下来，
+    # 否则空串进键，换个默认模型后又吃到旧结论。
+    from privacy_compliance.ai import resolve_model
+    model = resolve_model(base_url, model)
 
     if not findings:
         return findings
@@ -373,8 +416,11 @@ def adjudicate(pkg: Dict[str, Any], platform: str,
                        -{"high": 3, "medium": 2, "low": 1}.get(f.get("confidence") or "", 0),
                        f.get("no") or ""),
     )
-    target = ranked[:MAX_FINDINGS]
-    skipped = [f["no"] for f in findings if f not in target]
+    # 默认值必须在这里现读模块常量：写成 `max_findings: int = MAX_FINDINGS` 会把
+    # 定义时的值钉死，调用方（和测试）改 ai_judge.MAX_FINDINGS 就不再生效。
+    target = ranked[:max(1, int(MAX_FINDINGS if max_findings is None else max_findings))]
+    target_ids = {id(f) for f in target}
+    skipped = [f["no"] for f in findings if id(f) not in target_ids]
 
     # 给每条补上规则正文，模型需要判定依据而不只是编号
     enriched: List[Dict[str, Any]] = []
@@ -392,7 +438,7 @@ def adjudicate(pkg: Dict[str, Any], platform: str,
     if not policy_brief:
         policy_brief = default_report_standard(platform)
 
-    key = _cache_key(pkg, platform, model, standard, policy_brief)
+    key = _cache_key(pkg, platform, model, standard, policy_brief, policy_text)
     cached = _CACHE.get(key) or {}
 
     batches: List[List[Dict[str, Any]]] = []
@@ -406,21 +452,44 @@ def adjudicate(pkg: Dict[str, Any], platform: str,
     results: Dict[str, Dict] = {}
 
     def work(chunk):
-        return _judge_batch(client, pkg, platform, chunk, policy_brief)
+        return _judge_batch(client, pkg, platform, chunk, policy_brief, policy_text)
 
     failed: List[str] = []
-    if batches:
+    by_no = {f["no"]: f for f in enriched}
+    # 输出侧失败（截断、空正文、漏答）值得缩小批次再试一次；上游错误
+    # （鉴权 / 网络 / 500）重试只是白等一遍。
+    _OUTPUT_SIDE = ("解析 JSON", "空内容", "items 数组", "漏答", "可解析的 items")
+
+    def _run(chunks: List[List[Dict[str, Any]]]) -> List[str]:
+        retry: List[str] = []
+        if not chunks:
+            return retry
         with ThreadPoolExecutor(max_workers=max(1, max_workers)) as pool:
-            for chunk, fut in [(b, pool.submit(work, b)) for b in batches]:
+            for chunk, fut in [(b, pool.submit(work, b)) for b in chunks]:
                 try:
                     got, missing = fut.result()
                 except Exception as exc:  # noqa: BLE001
+                    msg = str(exc)[:160]
                     failed.append("批次 %s：%s"
-                                  % (",".join(f["no"] for f in chunk), str(exc)[:160]))
+                                  % (",".join(f["no"] for f in chunk), msg))
+                    if any(k in msg for k in _OUTPUT_SIDE):
+                        retry.extend(f["no"] for f in chunk)
                     continue
                 results.update(got)
                 if missing:
                     failed.append("模型漏答：%s" % "、".join(missing))
+                    retry.extend(missing)
+        return retry
+
+    retry_nos = _run(batches)
+    if retry_nos:
+        small = max(1, batch_size // 4)
+        pending_nos = [no for no in dict.fromkeys(retry_nos) if no not in results]
+        retry_chunks = [[by_no[no] for no in pending_nos[i:i + small]]
+                        for i in range(0, len(pending_nos), small)]
+        still = _run(retry_chunks)
+        if still:
+            failed.append("补漏后仍未取得结论：%s" % "、".join(dict.fromkeys(still)))
 
     _LAST_FAILED = failed
     allres = dict(cached)

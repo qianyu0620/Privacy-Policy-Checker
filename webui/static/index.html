@@ -10,7 +10,7 @@
 
 <header class="top">
   <div class="brand">
-    <span class="mark" aria-hidden="true">检</span>
+    <span class="mark" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6z"/><path d="M8.8 11.8l2.3 2.3 4.2-4.6"/></svg></span>
     <div class="brand-txt">
       <h1>隐私合规检测</h1>
       <span class="ver" id="appVersion"></span>
@@ -33,7 +33,13 @@
 
 <main class="wrap">
 
-  <p class="lead">导入隐私政策，逐项给出结论；该你亲手抓包、实测的项单独列出。导出的 Word 与 Excel 与标准模板格式一致。</p>
+  <p class="lead">导入隐私政策，按检测清单逐项给出<strong>结论、政策原文依据与整改建议</strong>；必须亲手抓包、实测的项单独列出操作指引。导出的 Word 报告与 Excel 汇总表和标准模板逐格对齐。</p>
+  <div class="hero-chips" aria-label="工具能力">
+    <span>7 类平台口径 · 97 / 182 / 184 项清单</span>
+    <span>严格 / 宽松两套判定标准</span>
+    <span>规则引擎本机运行，AI 研判可选</span>
+    <span>APK / IPA / 小程序包静态解析</span>
+  </div>
 
   <!-- 1 检测对象 -->
   <section class="panel" id="card-target">
@@ -67,8 +73,8 @@
         <label class="f">
           <span>判定标准</span>
           <select id="standard">
-            <option value="lenient" selected>宽松 · 只报硬伤</option>
-            <option value="strict">严格 · 正式报告口径</option>
+            <option value="strict" selected>严格 · 正式报告口径</option>
+            <option value="lenient">宽松 · 只报硬伤</option>
           </select>
         </label>
       </div>
@@ -83,7 +89,7 @@
           <label class="f"><span>包名 / Bundle ID</span><input id="i_package" placeholder="com.example.app"></label>
           <label class="f"><span>软件大小</span><input id="i_size" placeholder="如：95.6M"></label>
           <label class="f"><span>软件版本</span><input id="i_version" placeholder="如：3.2.2"></label>
-          <label class="f"><span>签名信息</span><input id="i_signature" placeholder="CN=…, OU=…, O=… 解析安装包后自动填"></label>
+          <label class="f"><span>签名信息<em id="i_signature_note"></em></span><input id="i_signature" placeholder="CN=…, OU=…, O=… 解析安装包后自动填"></label>
           <label class="f wide">
             <span>服务类型<em>决定 5.3.1.4 / 5.3.1.5 哪一项适用</em></span>
             <select id="i_svc">
@@ -151,7 +157,7 @@
         <label class="f"><span>服务商</span><select id="provider"></select></label>
         <label class="f wide"><span>接口地址</span><input id="baseUrl" placeholder="https://api.deepseek.com" spellcheck="false" autocomplete="off"></label>
         <label class="f wide"><span>API Key</span><input id="apiKey" type="password" placeholder="sk-…" spellcheck="false" autocomplete="off"></label>
-        <label class="f"><span>模型</span><input id="model" list="modelList" placeholder="deepseek-chat" spellcheck="false" autocomplete="off"><datalist id="modelList"></datalist></label>
+        <label class="f"><span>模型</span><input id="model" list="modelList" placeholder="留空 = 该服务商快速档" spellcheck="false" autocomplete="off"><datalist id="modelList"></datalist></label>
         <label class="f"><span>可用模型</span><button class="btn subtle" id="btnModels" type="button">拉取列表</button></label>
       </div>
       <p class="hint" id="providerNote"></p>

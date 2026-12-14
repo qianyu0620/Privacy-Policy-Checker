@@ -10,8 +10,10 @@
     python scripts/selftest_web.py            # 用临时端口起服务，测完关掉
 """
 import base64
+import io
 import json
 import os
+import struct
 import sys
 import threading
 import time
@@ -378,6 +380,50 @@ def main():
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", "replace")
             check("抓取守卫拦住 %s" % bad, why in body, body[:120])
+
+    # 安装包流式通路：帧格式 = 4 字节大端选项长度 + 选项 JSON + 文件字节。
+    # 这条通路存在的理由就是「大包不 base64、不落盘」，所以必须用原始字节打，
+    # 不能图省事走 post() 的 JSON —— 那样测到的仍是旧通路。
+    from privacy_compliance import flag as flag_mod
+
+    def stream(body):
+        req = urllib.request.Request(
+            base + "/api/artifact/parse-stream?name=stream.apk",
+            data=body, method="POST",
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                return r.status, json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            raw = e.read().decode("utf-8", "replace")
+            try:
+                return e.code, json.loads(raw)
+            except Exception:
+                return e.code, {"raw": raw}
+
+    prev_flag = flag_mod.is_enabled().get("enabled")
+    flag_mod.set_enabled(True)
+    try:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("AndroidManifest.xml", '<manifest package="com.example.stream"/>')
+        fake = buf.getvalue()
+        opts = json.dumps({"name": "stream.apk", "platform": "android", "useAi": False}).encode("utf-8")
+        st, res = stream(struct.pack(">I", len(opts)) + opts + fake)
+        check("流式解析回 200 且 ok", st == 200 and res.get("ok") is True, str(res)[:160])
+        check("流式解析收到的字节数与上传的一致", res.get("size") == len(fake), str(res.get("size")))
+
+        st, res = stream(struct.pack(">I", 7) + b"{bad}" + fake)
+        check("选项区不是 JSON 时回 400 bad-request",
+              st == 400 and res.get("code") == "bad-request", str(res)[:160])
+
+        flag_mod.set_enabled(False)
+        st, res = stream(struct.pack(">I", len(opts)) + opts + fake)
+        check("开关关闭时流式通路回 404 beta-disabled",
+              st == 404 and res.get("code") == "beta-disabled", str(res)[:160])
+    finally:
+        flag_mod.set_enabled(prev_flag)
 
     httpd.shutdown()
     print("\n" + "=" * 60)

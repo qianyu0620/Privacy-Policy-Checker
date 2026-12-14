@@ -19,6 +19,8 @@ import zipfile
 from typing import Any, Dict, List, Optional
 
 from .asn1 import DerError, parse_certificate
+# 自签名/过期/人话说明的判定与 Android 侧共用一套，避免两边口径漂移。
+from .signing import _is_expired, _is_self_signed, _summary
 
 
 def _plist_from_mobileprovision(blob: bytes) -> Optional[Dict[str, Any]]:
@@ -63,13 +65,21 @@ def _dn_no_space(cert: Dict[str, Any]) -> str:
 
 
 def extract_signature_ipa(zf: zipfile.ZipFile) -> Dict[str, Any]:
-    """返回 {signatureInfo, certs, primary, teamName, expiration, error}。"""
+    """返回 {signatureInfo, certs, primary, teamName, expiration, selfSigned,
+    expired, summary, error}。
+
+    `selfSigned / expired / summary` 与 Android 侧同源同判（signing.py），
+    报告 2.1 信息清单两边都要求填。
+    """
     out: Dict[str, Any] = {
         "signatureInfo": "",
         "certs": [],
         "primary": None,
         "teamName": "",
         "expiration": "",
+        "selfSigned": None,
+        "expired": None,
+        "summary": "",
         "error": "",
     }
     name = _find_mobileprovision(zf.namelist())
@@ -109,4 +119,11 @@ def extract_signature_ipa(zf: zipfile.ZipFile) -> Dict[str, Any]:
         out["signatureInfo"] = _dn_no_space(out["primary"])
     else:
         out["error"] = "描述文件里没有可解析的开发者证书"
+
+    out["selfSigned"] = _is_self_signed(out["primary"])
+    out["expired"] = _is_expired(out["primary"])
+    out["summary"] = _summary(out)
+    if out["teamName"]:
+        out["summary"] = (out["summary"] + " · " if out["summary"] else "") + \
+            "团队 " + out["teamName"]
     return out

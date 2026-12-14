@@ -125,6 +125,57 @@ def cmd_analyze(req):
     # 判定口径：strict（默认，正式报告口径）/ lenient（只报"完全没提"与"自相矛盾"）
     standard = engine_mod.normalize_standard(req.get("standard"))
 
+    # 安装包静态事实（Beta 包解析的产出）：作为政策侧 AI 研判的交叉核对线索，
+    # 并逐项附到结果行上。静态事实只能证明「包里具备该能力」，证明不了
+    # 「运行时真这么干」，所以这里只当证据用，绝不据此改结论。
+    artifact = req.get("artifact") if isinstance(req.get("artifact"), dict) else None
+    package_brief = ""
+    pkg_by_no = {}
+    package_meta = None
+    if artifact:
+        try:
+            from beta_package_analysis import ai_judge as _aj
+            from beta_package_analysis import judge as _judge_mod
+            pkg_platform = artifact.get("platform") or _guess_platform(artifact)
+            # 包是旧口径解析的、而现在政策按另一套规则库在跑时，不能直接把
+            # 旧 findings 的编号当成本次编号：97 项与 184 项里同一个 5.2.7.1
+            # 指向的是不同检测项。包格式与当前口径相容就按当前口径重算一次
+            # 静态判定（纯本地、毫秒级），这样行关联和政策交叉核对都是对的。
+            if str(pkg_platform) != str(platform):
+                if not _judge_mod.platform_mismatch(artifact, platform):
+                    # judge.evaluate 的 policy 是**纯文本**（内部直接 .lower()），
+                    # 而这里的 policy 是 Policy 对象——传对象进去会整段装配失败。
+                    policy_text = getattr(policy, "full_text", "") or ""
+                    artifact = dict(artifact)
+                    artifact["findings"] = _judge_mod.evaluate(
+                        artifact, platform, policy=policy_text or None)
+                    pkg_platform = platform
+            facts = _aj._facts_block(artifact, pkg_platform)
+            lines = []
+            for pf in (artifact.get("findings") or [])[:60]:
+                ev = "；".join(str(e) for e in (pf.get("evidence") or [])[:2])
+                lines.append("- %s %s｜%s｜%s" % (pf.get("no") or "", pf.get("title") or "",
+                                                pf.get("suggested") or "", ev[:120]))
+            package_brief = (facts + "\n\n【包侧规则初判（待核实，非结论）】\n"
+                             + "\n".join(lines))[:6000]
+            if str(pkg_platform) == str(platform):
+                pkg_by_no = {str(pf.get("no")): pf for pf in (artifact.get("findings") or [])
+                             if pf.get("no")}
+            package_meta = {
+                "name": artifact.get("name") or "",
+                "format": artifact.get("format") or "",
+                "platform": pkg_platform,
+                "bundleId": artifact.get("bundleId") or "",
+                "versionName": artifact.get("versionName") or "",
+                "nFindings": len(artifact.get("findings") or []),
+                "rowLinked": len(pkg_by_no),
+                "platformMismatch": bool(pkg_by_no == {} and artifact.get("findings")),
+            }
+        except Exception as exc:
+            _log("[analyze] 安装包事实装配失败：", exc)
+            package_brief = ""
+            package_meta = {"error": str(exc)[:200]}
+
     # 1) 规则引擎初判（纯本地，瞬时）
     findings = engine_mod.analyze(policy, platform, standard)
     ai_meta = {"used": False, "reason": ""}
@@ -133,14 +184,19 @@ def cmd_analyze(req):
     if req.get("useAi"):
         api_key = (req.get("apiKey") or "").strip()
         if not api_key:
-            ai_meta = {"used": False, "reason": "未提供 DeepSeek API Key，已仅使用规则引擎"}
+            ai_meta = {"used": False, "reason": "未提供 API Key，已仅使用规则引擎"}
         else:
             try:
-                from privacy_compliance.ai import adjudicate  # 延迟导入：没装/没配也能跑纯规则
+                from privacy_compliance.ai import (adjudicate,
+                                                   resolve_model)  # 延迟导入：没装/没配也能跑纯规则
+                used_base = req.get("baseUrl") or "https://api.deepseek.com"
+                # 模型名不再硬绑某个具体模型：用户填什么用什么，没填才按
+                # baseUrl 退回该服务商的快速档（providers.py）。
+                used_model = resolve_model(used_base, req.get("model") or "")
                 findings = adjudicate(
                     policy, rules, base_findings=findings, api_key=api_key,
-                    base_url=req.get("baseUrl") or "https://api.deepseek.com",
-                    model=req.get("model") or "deepseek-chat",
+                    base_url=used_base,
+                    model=used_model,
                     batch_size=int(req.get("batchSize") or 16),
                     max_workers=int(req.get("maxWorkers") or 8),
                     only_pending=bool(req.get("onlyPending")),
@@ -148,6 +204,7 @@ def cmd_analyze(req):
                     # 缓存键也带档位，否则切换档位会直接吃到另一档的旧结论。
                     standard=standard,
                     sdk_brief=sdk_brief,
+                    package_brief=package_brief,
                 )
                 # adjudicate() 内部对失败的批次是静默降级的，所以这里必须按 note 实际
                 # 统计「有多少项真是模型给的」，否则 Key 无效时会谎报"AI 已生效"。
@@ -163,15 +220,15 @@ def cmd_analyze(req):
                     ai_meta = {"used": False, "reason":
                                "AI 研判全部失败，已降级为规则引擎结果。原因：" + hint +
                                "（请检查 baseUrl / API Key / 模型名，或稍后重试）",
-                               "model": req.get("model") or "deepseek-chat",
-                               "baseUrl": req.get("baseUrl") or "https://api.deepseek.com",
+                               "model": used_model,
+                               "baseUrl": used_base,
                                "aiCount": 0, "fallbackCount": n_fb,
                                "failedBatches": failed_batches[:3]}
                 else:
                     ai_meta = {"used": True,
                                "reason": ("其中 %d 项 AI 未给出结论，已沿用规则引擎结果"
                                           % n_fb) if n_fb else "",
-                               "model": req.get("model") or "deepseek-chat",
+                               "model": used_model,
                                "aiCount": n_ai, "fallbackCount": n_fb}
             except Exception as exc:  # AI 挂了不能毁掉整次分析
                 ai_meta = {"used": False,
@@ -257,6 +314,17 @@ def cmd_analyze(req):
                 rows[-1]["evidence_chain"] = [x.to_dict() for x in evidence_builder(policy, r, f, evidence=rows[-1]["evidence"])]
             except Exception as exc:
                 _log("[analyze] evidence chain skipped:", exc)
+        # 安装包侧证据（Beta 包解析）：只作证据展示，不参与结论计算。
+        pf = pkg_by_no.get(r.no)
+        if pf:
+            rows[-1]["pkg"] = {
+                "suggested": pf.get("suggested") or "",
+                "confidence": pf.get("confidence") or "",
+                "evidence": [str(e) for e in (pf.get("evidence") or [])[:4]],
+                "ai": pf.get("aiConclusion") or "",
+                "aiReason": pf.get("aiReason") or "",
+                "aiNote": pf.get("aiNote") or "",
+            }
 
     worklist = assist.build_worklist(rules, findings)
     return {
@@ -272,6 +340,7 @@ def cmd_analyze(req):
         "serviceType": engine_mod.normalize_service_type(
             req.get("serviceType") or "auto", req.get("appType") or ""),
         "sdk": sdk_cmp,
+        "package": package_meta,
         "adviceAuto": n_advice,
     }
 
@@ -383,12 +452,13 @@ def _safe(name):
 # beta 包解析
 # ---------------------------------------------------------------------------
 
-def cmd_artifact_parse(req):
+def cmd_artifact_parse(req, raw=None):
     """解析安装包，返回事实 + 规则映射（Beta）。
 
-    两种入参：path（本地路径）或 dataBase64（前端上传）。base64 那条路会先
-    解到内存再解析，不落临时文件 —— 安装包可能含未公开的业务包名，
-    落盘就等于在磁盘上留了份副本。
+    入参三选一：path（本地路径）、dataBase64（前端上传）、raw（调用方已经把
+    字节读进内存 —— 流式上传的 parse-stream 通路走这条）。base64 与 raw 都只在
+    内存里解析，不落临时文件 —— 安装包可能含未公开的业务包名，落盘就等于在
+    磁盘上留了份副本。
 
     第三个可选入参 policy（政策正文）：给了就做交叉核对 —— 包里检出某个 SDK、
     政策里搜不到它的名字，「未告知所集成第三方SDK」这类结论才有方向性。
@@ -399,7 +469,10 @@ def cmd_artifact_parse(req):
     from beta_package_analysis import judge
 
     name = (req.get("name") or "").strip()
-    if req.get("path"):
+    if raw is not None:
+        # 流式通路：字节已经是 bytes，不经过 base64，省掉 1/3 体积与两份拷贝。
+        result = parse_bytes(raw, name or "artifact")
+    elif req.get("path"):
         result = parse_file(req["path"])
     elif req.get("dataBase64"):
         blob = req["dataBase64"]
@@ -416,17 +489,33 @@ def cmd_artifact_parse(req):
     if name:
         result["name"] = name
 
-    # 口径：用户显式指定优先；没指定就按包格式推，推不出来才回 android
+    # 口径（内容匹配）：安装包的格式说了算。
+    # 用户拿 APK 来解析、面板上却还停在「微信服务号」时，若按 wanted 判，
+    # 97 项编号与包侧证据完全对不上，后面「一起分析」就永远关联不到行。
+    # 所以格式能认出平台时以格式为准，并把切换显式告诉前端（前端同步改下拉），
+    # 用户仍然可以再手动改回去——这是默认值，不是锁死。
     wanted = (req.get("platform") or "").strip()
     detected = _guess_platform(result)
     platform = wanted or detected
+    mismatch = judge.platform_mismatch(result, platform) if wanted else ""
+    if wanted and mismatch and detected:
+        result["platformAutoSwitched"] = {"from": wanted, "to": detected}
+        result["platformWarning"] = ("%s 本次已按安装包格式自动改用「%s」口径判定。"
+                                     % (mismatch, detected))
+        platform = detected
+    elif mismatch:
+        result["platformWarning"] = mismatch
     result["platform"] = platform
     result["detectedPlatform"] = detected
-    mismatch = judge.platform_mismatch(result, platform) if wanted else ""
-    if mismatch:
-        result["platformWarning"] = mismatch
 
     policy = req.get("policy") or ""
+    if not policy and req.get("policyBase64"):
+        try:
+            policy = _policy_text_from_upload(req.get("policyBase64"),
+                                              req.get("policyName") or "policy.docx")
+        except Exception as exc:
+            _log("[artifact] 政策文件解析失败：", exc)
+            result["policyError"] = str(exc)[:200]
     try:
         result["findings"] = judge.evaluate(result, platform, policy=policy or None)
         result["judgeStats"] = judge.summarize(result["findings"])
@@ -442,41 +531,136 @@ def cmd_artifact_parse(req):
     # 符合/不符合。这一层的价值是把多条事实合成一个可签字的判断，
     # 代价是可能编造 —— 所以它输出的只是「建议」，且必须引用具体事实。
     if req.get("useAi"):
-        result["ai"] = _artifact_ai(result, platform, req, sdk_brief if "sdk_brief" in dir() else "")
+        result["ai"] = _artifact_ai(result, platform, req, policy_text=policy)
+    elif req.get("policy") or req.get("policyBase64"):
+        # 没开 AI 但给了政策：登记一下，后面「分析」那一步补跑 AI 时要用它
+        result["policyForAi"] = policy
 
     return {"ok": True, **result}
 
 
-def _artifact_ai(result, platform, req, _unused=""):
-    """跑 AI 研判并把结果合并进 findings。任何失败都如实返回，不假装成功。"""
+def _artifact_ai(result, platform, req, policy_text=""):
+    """跑 AI 研判并把结果合并进 findings。任何失败都如实返回，不假装成功。
+
+    `policy_text` 由调用方传**已解出的政策正文**：政策在前端可能以 docx 的
+    base64 形式上传，只从 req["policy"] 取会拿到空串，于是界面显示
+    「已交叉核对」而模型其实一个字都没读到 —— 这正是「给了政策又给了包，
+    AI 却像没看见政策」的根因。
+    """
     from beta_package_analysis import ai_judge
     from privacy_compliance import engine as engine_mod
+    from privacy_compliance.ai import resolve_model
 
     api_key = (req.get("apiKey") or "").strip()
     if not api_key:
-        return {"used": False, "reason": "未提供 DeepSeek API Key，仅输出静态证据"}
+        return {"used": False, "reason": "未提供 API Key，仅输出静态证据"}
     findings = result.get("findings") or []
     if not findings:
         return {"used": False, "reason": "没有可研判的检测项"}
+    base_url = req.get("baseUrl") or "https://api.deepseek.com"
+    model = resolve_model(base_url, req.get("model") or "")
     try:
         rules_by_no = {r.no: r for r in engine_mod.load_rules(platform)}
         ai_judge.adjudicate(
             result, platform, findings, rules_by_no,
             api_key=api_key,
-            base_url=(req.get("baseUrl") or "https://api.deepseek.com"),
-            model=(req.get("model") or "deepseek-chat"),
+            base_url=base_url,
+            model=model,
             standard=(req.get("standard") or "strict"),
             policy_brief=(req.get("reportStandard") or ""),
+            # 政策正文一并给模型：包内事实要和政策表述交叉核对，
+            # 政策说「不收集/不共享」而包里有对应权限或 SDK 时才值得标待核实。
+            # 调用方显式传的正文优先；没传就退回请求里的 policy（旧调用方式），
+            # 再退回解析时留在包结果里的 policyForAi。三条都空才是「没给政策」。
+            policy_text=(policy_text or (req.get("policy") or "")
+                         or result.get("policyForAi") or ""),
+            # 送 AI 的条数上限：面板里默认 60 条够用了（弱证据项注定待核实），
+            # 但用户显式要求全量研判时不该被悄悄截掉。
+            max_findings=int(req.get("maxFindings") or 60),
         )
         stats = ai_judge.summarize(findings)
         result["findings"] = findings
-        return {"used": stats["aiJudged"] > 0, **stats}
+        return {"used": stats["aiJudged"] > 0, "model": model, **stats}
     except Exception as exc:  # noqa: BLE001 - 降级必须如实上报
         _log("[artifact] ai judge failed:", exc)
         for f in findings:
             f.setdefault("aiNote", "AI 研判失败，已保留静态证据")
-        return {"used": False, "reason": "AI 研判失败：%s" % str(exc)[:200]}
+        return {"used": False, "model": model, "reason": "AI 研判失败：%s" % str(exc)[:200]}
 
+
+def cmd_artifact_ai(req):
+    """对「已解析的安装包」补跑 AI 研判 —— 让政策与包的先后顺序不再有影响。
+
+    之前只有解析那一次机会：先解析包、后导入政策，就再也无法把两者交叉
+    核对；用户反馈的「用这个 apk 分析的时候 AI 研判就用不了」就是这条断链。
+    入参：artifact（cmd_artifact_parse 的返回，原样回传）+ 政策（policy 或
+    policyBase64/policyName）+ apiKey/baseUrl/model/standard/reportStandard。
+    """
+    artifact = req.get("artifact") if isinstance(req.get("artifact"), dict) else None
+    if not artifact:
+        raise ValueError("缺少 artifact（先解析安装包，再把解析结果传回来）")
+    findings = artifact.get("findings") or []
+    if not findings:
+        return {"ok": True, "findings": [], "ai": {"used": False,
+                "reason": "这个包还没有检测项，请先解析安装包"}}
+
+    platform = (req.get("platform") or artifact.get("platform")
+                or _guess_platform(artifact))
+    policy = req.get("policy") or ""
+    policy_error = ""
+    if not policy and req.get("policyBase64"):
+        try:
+            policy = _policy_text_from_upload(req.get("policyBase64"),
+                                              req.get("policyName") or "policy.docx")
+        except Exception as exc:  # noqa: BLE001
+            policy_error = str(exc)[:200]
+            _log("[artifact/ai] 政策文件解析失败：", exc)
+    result = dict(artifact)
+    ai = _artifact_ai(result, platform, req, policy_text=policy)
+    if policy_error:
+        ai["policyError"] = policy_error
+    if policy:
+        result["crossChecked"] = True
+    try:
+        stats = judge_stats(result.get("findings") or [])
+    except Exception as exc:  # noqa: BLE001 - 统计失败不能丢掉 AI 研判结果
+        _log("[artifact/ai] 统计失败，沿用解析时的统计：", exc)
+        stats = artifact.get("judgeStats") or {}
+    return {"ok": True, "platform": platform, "findings": result.get("findings") or [],
+            "judgeStats": stats, "ai": ai}
+
+
+def judge_stats(findings):
+    """补跑 AI 后重算包侧统计（不重新 import judge，避免重复加载规则）。"""
+    from beta_package_analysis import judge as judge_mod
+    return judge_mod.summarize(findings)
+
+
+
+def _policy_text_from_upload(b64, name):
+    """把前端传来的政策文件（docx/pdf/txt/md）解成纯文本，供包侧交叉核对。
+
+    只在内存与临时目录里过一遍，用完即删 —— 包解析本身承诺不落盘执行，
+    政策文件同样不该留在机器上。
+    """
+    import base64
+    name = os.path.basename(name or "policy.docx")
+    ext = os.path.splitext(name)[1].lower()
+    if ext not in ALLOWED_UPLOAD_EXT:
+        raise ValueError("不支持的政策文件格式 %s" % (ext or "(无扩展名)"))
+    data = base64.b64decode((b64 or "").split(",")[-1])
+    os.makedirs(UPLOAD_DIR, exist_ok=True)
+    safe = "".join(c if (c.isalnum() or c in "._-") else "_" for c in name)
+    path = os.path.join(UPLOAD_DIR, "artifact-" + safe)
+    with open(path, "wb") as f:
+        f.write(data)
+    try:
+        return load_policy(path).full_text or ""
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
 
 def _guess_platform(result):
@@ -589,19 +773,23 @@ def cmd_upload(req):
 
 
 def cmd_test_model(req):
-    """探一下 baseUrl + apiKey + model 能不能通，返回一条真实回复。"""
+    """探一下 baseUrl + apiKey + model 能不能通，返回一条真实回复。
+
+    模型名可以留空：这时按 baseUrl 用该服务商的快速档去试，省得用户为了
+    测个 Key 还得先记住某个具体模型名。
+    """
     base_url = (req.get("baseUrl") or "").strip().rstrip("/")
     api_key = (req.get("apiKey") or "").strip()
-    model = (req.get("model") or "").strip()
     if not base_url:
         return _err("请先填 baseUrl（例如 https://api.deepseek.com）")
+    from privacy_compliance.ai import DeepSeekClient, AiError, resolve_model
+    model = (req.get("model") or "").strip() or resolve_model(base_url, "")
     if not model:
-        return _err("请先填模型名")
-    from privacy_compliance.ai import DeepSeekClient, AiError
+        return _err("该接口地址没预置默认模型，请手填模型名")
     client = DeepSeekClient(base_url=base_url, api_key=api_key, model=model, timeout=40)
     try:
         reply = client.chat([{"role": "user", "content": "只回四个字：连接正常"}],
-                            max_tokens=32, json_mode=False)
+                            max_tokens=64, json_mode=False)
     except AiError as exc:
         return _err(str(exc))
     except Exception as exc:
@@ -618,7 +806,7 @@ def cmd_list_models(req):
       2. 服务商没给（无此接口/无权限/网络不通）→ 退回 providers.py 预置 → source="preset"
       3. 两边都没有（自定义网关）  → 空列表 + 明确提示手填 → source="empty"
     """
-    from privacy_compliance.providers import PROVIDERS
+    from privacy_compliance.providers import PROVIDERS, provider_for_base_url
     from privacy_compliance.ai import list_models
 
     base_url = (req.get("baseUrl") or "").strip().rstrip("/")
@@ -627,8 +815,15 @@ def cmd_list_models(req):
     preset = PROVIDERS.get(provider) or {}
     if not base_url:
         base_url = (preset.get("baseUrl") or "").strip()
+    # 手改过 baseUrl 时以地址为准找回服务商：否则 preset_models 为空，
+    # 远程拉取一失败就只能回「请手填」，明明认得出的快速档也白丢了。
+    if not preset:
+        preset = provider_for_base_url(base_url) or {}
 
     preset_models = list(preset.get("models") or [])
+    # defaultModel 一并返回：界面拉完列表可以直接把「快速档」预选上，
+    # 而不是拿 models[0]（预置数组的第一项未必是最便宜的那个）。
+    default_model = (preset.get("default") or "").strip()
     if not base_url:
         return {"ok": True, "models": preset_models, "source": "preset" if preset_models else "empty",
                 "note": "未填 baseUrl，只能给出预置模型名。"}
@@ -637,13 +832,14 @@ def cmd_list_models(req):
                          timeout=int(req.get("timeout") or 20))
     if result.get("ok") and result.get("models"):
         # 服务商返回的列表未必包含预置的特殊模型名（如 deepseek-reasoner 在老账号上），
-        # 合并去重后按字母序排，让用户既能选到新的也能选到惯用的。
+        # 合并去重，让用户既能选到新的也能选到惯用的。
         merged = list(result["models"])
         for m in preset_models:
             if m not in merged:
                 merged.append(m)
         return {"ok": True, "models": merged, "source": "remote",
                 "count": len(result["models"]), "baseUrl": base_url,
+                "defaultModel": default_model if default_model in merged else "",
                 "note": "已从服务商拉取 %d 个模型。" % len(result["models"])}
 
     # 拉取失败：给出预置列表，同时把失败原因带回去。
@@ -652,7 +848,8 @@ def cmd_list_models(req):
     err = result.get("error") or "服务商未返回模型列表"
     out = {"ok": True, "models": preset_models,
            "source": "preset" if preset_models else "empty",
-           "baseUrl": base_url, "error": err}
+           "baseUrl": base_url, "error": err,
+           "defaultModel": default_model if default_model in preset_models else ""}
     if not preset_models:
         if "404" in err:
             out["note"] = "该服务商没有 /models 接口，请直接在模型名里手填。"
@@ -741,6 +938,7 @@ COMMANDS = {
     "probe": cmd_probe,
     "beta": cmd_beta,
     "artifact_parse": cmd_artifact_parse,
+    "artifact_ai": cmd_artifact_ai,
 }
 
 

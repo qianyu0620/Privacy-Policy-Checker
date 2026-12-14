@@ -6,6 +6,10 @@
     python3 scripts/prepare_publish.py --owner <你的GitHub账号> [--repo Privacy-Policy-Checker]
 
 不传 --owner 时会尝试从 `git remote get-url origin` 里解析账号。
+
+写完会用 stamp_identity.py 校验四处身份字符串是否仍然一致 ——
+本脚本要改写 package.json，而 dsh.client 的行名必须等于包名，
+名字被改坏会让整个客户端面板静默消失（见 skill/SKILL.md「项目位置」）。
 """
 import argparse
 import json
@@ -21,15 +25,19 @@ AWESOME = os.path.join(ROOT, "awesome-entry.yml")
 
 # awesome-dsh-plugin 的收录条目模板。
 # 描述必须属实（评审会拿源码核对），且含 ": " 时必须加引号。
+# 措辞要覆盖全部平台口径，别退回只说公众号的旧版。
 AWESOME_CATEGORY = "security"
 AWESOME_EN = (
-    "Import a public-account or lifestyle-account privacy policy and get a 97-item "
-    "compliance assessment with per-item conclusions, a worklist of items that still "
-    "need manual testing, and a Word report plus Excel summary in a fixed template."
+    "Import a privacy policy for a WeChat service or official account, an Alipay "
+    "lifestyle account, a mini program, a HarmonyOS service or a mobile app, and get "
+    "a per-item compliance assessment (97 items for accounts, 182-184 for the others) "
+    "plus a worklist of the items only manual operation or traffic capture can settle, "
+    "then export a Word report and an Excel summary in a fixed template."
 )
 AWESOME_ZH = (
-    "导入公众号或生活号隐私政策，输出 97 项检测项的逐项结论、仍需人工实测的待办清单，"
-    "以及格式固定的 Word 报告与 Excel 汇总表。"
+    "导入微信服务号/公众号、支付宝生活号、小程序、鸿蒙元服务或 APP 的隐私政策，"
+    "逐项给出「符合/不符合/待核实」（号类 97 项，小程序·鸿蒙 182 项，APP 184 项），"
+    "把只能靠人工操作或抓包定案的项列成待办，并导出格式固定的 Word 检测报告与 Excel 汇总表。"
 )
 
 
@@ -89,6 +97,21 @@ def main():
     print("     community-entry.json  author / repo")
     print("     awesome-entry.yml  新建（拷到 awesome-dsh-plugin 的 data/plugins/<owner>__<repo>.yml）")
     print()
+
+    # 身份自检：本脚本改写过 package.json，顺带确认四处身份仍然同名。
+    stamp = os.path.join(ROOT, "scripts", "stamp_identity.py")
+    if os.path.exists(stamp):
+        rc = subprocess.call([sys.executable, stamp, ROOT, "--check"])
+        if rc != 0:
+            print(
+                "[!] 插件身份不一致 —— dsh.client 的行名必须等于包名，"
+                "否则整个客户端面板会静默消失。\n"
+                f"    修复：python3 scripts/stamp_identity.py . <正确的名字>",
+                file=sys.stderr,
+            )
+            return rc
+        print()
+
     print("下一步：")
     print(f"  git remote add origin https://github.com/{slug}.git")
     print("  git push -u origin main")

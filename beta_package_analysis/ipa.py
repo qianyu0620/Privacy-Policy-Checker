@@ -136,6 +136,21 @@ USAGE_KEYS: Dict[str, Dict[str, str]] = {
         "info": "局域网内的设备与服务",
         "rule": "5.7.8.1",
     },
+    "NSNearbyInteractionUsageDescription": {
+        "api": "NearbyInteraction / 超宽带",
+        "info": "UWB 测距（可推断与周边设备的相对位置）",
+        "rule": "5.7.8.1",
+    },
+    "NSSensorKitUsageDescription": {
+        "api": "SensorKit / 传感器研究",
+        "info": "传感器与行为研究数据",
+        "rule": "5.7.12.1",
+    },
+    "NFCReaderUsageDescription": {
+        "api": "CoreNFC / NFC 读取",
+        "info": "NFC 标签与卡片信息",
+        "rule": "5.7.8.1",
+    },
 }
 
 # 值得单独统计的框架（系统框架不算第三方 SDK）
@@ -180,6 +195,78 @@ def _parse_plist(blob: bytes) -> Optional[Dict[str, Any]]:
         return out if isinstance(out, dict) else None
     except Exception:
         return None
+
+
+# ---------------------------------------------------------------------------
+# PrivacyInfo.xcprivacy（iOS 17 隐私清单）
+# ---------------------------------------------------------------------------
+# Apple 自 2024 春季起强制：凡调用 Required Reason API 或收集特定类别数据，
+# 必须在隐私清单里声明；常见第三方 SDK 也必须自带清单。
+# 它回答的是「包自己声明要采什么」，与 Info.plist 的「系统弹窗说什么」互补，
+# 且**不需要运行**就能读到 —— 是静态侧最接近苹果官方口径的证据。
+_REQUIRED_REASON_CATEGORIES: Dict[str, str] = {
+    "NSPrivacyAccessedAPICategoryFileTimestamp": "文件时间戳（可作设备指纹）",
+    "NSPrivacyAccessedAPICategorySystemBootTime": "系统启动时间（可作设备指纹）",
+    "NSPrivacyAccessedAPICategoryDiskSpace": "磁盘空间（可作设备指纹）",
+    "NSPrivacyAccessedAPICategoryActiveKeyboards": "当前键盘（可推断输入法）",
+    "NSPrivacyAccessedAPICategoryUserDefaults": "UserDefaults（跨应用共享时可关联用户）",
+}
+
+# NSPrivacyDataCategories 的代码 → 数据类别名
+_DATA_CATEGORY_NAMES: Dict[str, str] = {
+    "CD1": "联系信息", "CD2": "位置信息", "CD3": "邮件/短信", "CD4": "通讯录",
+    "CD5": "健康与健身", "CD6": "用户内容", "CD7": "浏览/搜索历史",
+    "CD8": "诊断数据", "CD9": "偏好设置", "CD10": "其他数据",
+}
+
+
+def _privacy_manifest_owner(path: str, root: str) -> str:
+    """清单归属：主 App / 某第三方 framework / 某扩展。"""
+    if path == root + "PrivacyInfo.xcprivacy":
+        return "main"
+    rest = path[len(root):] if path.startswith(root) else path
+    if rest.startswith("Frameworks/"):
+        seg = rest[len("Frameworks/"):].split("/", 1)[0]
+        return seg.split(".framework")[0]
+    if rest.startswith("PlugIns/"):
+        seg = rest[len("PlugIns/"):].split("/", 1)[0]
+        return seg.split(".appex")[0]
+    return rest.split("/", 1)[0]
+
+
+def _parse_privacy_manifest(blob: bytes, owner: str) -> Optional[Dict[str, Any]]:
+    pl = _parse_plist(blob)
+    if not pl:
+        return None
+    apis: List[Dict[str, Any]] = []
+    for item in pl.get("NSPrivacyAccessedAPITypes") or []:
+        if not isinstance(item, dict):
+            continue
+        cat = str(item.get("NSPrivacyAccessedAPIType") or "")
+        apis.append({
+            "category": cat.replace("NSPrivacyAccessedAPICategory", ""),
+            "label": _REQUIRED_REASON_CATEGORIES.get(cat, cat),
+            "reasons": [str(r) for r in item.get("NSPrivacyAccessedAPITypeReasons") or []],
+        })
+    collected: List[Dict[str, Any]] = []
+    for item in pl.get("NSPrivacyCollectedDataTypes") or []:
+        if not isinstance(item, dict):
+            continue
+        cats = [str(c) for c in item.get("NSPrivacyDataCategories") or []]
+        collected.append({
+            "name": str(item.get("NSPrivacyDataCollectionName") or ""),
+            "categories": [_DATA_CATEGORY_NAMES.get(c.replace("DataTypes.", ""), c)
+                           for c in cats],
+            "tracking": bool(item.get("NSPrivacyTracking")),
+            "linked": bool(item.get("NSPrivacyLinkedTracking")),
+        })
+    return {
+        "owner": owner,
+        "accessedAPIs": apis,
+        "collectedDataTypes": collected,
+        "tracking": bool(pl.get("NSPrivacyTracking")),
+        "trackingDomains": [str(d) for d in pl.get("NSPrivacyTrackingDomains") or []],
+    }
 
 
 def _find_app_root(names: List[str]) -> str:
@@ -231,6 +318,12 @@ def parse_ipa(data: bytes, name: str = "artifact") -> Dict[str, Any]:
         "plugins": [],
         "trackingEnabled": None,
         "atsAllowsArbitraryLoads": None,
+        # iOS 17 隐私清单（PrivacyInfo.xcprivacy）：主 App + 各 framework/扩展
+        "privacyManifests": [],
+        "privacyManifestMissing": False,
+        "requiredReasonAPIs": [],
+        "privacyCollected": [],
+        "trackingDomains": [],
         "error": "",
     }
     try:
@@ -336,6 +429,36 @@ def parse_ipa(data: bytes, name: str = "artifact") -> Dict[str, Any]:
                 seg = n[len(root + "PlugIns/"):].split("/", 1)[0]
                 plugins.add(seg[: -len(".appex")])
         out["plugins"] = sorted(plugins)
+
+        # iOS 17 隐私清单：主 App、Frameworks、PlugIns 内都可能各有一份。
+        # 清单缺失不是「违规」，但意味着苹果上架审核口径下的合规姿态不明。
+        manifests: List[Dict[str, Any]] = []
+        seen_owner = set()
+        for i in infos:
+            fn = i.filename
+            if not fn.endswith("PrivacyInfo.xcprivacy"):
+                continue
+            if not (fn.startswith(root) or fn.startswith("Payload/")):
+                continue
+            owner = _privacy_manifest_owner(fn, root)
+            if owner in seen_owner:
+                continue
+            try:
+                check_entry_size(i.file_size)
+                parsed = _parse_privacy_manifest(zf.read(i), owner)
+            except Exception:
+                continue
+            if parsed:
+                manifests.append(parsed)
+                seen_owner.add(owner)
+        out["privacyManifests"] = manifests
+        out["privacyManifestMissing"] = not any(m["owner"] == "main" for m in manifests)
+        reasons = sorted({a["category"] for m in manifests for a in m["accessedAPIs"]})
+        out["requiredReasonAPIs"] = reasons
+        collected = [c for m in manifests if m["owner"] == "main"
+                     for c in m["collectedDataTypes"]]
+        out["privacyCollected"] = collected
+        out["trackingDomains"] = sorted({d for m in manifests for d in m["trackingDomains"]})
 
         # iOS 签名信息：证书在 Payload/*.app/embedded.mobileprovision 里。
         # App Store 包没有描述文件 → 留空并记 error，不编一个假证书。

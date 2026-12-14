@@ -27,7 +27,7 @@ const REPO_ROOT = existsSync(join(PLUGIN_DIR, "privacy_compliance"))
   ? PLUGIN_DIR
   : dirname(PLUGIN_DIR);
 
-const PLUGIN_NAME = "dsh-privacy-compliance";
+const PLUGIN_NAME = "privacy-policy-checker";
 const API_PREFIX = "/api/dsh-privacy-compliance";
 
 /**
@@ -98,6 +98,16 @@ const JSON_HEADERS = {
 
 const BODY_LIMIT = 24 * 1024 * 1024; // 政策 docx 转 base64 后可能上 M，留足余量
 
+// 安装包解析的三条线。
+// 为什么要有流式通路：169MB 的银行 APK，base64 后 226MB，走 JSON 意味着浏览器、
+// Node、Python 各在内存里放一份（峰值上 GB），还会直接撞上 BODY_LIMIT ——
+// 而超限后掐断 socket，浏览器只能看到 "Failed to fetch"，用户完全不知道原因。
+// /artifact/parse-stream 让浏览器直接发原始字节，Node 只做管道转发，
+// 内存占用与包大小无关，也不落盘（安装包可能含未公开的业务包名）。
+const ARTIFACT_MAX_BYTES = 200 * 1024 * 1024; // 原文件上限，与前端 BETA_MAX 一致
+const ARTIFACT_JSON_LIMIT = 300 * 1024 * 1024; // 旧版 JSON+base64 通路上限，与本地 Web 版对齐
+const ARTIFACT_OPTIONS_MAX = 8 * 1024 * 1024; // 流式通路里选项 JSON 的上限
+
 /* ────────────────────────── 基础工具 ────────────────────────── */
 
 function writeJson(res, status, body, headers = {}) {
@@ -157,21 +167,38 @@ function isLoopbackRequest(request) {
   }
 }
 
-/** 读请求体。超限直接抛，避免有人往磁盘里灌东西。 */
-function readBody(req) {
+/**
+ * 读请求体。
+ * 超限不能直接 destroy：客户端还在 sendall 时掐断连接，浏览器只会看到
+ * "Failed to fetch"，服务端写好的提示一个字都到不了用户眼前。
+ * 这里改成「继续把剩下的字节丢掉（不累计进内存），读完后回 413」。
+ */
+function readBody(req, cap = BODY_LIMIT) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
+    let over = false;
     req.on("data", (chunk) => {
       size += chunk.length;
-      if (size > BODY_LIMIT) {
-        reject(new Error("请求体过大"));
-        req.destroy();
+      if (over) return;
+      if (size > cap) {
+        over = true;
+        chunks.length = 0;
         return;
       }
       chunks.push(chunk);
     });
     req.on("end", () => {
+      if (over) {
+        const error = new Error(
+          "请求体过大（" + (size / 1048576).toFixed(1) + "MB），本接口上限 " +
+          Math.round(cap / 1048576) + "MB。" +
+          "安装包请走 " + API_PREFIX + "/artifact/parse-stream 流式上传。"
+        );
+        error.statusCode = 413;
+        reject(error);
+        return;
+      }
       if (!chunks.length) return resolve({});
       try {
         const text = Buffer.concat(chunks).toString("utf8");
@@ -392,6 +419,79 @@ function runBetaPython(script, payload, cfg) {
   }
 }
 
+/**
+ * 流式解析：把已经读到的帧头字节写进 Python 的 stdin，剩下的请求体直接 pipe 过去。
+ * Node 侧不做缓冲，包再大也不占内存；不落盘，临时文件里不会出现客户安装包的副本。
+ */
+function runBetaStream(prefix, req, cfg, declared) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(cfg.python || detectPython(), ["-c", BETA_STREAM_SCRIPT], {
+        cwd: cfg.projectRoot,
+        env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (error) {
+      resolve({ ok: false, error: "无法启动 Python：" + error.message, code: "spawn-failed" });
+      return;
+    }
+    const out = [];
+    const err = [];
+    let settled = false;
+    // 大包解压 + dex 扫描可能到分钟级；带 AI 研判时逐批走模型，留足时间。
+    const timeout = 600000;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = setTimeout(() => {
+      try { child.kill("SIGKILL"); } catch {}
+      finish({ ok: false, code: "timeout", error: "解析超时（超过 " + Math.round(timeout / 1000) + " 秒）" });
+    }, timeout);
+    child.stdout.on("data", (chunk) => out.push(chunk));
+    child.stderr.on("data", (chunk) => err.push(chunk));
+    child.on("error", (error) => finish({ ok: false, error: error.message, code: "spawn-failed" }));
+    // 记账：声明长度与实际转发字节不一致 = 中途丢了块。宁可报错，也不能拿残包去解析。
+    let forwarded = prefix.length;
+    const onBodyData = (chunk) => { forwarded += chunk.length; };
+    const onBodyError = (error) => finish({ ok: false, code: "upload-failed", error: "上传中断：" + String(error?.message || error) });
+    req.on("data", onBodyData);
+    req.once("error", onBodyError);
+    child.on("close", () => {
+      req.off("data", onBodyData);
+      req.off("error", onBodyError);
+      if (declared > 0 && forwarded !== declared) {
+        finish({
+          ok: false,
+          code: "truncated",
+          error: "上传不完整：声明 " + declared + " 字节，实际收到 " + forwarded + " 字节。请重新选择安装包再解析。",
+        });
+        return;
+      }
+      const text = Buffer.concat(out).toString("utf8").trim();
+      if (!text) {
+        finish({
+          ok: false,
+          error: String(Buffer.concat(err).toString("utf8") || "beta parser returned no output").trim(),
+          code: "empty-output",
+        });
+        return;
+      }
+      try {
+        finish(JSON.parse(text));
+      } catch (error) {
+        finish({ ok: false, error: "解析器输出不是合法 JSON：" + error.message, code: "bad-output" });
+      }
+    });
+    child.stdin.on("error", () => {});
+    child.stdin.write(prefix);
+    req.pipe(child.stdin);
+  });
+}
+
 // 与本地 Web 版走同一段逻辑（privacy_cli.cmd_artifact_parse），
 // 否则同一个安装包在 DSH 面板和本地页面里会给出两套结果。
 const BETA_PARSE_SCRIPT = `import json,sys
@@ -402,6 +502,122 @@ try:
   print(json.dumps(cmd_artifact_parse(req), ensure_ascii=False))
 except Exception as e:
   print(json.dumps({'ok':False,'error':str(e),'code':'parse-failed'}, ensure_ascii=False))`;
+
+/**
+ * 补跑包侧 AI 研判：政策与安装包的先后顺序不该影响交叉核对。
+ * 与 cmd_artifact_ai 一一对应，payload 里带整个 artifact，所以沿用大包上限。
+ */
+const BETA_AI_SCRIPT = `import json,sys
+from scripts.privacy_cli import cmd_artifact_ai
+p=json.load(sys.stdin)
+req={k:v for k,v in p.items() if k not in ('projectRoot','python')}
+try:
+  print(json.dumps(cmd_artifact_ai(req), ensure_ascii=False))
+except Exception as e:
+  print(json.dumps({'ok':False,'error':str(e),'code':'ai-failed'}, ensure_ascii=False))`;
+
+/** 把请求体读完扔掉（回错之前必须先做完，否则浏览器拿到的是网络错误）。 */
+function drainRequest(req, { maxBytes = ARTIFACT_MAX_BYTES * 2, maxMs = 120000 } = {}) {
+  return new Promise((done) => {
+    let seen = 0;
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      req.off("data", onData);
+      req.off("end", finish);
+      req.off("error", finish);
+      done();
+    };
+    const onData = (chunk) => {
+      seen += chunk.length;
+      if (seen > maxBytes) {
+        try { req.destroy(); } catch {}
+        finish();
+      }
+    };
+    const timer = setTimeout(() => {
+      try { req.destroy(); } catch {}
+      finish();
+    }, maxMs);
+    req.on("data", onData);
+    req.once("end", finish);
+    req.once("error", finish);
+    req.resume();
+  });
+}
+
+/**
+ * 读流式请求的帧头：4 字节大端选项长度 + 选项 JSON。
+ * 返回已经读到的全部字节（含帧头）；之后的字节交给调用方 pipe。
+ */
+function readFramedPrefix(req, maxOptionsBytes) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let need = -1;
+    const cleanup = () => {
+      // 关键：必须先 pause 再摘监听。流此时仍处于 flowing 模式，摘掉 data 监听到
+      // 下面 req.pipe() 接管之间隔着一个 await 边界，这期间读到的块没有任何消费者，
+      // 会被 Node 直接丢弃 —— 实测 169MB 的包因此少了整整一个 64KiB 块（size
+      // 报 177641070 而不是 177706606），解析结果随之少一条 policy 证据。
+      req.pause();
+      req.off("data", onData);
+      req.off("end", onEnd);
+      req.off("error", onError);
+    };
+    const onData = (chunk) => {
+      chunks.push(chunk);
+      size += chunk.length;
+      if (need < 0 && size >= 4) {
+        need = 4 + Buffer.concat(chunks).subarray(0, 4).readUInt32BE(0);
+        if (need - 4 > maxOptionsBytes) {
+          cleanup();
+          reject(new Error("选项区超过 " + Math.round(maxOptionsBytes / 1048576) + "MB 上限"));
+          return;
+        }
+      }
+      if (need > 0 && size >= need) {
+        cleanup();
+        resolve(Buffer.concat(chunks));
+      }
+    };
+    const onEnd = () => {
+      cleanup();
+      reject(new Error("请求体不完整：缺少帧头或选项区"));
+    };
+    const onError = (error) => {
+      cleanup();
+      reject(error);
+    };
+    req.on("data", onData);
+    req.once("end", onEnd);
+    req.once("error", onError);
+  });
+}
+
+// 流式通路的解析入口：帧头里是选项 JSON，其后是安装包原始字节。
+// 与 BETA_PARSE_SCRIPT 走同一个 cmd_artifact_parse，只是把字节直接递进去。
+const BETA_STREAM_SCRIPT = `import json,struct,sys
+from scripts.privacy_cli import cmd_artifact_parse
+buf=sys.stdin.buffer
+head=buf.read(4)
+if len(head)<4:
+  print(json.dumps({'ok':False,'code':'bad-request','error':'缺少帧头（4 字节选项长度）'},ensure_ascii=False)); sys.exit(0)
+n=struct.unpack('>I',head)[0]
+if n>8*1024*1024:
+  print(json.dumps({'ok':False,'code':'bad-request','error':'选项区超过 8MB 上限'},ensure_ascii=False)); sys.exit(0)
+try:
+  req=json.loads(buf.read(n).decode('utf-8'))
+except Exception as e:
+  print(json.dumps({'ok':False,'code':'bad-request','error':'选项不是合法 JSON：%s'%e},ensure_ascii=False)); sys.exit(0)
+req={k:v for k,v in req.items() if k not in ('projectRoot','python')}
+raw=buf.read()
+try:
+  print(json.dumps(cmd_artifact_parse(req,raw=raw),ensure_ascii=False))
+except Exception as e:
+  print(json.dumps({'ok':False,'error':str(e),'code':'parse-failed'},ensure_ascii=False))`;
 
 function makeRoutes(ctx, logger, pluginConfig = {}) {
   const guard = (handler) => async (req, res) => {
@@ -414,7 +630,7 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
     } catch (error) {
       logger.warn(`[${PLUGIN_NAME}] route error: ${error?.message ?? error}`);
       try {
-        writeJson(res, 500, { ok: false, error: String(error?.message ?? error) });
+        writeJson(res, Number(error?.statusCode) || 500, { ok: false, error: String(error?.message ?? error) });
       } catch {}
     }
   };
@@ -599,6 +815,45 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
     writeJson(res, 200, result);
   });
 
+  /**
+   * 安装包流式解析：POST 原始字节，帧格式 = 4 字节大端选项长度 + 选项 JSON + 文件字节。
+   * 与 /artifact/parse 同一个解析器、同一个 Beta 开关判定，只是不过 base64。
+   */
+  const artifactStream = guard(async (req, res) => {
+    if (req.method !== "POST") {
+      writeJson(res, 405, { ok: false, error: "只支持 POST" });
+      return;
+    }
+    const cfg = runtimeConfig({});
+    const state = await betaState(cfg);
+    if (!state.enabled) {
+      writeJson(res, 404, {
+        ok: false, code: "beta-disabled",
+        error: "Beta 包解析未开启，请在设置里打开「Beta 包解析」开关",
+        enabled: false, source: state.source,
+      });
+      return;
+    }
+    const declared = Number(req.headers["content-length"] || 0);
+    if (declared > ARTIFACT_MAX_BYTES + ARTIFACT_OPTIONS_MAX + 4) {
+      await drainRequest(req);
+      writeJson(res, 413, {
+        ok: false, code: "too-large",
+        error: "安装包超过 " + Math.round(ARTIFACT_MAX_BYTES / 1048576) + "MB 上限，已拒绝解析",
+      });
+      return;
+    }
+    let prefix;
+    try {
+      prefix = await readFramedPrefix(req, ARTIFACT_OPTIONS_MAX);
+    } catch (error) {
+      await drainRequest(req);
+      writeJson(res, 400, { ok: false, code: "bad-request", error: String(error?.message ?? error) });
+      return;
+    }
+    writeJson(res, 200, await runBetaStream(prefix, req, cfg, declared));
+  });
+
   const betaParse = guard(async (req, res) => {
     // 准入判断放在请求里而不是注册时：用户切开关立刻生效，不用重启插件。
     const cfg = runtimeConfig({});
@@ -611,12 +866,33 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
       });
       return;
     }
-    const body = await readBody(req);
+    const body = await readBody(req, ARTIFACT_JSON_LIMIT);
     if (!body.path && !body.dataBase64) {
       writeJson(res, 400, { ok: false, error: "path or dataBase64 is required" });
       return;
     }
     writeJson(res, 200, runBetaPython(BETA_PARSE_SCRIPT, body, cfg));
+  });
+
+  const artifactAi = guard(async (req, res) => {
+    const cfg = runtimeConfig({});
+    const state = await betaState(cfg);
+    if (!state.enabled) {
+      writeJson(res, 404, {
+        ok: false, code: "beta-disabled",
+        error: "Beta 包解析未开启，请在设置里打开「Beta 包解析」开关",
+        enabled: false, source: state.source,
+      });
+      return;
+    }
+    const body = await readBody(req, ARTIFACT_JSON_LIMIT);
+    if (!body.artifact) {
+      writeJson(res, 400, { ok: false, error: "artifact is required" });
+      return;
+    }
+    // 这条路由必然要跑模型，借 useAi 标记拿到 runBetaPython 的长超时（600s）；
+    // cmd_artifact_ai 本身不看这个字段。
+    writeJson(res, 200, runBetaPython(BETA_AI_SCRIPT, { ...body, useAi: true }, cfg));
   });
 
   const betaRoute = guard(async (req, res) => {
@@ -651,6 +927,8 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
     // 这两条恒注册：开关状态在 handler 内部判定，切完立即生效。
     { kind: "exact", path: `${API_PREFIX}/beta`, handler: betaRoute },
     { kind: "exact", path: `${API_PREFIX}/artifact/parse`, handler: betaParse },
+    { kind: "exact", path: `${API_PREFIX}/artifact/parse-stream`, handler: artifactStream },
+    { kind: "exact", path: `${API_PREFIX}/artifact/ai`, handler: artifactAi },
     { kind: "exact", path: `${API_PREFIX}/probe`, handler: probe },
     { kind: "exact", path: `${API_PREFIX}/policy`, handler: policy },
     { kind: "exact", path: `${API_PREFIX}/analyze`, handler: analyze },
@@ -807,7 +1085,7 @@ function makeTools(ctx, logger, pluginConfig = {}) {
         name: { type: "string", description: "政策名称，用于报告标题。" },
         useAi: {
           type: "boolean",
-          description: "是否用 DeepSeek 做语义研判（需要 apiKey）。不填则只用本地关键词规则。",
+          description: "是否用模型做语义研判（需 apiKey + baseUrl，任意 OpenAI 兼容服务商）。不填则只用本地关键词规则。",
         },
         apiKey: { type: "string", description: "服务商 API Key；useAi=true 时必填。" },
         baseUrl: {
@@ -818,7 +1096,7 @@ function makeTools(ctx, logger, pluginConfig = {}) {
         model: {
           type: "string",
           description:
-            "模型名。默认 deepseek-chat。可用 privacy_compliance_list_models 先查该服务商当前有哪些模型可选。",
+            "模型名。留空则按 baseUrl 用该服务商的快速档（DeepSeek→deepseek-chat、通义→qwen-turbo…）。可用 privacy_compliance_list_models 先查该服务商当前有哪些模型可选。",
         },
         standard: {
           type: "string",
@@ -915,9 +1193,9 @@ function makeTools(ctx, logger, pluginConfig = {}) {
       policy: { type: "string", description: "隐私政策正文。给了就把「包内检出的第三方 SDK」和「政策里有没有披露它」交叉核对，对没披露的项倾向判不符合；不给则全为待实测。" },
       standard: { type: "string", enum: ["strict", "lenient"], description: "判定口径，与政策分析一致。默认 strict。" },
       useAi: { type: "boolean", description: "true = 让模型结合权限、Manifest 配置、敏感 API 引用、SDK 指纹、iOS 用途说明逐项研判，给出建议结论与依据。需要 apiKey，耗时数分钟。" },
-      apiKey: { type: "string", description: "DeepSeek API Key；useAi=true 时必填。" },
+      apiKey: { type: "string", description: "服务商 API Key；useAi=true 时必填。" },
       baseUrl: { type: "string", description: "接口地址，默认 https://api.deepseek.com" },
-      model: { type: "string", description: "模型名，默认 deepseek-chat" },
+      model: { type: "string", description: "模型名。留空则按 baseUrl 用该服务商的快速档。" },
       reportStandard: { type: "string", description: "报告判定要求摘录（如检测依据/判定标准原文）。给了模型会按这套要求判，而不是凭通用经验。" },
       ...commonParams,
     } },

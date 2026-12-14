@@ -7,7 +7,7 @@
  * 界面和接口各只有一份实现，Host 半负责把同一批接口挂在插件前缀下。
  */
 window.__ModuleLoader__.load({
-  id: "dsh-privacy-compliance",
+  id: "privacy-policy-checker",
   factory: (require) => {
     var module = { exports: {} };
     var exports = module.exports;

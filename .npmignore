@@ -1,0 +1,29 @@
+# ⚠️ 不要用这个文件当私有数据的防线。
+#
+# 实测（npm pack --dry-run，npm 11）：只要 package.json 的 "files" 数组把目录列入白名单
+# （例如 "data/"），该目录里的 .gitignore / .npmignore **完全不生效** ——
+# data/redact_private.json 和 data/learned/* 照样会被打进 tarball。
+#
+# 真正有效的两道防线：
+#   1. "files" 数组里 data/ 必须逐项列举，绝不写整个 data/ 目录；
+#      私有文件（data/redact_private.json）与学习库（data/learned/）不在列表中。
+#   2. 发布前必须跑 scripts/check_release.py：它检查 tarball 名单，
+#      并把 tarball 真的解出来扫敏感串 —— 工作树扫过了不等于发布物干净。
+#
+# 下面保留常见除外项，只用于「没有 files 白名单兜底」的打包路径与编辑器观感；
+# 它们对 files 白名单内的目录没有约束力。
+
+# 本机真实客户/项目词表：只留本机，绝不出仓库。
+data/redact_private.json
+
+# 从历史交付报告提炼的学习库：客户材料派生物，本机用
+# scripts/learn_from_reports.py 自行生成，不进包。
+data/learned/
+
+# 导出目录、本机工作目录、缓存。
+out/
+.pc-work/
+__pycache__/
+*.pyc
+.DS_Store
+node_modules/

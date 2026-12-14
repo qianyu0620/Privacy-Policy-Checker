@@ -85,6 +85,30 @@ _API_PATTERNS: List[Tuple[str, str, str]] = [
     ("wx.uploadFile", "文件上传", "上传文件"),
     ("wx.getStorageSync", "本地存储", "读取本地缓存"),
     ("wx.getFileSystemManager", "存储文件", "文件系统访问"),
+    # --- 微信隐私协议接口（2023.9 起隐私类接口必须先经用户同意）---
+    ("wx.getPrivacySetting", "隐私授权状态", "读取隐私协议授权状态"),
+    ("wx.onNeedPrivacyAuthorization", "隐私授权弹窗", "监听需要隐私授权的事件"),
+    ("wx.requirePrivacyAuthorize", "隐私授权弹窗", "主动请求隐私授权"),
+    ("wx.openPrivacyContract", "隐私政策入口", "打开微信隐私保护指引"),
+    # --- 其他敏感能力 ---
+    ("wx.choosePoi", "位置信息", "选择地点"),
+    ("wx.chooseAddress", "收货地址", "读取微信收货地址"),
+    ("wx.chooseInvoiceTitle", "发票抬头", "读取发票抬头（含单位/税号）"),
+    ("wx.startLocationUpdateBackground", "位置信息（后台）", "后台持续定位"),
+    ("wx.addPhoneCalendar", "日历（写入）", "写入系统日历"),
+    ("wx.addPhoneRepeatCalendar", "日历（写入）", "写入重复日历事件"),
+    # --- 支付宝小程序（.wxa 也走本解析器）---
+    ("my.getLocation", "位置信息", "获取当前地理位置"),
+    ("my.getAuthCode", "支付宝账号标识", "登录授权凭证"),
+    ("my.getPhoneNumber", "手机号", "获取手机号"),
+    ("my.choosePhoneContact", "通讯录", "选择联系人"),
+    ("my.getClipboard", "剪贴板", "读取剪贴板"),
+    ("my.setClipboard", "剪贴板", "写入剪贴板"),
+    ("my.chooseImage", "相册/拍摄", "选择图片"),
+    ("my.scan", "拍摄/扫码", "扫码"),
+    ("my.getSystemInfo", "设备信息", "获取系统信息"),
+    ("my.startBluetoothDevicesDiscovery", "蓝牙", "蓝牙设备发现"),
+    ("my.addPhoneContact", "通讯录（写入）", "添加手机联系人"),
 ]
 
 # 会把个人信息直接送到第三方的写法
@@ -104,6 +128,12 @@ _THIRD_PARTY_SIGNS = [
     ("aliyuncs", "阿里云"),
     ("amap", "高德地图"),
     ("baidu", "百度"),
+    # 金融类小程序常见的中台/聚合广告 SDK
+    ("mpaas", "蚂蚁 mPaaS"),
+    ("volcengine", "火山引擎"),
+    ("anythink", "TopOn 聚合广告"),
+    ("tradplus", "TradPlus 聚合广告"),
+    ("inmobi", "InMobi 广告"),
 ]
 
 # 隐私政策 / 协议类页面（用于判断「App 内能否找到政策」）

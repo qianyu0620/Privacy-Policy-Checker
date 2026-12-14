@@ -170,6 +170,9 @@ tarball: https://github.com/qianyu0620/Privacy-Policy-Checker/releases/latest/do
 ## 6. 本地自检
 
 ```sh
+# 发布门：一条命令覆盖下面三类检查，先跑它，红了就别发
+python3 scripts/check_release.py
+
 # 插件脚本能跑
 python3 scripts/privacy_cli.py probe <<< '{"platform":"weixin"}'
 
@@ -186,6 +189,21 @@ python3 scripts/validate_rules.py --platform weixin
 npm pack --dry-run
 ```
 
+`check_release.py` 特别针对三种**工作树扫不出来**的事故：
+
+1. **插件身份不一致**：`package.json` 的 `name`、`cordis.patch.yml` 行 id/name、
+   `client.js` 的模块 id、`index.js` 的 `PLUGIN_NAME` 四处必须同名。DSH 的
+   client-modules 用行名去找包清单，对不上就整个客户端面板**静默消失**
+   （Host 半 health/tools 照常），打包安装后才暴露。用
+   `python3 scripts/stamp_identity.py . <名字>` 一键改齐。
+2. **私有数据被打包**：`files` 数组一旦直接写 `"data/"`，目录里的 `.gitignore`
+   与 `.npmignore` 对 `npm pack` **都不生效**（本仓库实测），本机客户词表
+   `data/redact_private.json` 和学习库 `data/learned/` 会被原样发出去。
+   所以现在 `files` 里的 `data/` 是逐项列举的，别再退回整目录写法。
+3. **发布物与工作树不一样**：工作树的扫描器豁免了私有词表、跳过 `out/`，
+   所以工作树 PASS 不代表 tarball 干净。`check_release.py` 会真的
+   `npm pack` 到临时目录、解包、对**解出来的发布物**再扫一遍敏感串。
+
 > 演示政策刻意省略了几处常见缺失（撤回同意途径、访客浏览、埋点用途、第三方统计工具公示），
 > 这样工具能报出典型问题；跑出来是 6 项不符合 + 3 项待核实，属于预期结果。
 
@@ -198,10 +216,12 @@ npm pack --dry-run
 - [ ] `peerDependencies` 声明了 `@deepseek-ai/dsh`，范围带显式预发布分支
 - [ ] 仓库根有 `package.json`（不是 `plugin/` 子目录），后端目录与它平级
 - [ ] 没有 `private: true`
-- [ ] `files` 覆盖 `index.js`/`client.js`/`privacy_compliance/`/`data/`/`scripts/`/`templates/`/`examples/`/`assets/`
+- [ ] `python3 scripts/check_release.py` 全绿（身份一致 + tarball 无私有数据 + 发布物扫描 0 命中）
+- [ ] 四处身份同名：`package.json name` = `cordis.patch.yml` 行 id/name = `client.js` 模块 id = `index.js PLUGIN_NAME`
+- [ ] `files` 覆盖 `index.js`/`client.js`/`privacy_compliance/`/`scripts/`/`templates/`/`examples/`/`assets/`
+- [ ] `data/` 在 `files` 里是**逐项列举**，不含 `data/redact_private.json` 与 `data/learned/`
 - [ ] `assets/icon-180.png` 是位图且可访问
 - [ ] `screenshots.json` 里的相对路径都存在
 - [ ] 模板里的 `docProps` 与 `xl/workbook.xml` 已清掉本机路径与公司信息
-- [ ] 敏感词扫描 0 命中（扫描器覆盖所有文件与 docx/xlsx 内部 XML）
 - [ ] 仓库已加 `dsh-plugin` topic
 - [ ] 仓库已创建满 1 天

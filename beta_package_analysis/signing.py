@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import struct
 import zipfile
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from .asn1 import DerError, children, parse_certificate, read_tlv
@@ -173,6 +174,62 @@ def _certs_from_pkcs7(blob: bytes) -> List[bytes]:
     return []
 
 
+def _is_self_signed(cert: Optional[Dict[str, Any]]) -> Optional[bool]:
+    """证书的 subject 与 issuer 完全一致即「自签名」。
+
+    这只是证书里写的字面事实，不等于「真由自己签发」——本模块不验签，
+    所以拿不到两边 DN 时返回 None（未知），不要猜成 False。
+    """
+    if not cert:
+        return None
+    subject = (cert.get("subject") or "").strip()
+    issuer = (cert.get("issuer") or "").strip()
+    if not subject or not issuer:
+        return None
+    return subject == issuer
+
+
+def _is_expired(cert: Optional[Dict[str, Any]]) -> Optional[bool]:
+    """notAfter 早于当前 UTC 时间即已过期；读不到时间返回 None。"""
+    if not cert:
+        return None
+    not_after = (cert.get("notAfter") or "").strip()
+    if not not_after:
+        return None
+    try:
+        until = datetime.strptime(not_after, "%Y-%m-%d %H:%M:%SZ").replace(
+            tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    return until < datetime.now(timezone.utc)
+
+
+def _summary(out: Dict[str, Any]) -> str:
+    """给「报告 2.1 表信息」里签名那一格配一行人话说明。
+
+    报告里那格只写证书主题（与真实产出一致），自签名/密钥位数/有效期放在
+    这一行里展示，免得使用者以为「解析没拿到签名」。
+    """
+    cert = out.get("primary") or {}
+    parts: List[str] = []
+    if out.get("selfSigned") is True:
+        parts.append("自签名证书")
+    elif out.get("selfSigned") is False:
+        parts.append("CA 签发")
+    alg = cert.get("keyAlgorithm")
+    bits = cert.get("keyBits")
+    if alg:
+        parts.append("%s %s 位" % (alg, bits) if bits else str(alg))
+    nb, na = cert.get("notBefore"), cert.get("notAfter")
+    if nb and na:
+        parts.append("有效期 %s 至 %s" % (nb[:10], na[:10]))
+    if out.get("expired") is True:
+        parts.append("已过期")
+    if out.get("schemes"):
+        parts.append("签名方案 " + "/".join(out["schemes"]))
+    return " · ".join(parts)
+
+
 def _empty() -> Dict[str, Any]:
     return {
         "schemes": [],
@@ -181,6 +238,9 @@ def _empty() -> Dict[str, Any]:
         # 报告 2.1 表「签名信息」直接写这一格；读不到就留空，不要编
         "signatureInfo": "",
         "sigValid": None,      # 刻意恒为 None：本工具不验签
+        "selfSigned": None,    # True/False/None(未知)，见 _is_self_signed
+        "expired": None,       # True/False/None(未知)，见 _is_expired
+        "summary": "",         # 人话说明，给信息清单与解析结果展示用
         "error": "",
     }
 
@@ -236,6 +296,9 @@ def extract_signature_zip(zf: zipfile.ZipFile) -> Dict[str, Any]:
         # 报告只填一个主题名，取第一张（新方案优先）
         out["primary"] = out["certs"][0]
         out["signatureInfo"] = out["primary"].get("subject") or ""
+    out["selfSigned"] = _is_self_signed(out["primary"])
+    out["expired"] = _is_expired(out["primary"])
+    out["summary"] = _summary(out)
     return out
 
 

@@ -59,6 +59,7 @@ const state = {
     health: null,
     policy: null,        // { text, fileName, fileBase64 }
     result: null,        // analyze 的返回体
+    artifact: null,      // Beta 包解析的返回体（政策侧研判拿它做交叉核对）
     overrides: {},       // 编号 → { conclusion, process, advice }
     filter: "nonconform",
     keyword: "",
@@ -138,6 +139,49 @@ const state = {
     let data;
     try { data = await res.json(); }
     catch (err) { throw new Error("服务端返回非 JSON（HTTP " + res.status + "）"); }
+    return data;
+  }
+
+  // 安装包走原始字节流：帧格式 = 4 字节大端选项长度 + 选项 JSON + 文件字节。
+  // 不用 base64 的原因：169MB 的银行 APK base64 后 226MB，readAsDataURL + JSON.stringify
+  // 会在渲染进程里先放两份字符串，再撞上服务端请求体上限；Blob 让浏览器直接从磁盘流式读取，
+  // 服务端也只是管道转发，全程不占内存、不落盘。
+  async function postArtifactStream(file, options, timeoutMs) {
+    const optBytes = new TextEncoder().encode(JSON.stringify(options || {}));
+    const head = new Uint8Array(4);
+    new DataView(head.buffer).setUint32(0, optBytes.length, false);
+    const body = new Blob([head, optBytes, file], { type: "application/octet-stream" });
+    const ctrl = timeoutMs ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    let res;
+    try {
+      res = await fetch(API + "/artifact/parse-stream?name=" + encodeURIComponent(file.name), {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body,
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        throw new Error("解析超时（已等待 " + Math.round(timeoutMs / 1000) + " 秒）。大包解压与 AI 研判都较慢，可稍后重试。");
+      }
+      throw new Error("上传失败：" + (err && err.message ? err.message : "网络错误") +
+        "。请确认 DSH 面板服务在线后重试。");
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    let data;
+    try { data = await res.json(); }
+    catch (err) {
+      // 请求体没传完连接就断了时，DSH 的 HTTP 层会直接回一个空正文的 400，
+      // 这里翻成人话，别让用户对着"非 JSON"发呆。
+      const hint = res.status === 413
+        ? "安装包超过服务端上限，已拒绝解析。"
+        : res.status === 400
+          ? "上传不完整或请求格式不对，请重新选择安装包再解析。"
+          : "服务端返回了无法识别的内容。";
+      throw new Error(hint + "（HTTP " + res.status + "）");
+    }
     return data;
   }
 
@@ -233,8 +277,8 @@ const state = {
     $("projectName").value = p.name || "";
     $("productName").value = p.productName || "";
     $("platform").value = p.platform || "weixin";
-    // 新项目默认宽松；已保存项目若有明确口径则原样恢复
-    $("standard").value = p.standard || "lenient";
+    // 正式报告口径是严格档；已保存项目若有明确口径则原样恢复
+    $("standard").value = p.standard || "strict";
     $("policyText").value = p.policyText || "";
     writeInfoFields(p.info || {});
     $("i_svc").value = p.serviceType || "auto";
@@ -243,6 +287,9 @@ const state = {
     state.exported = null;
     state.result = null;
     state.expanded = {};
+    // 装包事实不随存档保存（解析承诺不落盘）：换项目必须清掉，否则上一个项目的
+    // 包证据会被当成当前项目的交叉核对依据，而界面上看不出任何异常。
+    resetArtifactUi("本项目未关联安装包：需要「政策 × 包内事实」交叉核对时，请重新解析安装包");
     $("cardResult").classList.add("hidden");
     $("cardExport").classList.add("hidden");
     $("fileName").textContent = p.policyName ? p.policyName + "（已存档）" : "";
@@ -267,7 +314,8 @@ const state = {
       .concat(INFO_FIELDS.map((f) => f.id))
       .forEach((id) => { $(id).value = ""; });
     $("fileName").textContent = "";
-    $("standard").value = "lenient";
+    $("standard").value = "strict";
+    resetArtifactUi("");
     $("i_svc").value = "auto";
     $("cardResult").classList.add("hidden");
     $("cardExport").classList.add("hidden");
@@ -394,7 +442,11 @@ const state = {
     $("providerNote").textContent = p.note || "";
     if (name !== "custom") {
       $("baseUrl").value = p.baseUrl || "";
-      if (p.models && p.models.length) $("model").value = p.models[0];
+      // 不再硬绑列表第一个：用户手填过、且这个服务商也提供的模型就保留；
+      // 留空或不属于当前服务商时才回落到该服务商的快速档（p.default）。
+      const cur = $("model").value.trim();
+      const known = (p.models || []).indexOf(cur) >= 0;
+      if (!cur || !known) $("model").value = p.default || (p.models && p.models[0]) || "";
     }
     fillModelList(p.models || []);
     saveModelSettings();
@@ -428,7 +480,7 @@ const state = {
         fillModelList(models);
         // 当前填的模型不在列表里就换成第一个，免得用户拿着一个已下线的名字去测
         if (!$("model").value.trim() || models.indexOf($("model").value.trim()) < 0) {
-          $("model").value = models[0];
+          $("model").value = res.defaultModel || models[0];
         }
         out.className = "mini ok";
         out.textContent = (res.source === "remote" ? "已拉取 " + models.length + " 个模型" : "预置 " + models.length + " 个模型（拉取失败）")
@@ -458,7 +510,10 @@ const state = {
       });
       if (res.ok) {
         out.className = "mini ok";
-        out.textContent = "连接正常 · " + res.model + " 回复：" + (res.reply || "(空)");
+        out.textContent = "连接正常 · 实际使用 " + res.model + " · 回复：" + (res.reply || "(空)");
+        // 测通之后立刻把该服务商的模型列表拉出来，模型由用户自己挑；
+        // 留空时后端按服务商回落快速档，不替用户锁死某个模型。
+        fetchModels();
       } else {
         out.className = "mini bad";
         out.textContent = "失败：" + (res.error || "未知错误");
@@ -495,7 +550,7 @@ const state = {
         note.textContent = "当前由环境变量 BETA_PACKAGE_ANALYSIS_ENABLED 决定；勾选后以本机状态为准。";
       } else {
         note.className = "mini";
-        note.textContent = "开关本机生效，无需重启。";
+        note.textContent = "开关本机生效，无需重启。建议顺序：先导入隐私政策 → 再解析安装包 → 最后开始检测。";
       }
     }
   }
@@ -538,30 +593,31 @@ const state = {
       return;
     }
     $("btnBetaParse").disabled = true;
-    hint.textContent = "正在解析…";
+    hint.textContent = "正在上传并解析…";
     try {
-      const dataUrl = await new Promise((resolve, reject) => {
-        const r = new FileReader();
-        r.onload = () => resolve(r.result);
-        r.onerror = () => reject(Error("读取文件失败"));
-        r.readAsDataURL(file);
-      });
       // 带上当前平台口径与政策正文：口径一致才能对上规则库，
       // 政策原文能让「包里检出、政策没提」的 SDK 直接给出方向。
       // AI 研判直接用「AI 语义研判」那张卡的 Key/模型，不另设一套凭据——
       // 两处填不同的 Key 是纯粹的自找麻烦。
       const useAi = $("betaUseAi").checked && Boolean($("apiKey").value.trim());
-      const res = await postJson("/artifact/parse", {
+      // 政策正文优先用文本框里的；导入的是 docx/pdf 时文本框是空的，
+      // 就把文件本身交给后端解成文本 —— 否则「政策 + 安装包一起分析」名存实亡。
+      const policyText = $("policyText").value.trim() || (state.policy && state.policy.text) || "";
+      const opts = {
         name: file.name,
-        dataBase64: String(dataUrl).split(",").pop(),
         platform: $("platform").value,
         standard: $("standard").value,
-        policy: (state.policy && state.policy.text) || "",
+        policy: policyText,
         useAi: useAi,
         apiKey: useAi ? $("apiKey").value.trim() : "",
         baseUrl: $("baseUrl").value.trim(),
         model: $("model").value.trim(),
-      }, 300000);
+      };
+      if (!policyText && state.policy && state.policy.fileBase64) {
+        opts.policyBase64 = state.policy.fileBase64;
+        opts.policyName = state.policy.fileName;
+      }
+      const res = await postArtifactStream(file, opts, 630000);
       if (res && res.ok === false) {
         hint.className = "mini bad";
         hint.textContent = (res.code === "beta-disabled" ? "Beta 未开启：" : "解析失败：") + (res.error || "未知错误");
@@ -580,8 +636,35 @@ const state = {
       }
       hint.textContent = "解析完成 · " + (res.format || "?") +
         (st.total ? " · 命中 " + st.total + " 项待核实" : " · 未命中检测项") + tail;
-      fillInfoFromArtifact(res);
+      // 内容匹配：口径跟着安装包格式走。拿 APK 却按公众号口径判，规则库与证据
+      // 就对不上（97 项与 184 项里同一个编号指向不同检测项）。服务端已按格式重判，
+      // 这里把界面口径一并切过去——用户随后仍可手动改回。
+      const usedPlatform = res.platform || res.detectedPlatform || "";
+      const sel = $("platform");
+      const hasOption = Array.from(sel.options).some((o) => o.value === usedPlatform);
+      if (usedPlatform && hasOption && usedPlatform !== sel.value) {
+        const fromLabel = platformMeta(sel.value).label;
+        sel.value = usedPlatform;
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+        hint.textContent += " · 检测口径已从「" + fromLabel + "」切到「" +
+          platformMeta(usedPlatform).label + "」（按安装包格式）";
+      }
+      const filledInfo = fillInfoFromArtifact(res);
+      if (filledInfo.conflicts.length) {
+        hint.textContent += " · 信息清单有 " + filledInfo.conflicts.length +
+          " 项与安装包不一致，已保留你填的值";
+      }
       paintBetaResult(res);
+      // 解析结果留着给「开始检测」用：政策侧研判要拿包内事实做交叉核对，
+      // 并把逐项证据挂到结果行上（只作证据，不改结论）。
+      state.artifact = res;
+      if (res.policyError) {
+        hint.textContent += " · 政策文件解析失败（" + res.policyError + "），未做政策交叉核对";
+      } else if (res.crossChecked) {
+        hint.textContent += " · 已与隐私政策交叉核对";
+      } else {
+        hint.textContent += " · 未提供隐私政策，仅输出包内证据（先导入隐私政策再解析，AI 才能做政策×包内交叉核对）";
+      }
     } catch (err) {
       hint.className = "mini bad";
       hint.textContent = "解析失败：" + err.message;
@@ -596,6 +679,7 @@ const state = {
     permission: "权限声明", sdk: "第三方 SDK", manifest: "Manifest 配置",
     usage: "用途说明", capability: "隐私接口", framework: "第三方框架",
     api: "代码引用", "usage-missing": "缺用途说明", policy: "政策入口",
+    "privacy-manifest": "iOS 隐私清单",
     "permission-unused": "权限未用到", cross: "政策交叉核对",
   };
   const BETA_SUGGEST_CLS = {
@@ -619,10 +703,16 @@ const state = {
       ["i_signature",  sig.signatureInfo || res.signatureInfo || ""],
     ];
     const filled = [];
+    const conflicts = [];
     for (const [id, val] of pairs) {
       if (!val) continue;
       const el = $(id);
-      if (!el || el.value.trim()) continue;
+      if (!el) continue;
+      const cur = el.value.trim();
+      // 用户手填过的值不覆盖；但内容与安装包不一致时要报出来，
+      // 否则「报告里写的版本号」和「实际检测的包」对不上也没人发现。
+      if (cur && cur !== val) { conflicts.push(id); continue; }
+      if (cur) continue;
       el.value = val;
       filled.push(val);
     }
@@ -630,6 +720,39 @@ const state = {
       // 触发现有 autosave：input 事件不会被程序赋值触发，得手动派发
       $("i_package").dispatchEvent(new Event("input", { bubbles: true }));
     }
+    // 自签名 / 有效期 / 签名方案：只读提示，进 2.1 信息清单这一栏，
+    // 不塞进报告表格（模板那一格只放证书主题，格式不能改）。
+    const note = $("i_signature_note");
+    if (note) {
+      const parts = [];
+      if (sig.summary) parts.push(sig.summary);
+      else if (sig.selfSigned === true) parts.push("自签名证书");
+      if (sig.expired === true) parts.push("证书已过期");
+      if (sig.error) parts.push("读取异常：" + sig.error);
+      note.textContent = parts.length ? "安装包证书：" + parts.join("；") : "";
+    }
+    return { filled: filled.length, conflicts: conflicts };
+  }
+
+  /** 换项目 / 新建项目时把包证据连同界面一起清掉。
+   *  安装包事实刻意不进存档（解析承诺不落盘），所以载入存档后必须显式说明
+   *  「本项目没有关联安装包」，而不是让上一个项目的证据悄悄混进来。 */
+  function resetArtifactUi(msg) {
+    state.artifact = null;
+    const sum = $("betaSummary");
+    if (sum) { sum.className = "beta-sum hidden"; sum.innerHTML = ""; }
+    const list = $("betaFindings");
+    if (list) { list.className = "beta-findings hidden"; list.innerHTML = ""; }
+    const raw = $("betaRawWrap");
+    if (raw) raw.className = "beta-raw-wrap hidden";
+    const dump = $("betaOut");
+    if (dump) dump.textContent = "";
+    const hint = $("betaResult");
+    if (hint) { hint.className = "mini"; hint.textContent = msg || ""; }
+    const file = $("betaFile");
+    if (file) { try { file.value = ""; } catch (e) { /* 某些浏览器不允许清空，忽略 */ } }
+    const note = $("i_signature_note");
+    if (note) note.textContent = "";
   }
 
   function paintBetaResult(res) {
@@ -826,7 +949,11 @@ const state = {
       if (/\.(txt|md)$/i.test(file.name)) {
         try {
           const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
-          $("policyText").value = new TextDecoder("utf-8").decode(bytes);
+          const decoded = new TextDecoder("utf-8").decode(bytes);
+          $("policyText").value = decoded;
+          // 文本要一并存进 state.policy：Beta 包解析靠它做政策交叉核对，
+          // 只填文本框会让「政策 + 安装包一起分析」拿不到政策。
+          state.policy.text = decoded;
         } catch (e) { /* 保留空文本即可 */ }
       } else {
         // docx/pdf 不在前端解，交给后端解析，这里只清空避免误用旧文本
@@ -854,7 +981,8 @@ const state = {
     }
     state.busy = "analyze";
     $("btnAnalyze").disabled = true;
-    $("analyzeNote").textContent = "研判中…（97 项，未开 AI 时约 1 秒）";
+    $("analyzeNote").textContent = "研判中…（97 项，未开 AI 时约 1 秒）" +
+      (state.artifact ? " · 已关联安装包证据 " + ((state.artifact.findings || []).length) + " 项" : "");
     const project = state.project;
     const generation = ++viewGeneration;
     invalidateReview();
@@ -875,11 +1003,48 @@ const state = {
       // 第三方 SDK 清单：作为 AI 研判上下文，并由规则层逐个核对隐私政策是否披露
       sdkText: $("i_sdk").value,
     };
+    // 已解析的安装包事实：政策侧 AI 拿它做交叉核对（政策说不收集而包里有对应
+    // 权限/SDK → 标待核实并写清抓什么包），逐项证据挂到结果行上。
+    // 静态事实只作证据，不参与结论计算 —— 结论仍以本人抓包实测为准。
+    if (state.artifact) payload.artifact = state.artifact;
     if (hasFile && !text) {
       payload.fileBase64 = state.policy.fileBase64;
       payload.fileName = state.policy.fileName;
     } else {
       payload.text = text;
+    }
+
+    // 政策与安装包的先后顺序不该影响交叉核对：先解析包、后导入政策时，包侧 AI
+    // 当时没有政策可对照，这里用现有政策补跑一次（不必重新上传安装包）。
+    if (state.artifact && payload.useAi && !state.artifact.crossChecked) {
+      try {
+        $("analyzeNote").textContent = "正在用隐私政策补跑包侧 AI 研判…";
+        const refreshed = await postJson("/artifact/ai", {
+          artifact: state.artifact,
+          platform: payload.platform,
+          standard: payload.standard,
+          policy: text,
+          policyBase64: hasFile && !text ? state.policy.fileBase64 : "",
+          policyName: hasFile && !text ? state.policy.fileName : "",
+          apiKey: payload.apiKey,
+          baseUrl: payload.baseUrl,
+          model: payload.model,
+        }, 600000);
+        if (refreshed && refreshed.ok !== false && refreshed.findings) {
+          state.artifact = Object.assign({}, state.artifact, {
+            findings: refreshed.findings,
+            judgeStats: refreshed.judgeStats || state.artifact.judgeStats,
+            ai: refreshed.ai || state.artifact.ai,
+            crossChecked: Boolean(refreshed.crossChecked),
+            platform: refreshed.platform || state.artifact.platform,
+          });
+          payload.artifact = state.artifact;
+          paintBetaResult(state.artifact);
+        }
+      } catch (err) {
+        // 补跑失败不阻断政策侧检测：包侧证据仍然原样参与交叉核对。
+        console.warn("[privacy] 包侧 AI 补跑失败：", err);
+      }
     }
 
     try {
@@ -1085,6 +1250,7 @@ const state = {
       tags.appendChild(el("span", "tag gray", "带复核"));
     }
     tags.appendChild(el("span", "tag standard-tag", state.result.standard === "strict" ? "严格口径" : "宽松口径"));
+    if (row.pkg) tags.appendChild(el("span", "tag gray", "有包内证据"));
     if (row.edited) tags.appendChild(el("span", "tag edited", "已改"));
     hd.appendChild(tags);
     hd.onclick = () => {
@@ -1127,6 +1293,16 @@ const state = {
     (row.evidence || []).forEach(text => source.appendChild(el("blockquote", null, text)));
     if (!row.evidence?.length) source.appendChild(el("p",null,"未定位到可引用的原文，不代表政策没有披露。"));
     bd.appendChild(source);
+    if (row.pkg) {
+      const pk = el("details", "source-record");
+      pk.appendChild(el("summary", null, "安装包静态证据（初判：" + (row.pkg.suggested || "待核实") + "）"));
+      (row.pkg.evidence || []).forEach((t) => pk.appendChild(el("blockquote", null, t)));
+      if (!row.pkg.evidence?.length) pk.appendChild(el("p", null, "包内未取到可直接引用的证据。"));
+      if (row.pkg.aiReason) pk.appendChild(kv("AI 建议（" + (row.pkg.ai || "待核实") + "）", row.pkg.aiReason));
+      if (row.pkg.aiNote) pk.appendChild(kv("AI 说明", row.pkg.aiNote));
+      pk.appendChild(el("p", null, "静态事实只能证明「包里具备这个能力」，证明不了「运行时真这么干」；结论以抓包实测为准。"));
+      bd.appendChild(pk);
+    }
     const spec = el("details", "source-record");
     spec.appendChild(el("summary", null, "检测规范与来源"));
     spec.appendChild(kv("检测标准规范", row.standard));

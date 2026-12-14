@@ -4,5 +4,17 @@
     # id 也必须与 name 一致，否则 profile 无法把这一行当作「可管理条目」——
     # 表现是 plugin_manager 报 unaddressable，改完代码也重启不了插件行，
     # 进程里一直跑着启动时加载的旧 index.js。
-    - id: dsh-privacy-compliance
-      name: dsh-privacy-compliance
+    #
+    # 【客户端半的硬约束】DSH 的 client-modules 用「行名」去找包清单：
+    # locatePkgJson(loaderName) 只接受 name === 行名 的 package.json
+    # （nearestPackage 的 expectedPackageName 校验）。名字对不上 → resolveMeta 返回
+    # null → 整个客户端行不合成 → 侧栏没有入口、main 槽没有页面，而 Host 半照常工作
+    # （health/tools 都正常），日志里也看不到任何报错。
+    # 同理 client.js 里 window.__ModuleLoader__.load({ id }) 的 id 必须等于包名
+    # （graphRow 的 row id = packageName），否则浏览器端「注册失败」，同样静默无面板。
+    # 三处（package.json name / 本文件行名 / client.js 模块 id）必须同名。
+    #
+    # 发布包里这三处统一用「发布名」privacy-policy-checker（与 community-entry.json 的
+    # id、tarball 名一致）。运行时那份（profile 用 link: 指过去）统一用 dsh-privacy-compliance。
+    - id: privacy-policy-checker
+      name: privacy-policy-checker

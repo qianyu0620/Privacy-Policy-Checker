@@ -85,6 +85,37 @@ MARKERS: List[tuple] = [
     ("setExactAndAllowWhileIdle", "精确定时唤醒", "支撑定时静默采集", ["5.3.3.2"], "需实测"),
     # --- 第三方跳转（5.5.3.1）---
     ("getLaunchIntentForPackage", "拉起其他应用", "可跳转第三方 App", ["5.5.3.1", "5.5.1.4"], "需实测"),
+    # --- 设备标识补充（camille 开源 hook 库同款接口；全部为专指名，不收泛词）---
+    ("getSerial", "Build.getSerial 读序列号", "设备硬件序列号", ["5.7.3.1", "5.2.1.4"], "需实测"),
+    ("getHardwareAddress", "读取网卡 MAC", "设备唯一标识（绕过权限的 MAC 读取路径）", ["5.7.3.1"], "需实测"),
+    ("MsaIdInterface", "移动安全联盟 MSA 标识框架", "OAID/VAID/AAID（合规首选标识）", ["5.8.7.1"], "需实测"),
+    ("IdProviderImpl", "小米标识提供方", "UDID/OAID/VAID/AAID", ["5.8.7.1", "5.7.3.1"], "需实测"),
+    ("IDeviceIdService", "三星设备标识服务", "设备标识", ["5.7.3.1"], "需实测"),
+    # --- 基站/定位补充 ---
+    ("requestCellInfoUpdate", "主动请求基站信息", "基站位置（可定位）", ["5.7.7.1"], "需实测"),
+    ("getNeighboringCellInfo", "读取邻区基站", "邻区基站列表（旧定位路径）", ["5.7.7.1"], "需实测"),
+    ("requestSingleUpdate", "单次定位请求", "经纬度", ["5.7.7.1"], "需实测"),
+    ("getLastLocation", "读取融合定位缓存", "经纬度（FusedLocationProvider）", ["5.7.7.1"], "需实测"),
+    # --- 剪贴板补充 ---
+    ("getClipboardText", "系统服务读剪贴板", "剪贴板内容（IClipboard 系统服务路径）", ["5.5.1.8", "5.5.1.3"], "需实测"),
+    ("addPrimaryClipChangedListener", "监听剪贴板变化", "持续监听剪贴板内容", ["5.5.1.8", "5.5.1.3"], "需实测"),
+    # --- 应用列表补充 ---
+    ("getInstalledPackagesAsUser", "跨用户读应用列表", "设备上的应用清单", ["5.7.2.1", "5.3.1.1"], "需实测"),
+    ("getInstallerPackageName", "读取安装来源", "应用安装渠道信息", ["5.7.2.1"], "需实测"),
+    ("PhoneStateListener", "监听通话状态", "通话状态/来电号码", ["5.7.5.1"], "需实测"),
+    # --- WiFi 与蓝牙扫描 ---
+    ("getScanResults", "读取 WiFi 扫描结果", "周边 AP 列表（可定位）", ["5.7.7.1", "5.2.1.4"], "需实测"),
+    ("getConfiguredNetworks", "读取已保存 WiFi 列表", "历史连接过的 WiFi（可推断位置）", ["5.7.7.1"], "需实测"),
+    ("startDiscovery", "扫描蓝牙设备", "周边蓝牙设备清单（可定位）", ["5.7.7.1", "5.2.1.4"], "需实测"),
+    # --- 相机/相册/屏幕 ---
+    ("takePicture", "拍照", "拍摄画面", ["5.7.9.1"], "需实测"),
+    ("openCamera", "打开相机（Camera2）", "拍摄画面", ["5.7.9.1"], "需实测"),
+    ("MediaStore$Images", "遍历相册", "相册图片清单", ["5.7.11.1"], "需实测"),
+    ("MediaProjection", "屏幕捕获", "屏幕内容", ["5.5.1.3", "5.7.9.1"], "需实测"),
+    # --- 无障碍/账号/私有绕过 ---
+    ("AccessibilityService", "使用无障碍服务", "可读取屏幕内容/模拟点击", ["5.8.6.1", "5.5.1.3"], "需实测"),
+    ("getAccountsByType", "按类型读取账号", "设备上已登录的账号", ["5.7.3.1", "5.2.1.4"], "需实测"),
+    ("HiddenApiBypass", "隐藏 API 绕过库", "绕过系统对私有接口的限制", ["5.8.6.1"], "倾向不符合"),
 ]
 
 # ---------------------------------------------------------------------------
@@ -151,6 +182,21 @@ IOS_MARKERS: List[tuple] = [
      ["5.8.6.1"], "需实测"),
     ("dlsym", "运行时动态取符号", "可绕过静态检测调用私有能力",
      ["5.8.6.1"], "需实测"),
+    # --- 设备指纹 / Required Reason API（iOS 17 隐私清单的核查对象）---
+    ("host_identifier", "读取主机标识", "设备指纹（sysctl 路径）", ["5.7.3.1"], "需实测"),
+    ("kern.hostname", "读取内核主机名", "设备指纹", ["5.7.3.1"], "需实测"),
+    ("mach_absolute_time", "读取系统启动时间", "Required Reason API：系统启动时间",
+     ["5.7.3.1"], "需实测"),
+    ("sysctlbyname", "读取系统信息", "设备型号等硬件指纹", ["5.7.3.1"], "需实测"),
+    ("MobileGestalt", "读取设备型号信息", "私有框架（可获序列号/型号）", ["5.7.3.1", "5.8.6.1"], "需实测"),
+    # --- 运营商/网络信息 ---
+    ("CTTelephonyNetworkInfo", "读取运营商信息", "SIM 卡运营商/国家码", ["5.7.3.1", "5.2.1.4"], "需实测"),
+    ("CNCopyCurrentNetworkInfo", "读取当前 WiFi", "SSID/BSSID（可定位）", ["5.7.7.1", "5.7.3.1"], "需实测"),
+    # --- 定位/日历/录音补充 ---
+    ("startUpdatingLocation", "持续定位", "持续位置轨迹", ["5.7.7.1", "5.3.3.2"], "需实测"),
+    ("EKEventStore", "访问日历", "日程与参与人", ["5.7.1.1"], "需实测"),
+    ("AVAudioRecorder", "录音", "音频", ["5.7.9.1"], "需实测"),
+    ("ALAsset", "访问相册（旧接口）", "相册图片与视频", ["5.7.11.1"], "需实测"),
 ]
 
 # 只扫这些扩展名的条目：Mach-O 主二进制没有扩展名，所以要靠「不在已知
@@ -313,6 +359,10 @@ def scan_zip(zf: zipfile.ZipFile, max_bytes: int = 80 * 1024 * 1024) -> Dict[str
         except (zipfile.BadZipFile, OSError, RuntimeError):
             # 加固壳/加密 dex 读不出来，跳过并如实反映在 scanned 里
             continue
+    # 少了这一步，最后一个 dex 的尾部 _OVERLAP 字节永远不会被扫
+    # （Acc 是跨文件共享的，前一个 dex 的尾巴会被带进下一个 dex 扫掉，
+    #   所以只损失最后一个文件的末尾，但加固包恰好常只有 1 个 dex）。
+    acc.flush()
     return {"hits": acc.result(), "scanned": scanned,
             "truncated": budget <= 0, "error": ""}
 

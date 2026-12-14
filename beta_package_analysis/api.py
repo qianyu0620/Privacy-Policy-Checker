@@ -148,6 +148,7 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
             out["signature"] = {
                 "schemes": [], "certs": [], "primary": None,
                 "signatureInfo": "", "sigValid": None,
+                "selfSigned": None, "expired": None, "summary": "",
                 "error": "%s: %s" % (type(exc).__name__, exc),
             }
 

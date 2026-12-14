@@ -268,10 +268,12 @@ def main():
         check("归一化 乱码 → 待核实", ai_mod._normalize_conclusion("???") == PENDING)
         check("归一化 符合", ai_mod._normalize_conclusion("符合") == CONFORM)
 
-        print("[10] 缺项批整批降级")
+        print("[10] 漏答：已答项保留 AI 结论，漏的缩小批次补一次，仍漏才沿用初判")
         ai_mod._CACHE.clear()
+        calls10 = {"n": 0}
 
         def short(self, messages, **k):
+            calls10["n"] += 1
             text = messages[-1]["content"]
             nos = [r for r in rules if ("【%s】" % r.no) in text]
             payload = json.loads(fake_payload(nos))
@@ -280,9 +282,63 @@ def main():
 
         ai_mod.DeepSeekClient.chat = short
         res6 = ai_mod.adjudicate(policy, rules, base_findings=base, api_key="sk-test")
-        check("漏项批降级不炸", len(res6) == 97)
-        check("漏项沿用初判",
-              [f.conclusion for f in res6] == [f.conclusion for f in base])
+        base_by_no = {f.no: f for f in base}
+        n_ai = sum(1 for f in res6 if ai_mod._is_ai_note(f.note))
+        n_fb = sum(1 for f in res6 if "ai-fallback" in (f.note or ""))
+        check("漏项批不炸", len(res6) == 97)
+        check("已答项保留 AI 结论（不再整批作废）", n_ai > 0, "n_ai=%d" % n_ai)
+        check("补漏后仍漏的项沿用初判",
+              n_fb > 0 and all(f.conclusion == base_by_no[f.no].conclusion
+                               for f in res6 if "ai-fallback" in (f.note or "")),
+              "n_fb=%d" % n_fb)
+        check("缩小批次补漏确实发生了", calls10["n"] >= 5, "calls=%d" % calls10["n"])
+
+        print("[13] 截断输出：抢救已写完的条目，不整批作废")
+        ai_mod._CACHE.clear()
+
+        def truncated(self, messages, **k):
+            text = messages[-1]["content"]
+            nos = [r for r in rules if ("【%s】" % r.no) in text]
+            full = fake_payload(nos)
+            return full[: max(20, len(full) - 40)]  # 最后一条写到一半就断了
+
+        ai_mod.DeepSeekClient.chat = truncated
+        res13 = ai_mod.adjudicate(policy, rules, base_findings=base, api_key="sk-test")
+        n_ai13 = sum(1 for f in res13 if ai_mod._is_ai_note(f.note))
+        check("截断批不炸", len(res13) == 97)
+        check("抢救出已写完的条目", n_ai13 > 0, "n_ai=%d" % n_ai13)
+        check("截断被如实记账", bool(ai_mod.last_failed_batches()))
+
+        def garbage(self, messages, **k):
+            return "对不起，我无法完成。"
+
+        ai_mod.DeepSeekClient.chat = garbage
+        ai_mod._CACHE.clear()
+        res13b = ai_mod.adjudicate(policy, rules[:4], base_findings=base, api_key="sk-test")
+        check("完全无法解析时整批降级且不炸",
+              len(res13b) == 4 and any("解析 JSON" in b
+                                       for b in ai_mod.last_failed_batches()),
+              str(ai_mod.last_failed_batches())[:120])
+
+        print("[14] 安装包事实进提示词与缓存键")
+        _p = ai_mod._user_prompt(policy, rules[:2], "", "包内事实：READ_PHONE_STATE、SDK 高德")
+        check("提示词含安装包事实段", "安装包静态事实" in _p and "READ_PHONE_STATE" in _p)
+        check("提示词声明不得据此判不符合", "不得仅凭包内事实" in _p)
+        _k0 = ai_mod._cache_key(policy, rules[0], "deepseek-chat", "strict")
+        _k1 = ai_mod._cache_key(policy, rules[0], "deepseek-chat", "strict", "", "包内事实")
+        check("缓存键区分安装包事实", _k0 != _k1)
+        seen14 = {}
+
+        def record14(self, messages, **k):
+            seen14["user"] = messages[-1]["content"]
+            nos = [r for r in rules if ("【%s】" % r.no) in messages[-1]["content"]]
+            return fake_payload(nos)
+
+        ai_mod.DeepSeekClient.chat = record14
+        ai_mod._CACHE.clear()
+        ai_mod.adjudicate(policy, rules[:2], base_findings=base, api_key="sk-test",
+                          package_brief="包内事实：SDK 高德")
+        check("adjudicate 把包内事实传给模型", "SDK 高德" in seen14.get("user", ""))
 
         print("[11] 判定档位：提示词切换 + 缓存不串档")
         seen = {}
@@ -372,6 +428,88 @@ def main():
 
     finally:
         ai_mod.DeepSeekClient.chat = orig
+
+    print("\n[12] 模型解析不再硬绑（留空 → 服务商快速档；陌生网关 → 明确报错）")
+    check("显式模型名原样使用",
+          ai_mod.resolve_model("https://api.deepseek.com", "my-model") == "my-model")
+    check("DeepSeek 留空 → 快速档",
+          ai_mod.resolve_model("https://api.deepseek.com", "") == "deepseek-chat")
+    check("智谱留空 → 快速档",
+          ai_mod.resolve_model("https://open.bigmodel.cn/api/paas/v4", "") == "glm-4-flash")
+    check("陌生网关留空 → 空串（不再猜 deepseek-chat）",
+          ai_mod.resolve_model("https://x.example/v1", "") == "")
+    try:
+        ai_mod.DeepSeekClient("sk-test", base_url="https://x.example/v1", model="")
+        check("陌生网关 + 空模型 → 明确报错", False, "居然没抛")
+    except ai_mod.AiError as exc:
+        check("陌生网关 + 空模型 → 明确报错", "手填模型名" in str(exc), str(exc)[:120])
+
+    print("\n[13] 安装包内容匹配 + 政策×包交叉核对（离线，用合成迷你 APK）")
+    import base64 as _b64
+    import io as _io
+    import zipfile as _zip
+    from scripts import privacy_cli as _cli
+
+    _buf = _io.BytesIO()
+    with _zip.ZipFile(_buf, "w") as _z:
+        _z.writestr("AndroidManifest.xml", b"\x03\x00\x08\x00")
+        _z.writestr("classes.dex", b"dex\n035\x00")
+    _apk_b64 = _b64.b64encode(_buf.getvalue()).decode()
+
+    _r = _cli.cmd_artifact_parse({"dataBase64": _apk_b64, "name": "mini.apk",
+                                  "platform": "weixin"})
+    check("APK 传公众号口径 → 自动改用 android", _r.get("platform") == "android")
+    check("记录自动切换的来源口径",
+          (_r.get("platformAutoSwitched") or {}).get("from") == "weixin")
+    check("口径一致时不产生切换记录",
+          _cli.cmd_artifact_parse({"dataBase64": _apk_b64, "name": "mini.apk",
+                                   "platform": "android"}).get("platformAutoSwitched") is None)
+    check("未签名包不谎报自签名", (_r.get("signature") or {}).get("selfSigned") is None)
+
+    # 政策以 base64 上传时，包侧 AI 必须真的读到政策（docx/pdf/txt 都走这条）
+    _policy_txt = "本政策说明我们如何收集信息，并列明第三方 SDK 清单。"
+    _captured = {}
+
+    class _FakeClient:
+        def __init__(self, api_key, base_url="", model="", timeout=120):
+            self.model = ai_mod.resolve_model(base_url, model)
+            self.last_usage = {}
+            self.last_finish = "stop"
+            self.last_reasoning = ""
+
+        def chat(self, msgs, **kw):
+            _captured["user"] = msgs[-1]["content"]
+            return json.dumps({"items": []}, ensure_ascii=False)
+
+    _orig_client = ai_mod.DeepSeekClient
+    ai_mod.DeepSeekClient = _FakeClient
+    try:
+        _ai = _cli.cmd_artifact_ai({
+            "artifact": _r,
+            "platform": "android",
+            "policyBase64": _b64.b64encode(_policy_txt.encode("utf-8")).decode(),
+            "policyName": "policy.txt",
+            "apiKey": "sk-test",
+            "baseUrl": "https://api.deepseek.com",
+        })
+        check("政策走 base64 时进入包侧提示词", _policy_txt in _captured.get("user", ""))
+        check("包侧 AI 留空模型 → 服务商快速档",
+              (_ai.get("ai") or {}).get("model") == "deepseek-chat",
+              str(_ai.get("ai"))[:120])
+        check("模型一项都没答时如实 used=False", (_ai.get("ai") or {}).get("used") is False)
+    finally:
+        ai_mod.DeepSeekClient = _orig_client
+
+    # 旧口径解析的包 + 新口径政策：按当前口径重算静态判定，不能因 Policy 对象崩掉
+    _old = dict(_r)
+    _old["platform"] = "weixin"
+    _an = _cli.cmd_analyze({"text": SAMPLE_POLICY, "platform": "android",
+                            "artifact": _old, "useAi": False})
+    check("跨口径重算不抛异常", _an.get("ok") is True)
+    check("跨口径重算后不再报口径错配",
+          (_an.get("package") or {}).get("platformMismatch") is False)
+    check("安装包事实不写进项目存档白名单",
+          "artifact" not in __import__("privacy_compliance.projects", fromlist=["FIELDS"]).FIELDS)
 
     print("\n通过 %d 项，失败 %d 项" % (len(PASS), len(FAIL)))
     if FAIL:

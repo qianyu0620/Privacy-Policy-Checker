@@ -40,11 +40,31 @@ from .model import (Check, Finding, Rule, CONFORM, NONCONFORM, PENDING,
 DEFAULT_BASE_URL = "https://api.deepseek.com"
 DEFAULT_MODEL = "deepseek-chat"
 
+
+def resolve_model(base_url: str = "", model: str = "") -> str:
+    """模型名留空时，按接口地址取该服务商的快速档默认模型。
+
+    不把任何模型名硬绑给某个功能：填了什么就用什么；没填才退回服务商预设的
+    `default`（providers.py）。
+
+    认不出服务商时返回空串，**不再猜 deepseek-chat**——把 DeepSeek 的模型名
+    发给一个陌生网关，只会得到一句「model not found」，用户无从判断是模型名
+    错了还是 Key 不对。宁可让调用方明确报「请手填模型名」。
+    """
+    name = (model or "").strip()
+    if name:
+        return name
+    try:
+        from .providers import default_model_for
+        return default_model_for(base_url) or ""
+    except Exception:
+        return ""
+
 # 每批送几条检测项。8 条 ≈ 输入 3~5 千 token，输出 1 千以内：
 # 再大容易出现模型把相邻项的理由串味，再小则调用次数和费用都不划算。
 # 批次大小与并发数直接决定端到端耗时：97 项里有 76 项要送 AI，
 # 8/4 会拆成 10 批、跑 3 轮；16/8 只要 5 批、1 轮。实测单批提示 ≈9K token、
-# 输出 ≈1.5K token，仍在 4096 输出上限内，且远低于上下文窗口。
+# 输出 ≈1.5K~3K token，输出预算给 8192（_judge_batch），留足截断余量。
 BATCH_SIZE = 16
 
 # 只做文本判断时给模型的措辞。功能类/抓包类的判据在这里显式划清边界。
@@ -106,19 +126,30 @@ class DeepSeekClient:
     """极简 OpenAI 兼容客户端。只实现这一个用例需要的部分。"""
 
     def __init__(self, api_key: str, base_url: str = DEFAULT_BASE_URL,
-                 model: str = DEFAULT_MODEL, timeout: int = 120):
+                 model: str = "", timeout: int = 120):
         if not api_key:
             raise AiError("未提供 API Key")
         self.api_key = api_key.strip()
         self.base_url = (base_url or DEFAULT_BASE_URL).rstrip("/")
-        self.model = model or DEFAULT_MODEL
+        self.model = resolve_model(self.base_url, model)
+        if not self.model:
+            raise AiError("该接口地址没有预置默认模型，请在「AI 语义研判」里手填模型名"
+                          "（或先点「拉取列表」选一个）")
         self.timeout = timeout
         self.last_usage = {}
+        # 上一次调用的收尾原因与「是否只回了推理内容」。批次层靠它们决定
+        # 是拆半重试还是直接降级——空 content 有两种完全不同的成因。
+        self.last_finish = ""
+        self.last_reasoning = False
 
     # 推理模型（deepseek-reasoner、o1/o3 系、QwQ 等）常用「不支持某参数」直接 400。
     # 这些参数只是锦上添花（response_format 降低加废话的概率、temperature 求稳定），
     # 缺了照样能判，所以被拒就摘掉重试，而不是让用户换模型。
     _DROPPABLE = ("response_format", "temperature")
+
+    # 输出额度翻倍的上限。截断时翻倍重试一次就够——再大既贵，
+    # 也说明问题不在额度（多半是模型自己在推理里绕圈），该让批次层拆小。
+    MAX_TOKENS_CAP = 16384
 
     def chat(self, messages: List[Dict], temperature: float = 0.0,
              max_tokens: int = 4096, json_mode: bool = True) -> str:
@@ -126,15 +157,26 @@ class DeepSeekClient:
 
         对推理模型自适应：上游若因某个可选参数报 400，摘掉该参数重试，
         最多降级两轮（response_format → temperature），仍失败才抛出。
+
+        输出被截断（finish_reason=length）或正文为空时，把 max_tokens 翻倍
+        再试一次；仍不行就把**半截内容原样返回**，由批次层从半截 JSON 里
+        捞回已经写完的条目——整批丢掉是实测中最贵的失败方式（用户遇到的是
+        8 条里 7 条都写完了，只因最后一条被截断而全部作废）。
         """
         url = self.base_url + "/chat/completions"
         droppable = list(self._DROPPABLE)
         last_error = None
+        budget = max(256, int(max_tokens or 4096))
+        retried = False
         while True:
+            # 每次调用前清空：_post_chat 可能被替换/短路，不能让上一轮的
+            # finish_reason 残留下来误触发这一轮的重试。
+            self.last_finish = ""
+            self.last_reasoning = False
             payload = {
                 "model": self.model,
                 "messages": messages,
-                "max_tokens": max_tokens,
+                "max_tokens": budget,
                 "stream": False,
             }
             if "temperature" in droppable:
@@ -143,7 +185,7 @@ class DeepSeekClient:
                 # DeepSeek 支持 response_format，能显著降低"模型在 JSON 前后加废话"的概率
                 payload["response_format"] = {"type": "json_object"}
             try:
-                return self._post_chat(url, payload)
+                content = self._post_chat(url, payload)
             except AiError as exc:
                 hit = self._rejected_param(str(exc), droppable)
                 # hit 为 None 说明不是「参数不被支持」，而是真错误（模型名错、
@@ -155,8 +197,27 @@ class DeepSeekClient:
                 # 正确的下一步恰恰是「什么可选参数都不带」再试一次。
                 droppable.remove(hit)
                 last_error = exc
+                continue
             except Exception:
                 raise
+
+            content = content or ""
+            truncated = self.last_finish == "length"
+            empty = not content.strip()
+            if (truncated or empty) and not retried and budget < self.MAX_TOKENS_CAP:
+                retried = True
+                budget = min(budget * 2, self.MAX_TOKENS_CAP)
+                continue
+            if empty:
+                if self.last_reasoning:
+                    raise AiError(
+                        "模型返回空内容：这是推理模型，输出额度被思考过程占用，"
+                        "正文为空（已把 max_tokens 提到 %d 仍无正文）。"
+                        "请在「AI 语义研判」里换用该服务商的非推理/对话档模型"
+                        "（各家的快速档一般都是对话模型），不要把额度耗在思考上。"
+                        % budget)
+                raise AiError("模型返回空内容（已把 max_tokens 提到 %d）" % budget)
+            return content
         # 不可达；保持静态分析器满意
         raise last_error or AiError("请求失败")
 
@@ -211,9 +272,18 @@ class DeepSeekClient:
         if isinstance(data, dict) and data.get("error"):
             raise AiError("上游返回错误：%s" % str(data["error"])[:500])
         try:
-            content = data["choices"][0]["message"]["content"]
+            choice = data["choices"][0]
+            message = choice.get("message") or {}
         except Exception:
-            raise AiError("响应缺少 choices[0].message.content：%s" % raw[:500])
+            raise AiError("响应缺少 choices[0].message：%s" % raw[:500])
+
+        # 收尾原因与推理内容要留给批次层判断：finish_reason=length 表示正文被
+        # max_tokens 截断（多半是半截 JSON），reasoning_content 有值而 content
+        # 为空则是推理模型把额度花在思考上——两者的正确补救完全不同。
+        self.last_finish = str(choice.get("finish_reason") or "")
+        self.last_reasoning = bool(message.get("reasoning_content")
+                                   or message.get("reasoning"))
+        content = message.get("content")
 
         usage = data.get("usage") or {}
         self.last_usage = usage
@@ -294,7 +364,8 @@ def _item_block(rule: Rule, ctx: str) -> str:
 # 提示词
 # ---------------------------------------------------------------------------
 
-def _user_prompt(policy, batch: List[Rule], sdk_brief: str = "") -> str:
+def _user_prompt(policy, batch: List[Rule], sdk_brief: str = "",
+                 package_brief: str = "") -> str:
     head = (
         "本次审查的隐私政策：《%s》。请对下面 %d 条检测项逐一给出结论。\n\n"
         % ((policy.name if policy is not None else "") or "隐私政策", len(batch))
@@ -306,6 +377,15 @@ def _user_prompt(policy, batch: List[Rule], sdk_brief: str = "") -> str:
             "涉及第三方共享、SDK、委托处理的检测项，请核对隐私政策是否逐项披露了"
             "这些 SDK 及其收集的个人信息、目的；政策未提及清单中的 SDK 时，"
             "在 reason 里指名是哪些 SDK。\n\n"
+        )
+    if package_brief:
+        head += (
+            "【安装包静态事实（工具从安装包里提取，未经运行验证）】\n"
+            + package_brief + "\n"
+            "这些事实只能证明「包里具备该能力」，证明不了「运行时真这么干」。"
+            "请把它当作与政策原文交叉核对的线索：政策声称不收集/不共享某类信息，"
+            "而包内存在对应权限、敏感接口或 SDK 时，在 reason 里点名并把结论判为"
+            "「待核实」，写清要抓什么包验证；不得仅凭包内事实直接判「不符合」。\n\n"
         )
     body = "\n".join(_item_block(r, _policy_context(policy, r)) for r in batch)
     tail = (
@@ -410,18 +490,88 @@ def _clip(s: str, n: int) -> str:
 # 批次研判
 # ---------------------------------------------------------------------------
 
+def _salvage_items(text: str) -> List[Dict]:
+    """从半截 JSON 里捞出已经写完的 items 条目。
+
+    输出被 max_tokens 截断时整段 JSON 不合法，但前面若干条通常已经完整写完。
+    整批报废是实测中最贵的失败方式（用户遇到的是 8 条里 7 条都写完了，
+    只因最后一条被截断而全部作废）。这里按括号配对扫描 items 数组，
+    把每个闭合的 {...} 单独 json.loads，写了一半的那个自然被丢掉。
+    """
+    text = text or ""
+    lo = text.find('"items"')
+    if lo < 0:
+        return []
+    start = text.find("[", lo)
+    if start < 0:
+        return []
+    out: List[Dict] = []
+    depth = 0
+    in_str = False
+    esc = False
+    obj_start = -1
+    for i in range(start + 1, len(text)):
+        ch = text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            if depth == 0:
+                obj_start = i
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0 and obj_start >= 0:
+                try:
+                    obj = json.loads(text[obj_start:i + 1])
+                except Exception:
+                    obj = None
+                if isinstance(obj, dict):
+                    out.append(obj)
+                obj_start = -1
+        elif ch == "]" and depth == 0:
+            break
+    return out
+
+
 def _judge_batch(client: DeepSeekClient, policy, batch: List[Rule],
-                 standard: str = "strict", sdk_brief: str = "") -> Dict[str, Dict]:
+                 standard: str = "strict", sdk_brief: str = "",
+                 package_brief: str = ""):
+    """研判一批，返回 (已判定的 {no: item}, 漏答的编号列表)。
+
+    不再因为漏答或截断整批抛错：半截 JSON 先抢救已写完的条目，漏的那几项由
+    adjudicate 缩小批次再试一次，仍不行才降级回规则引擎初判。
+    """
     system = LENIENT_PROMPT if standard == "lenient" else SYSTEM_PROMPT
     msgs = [
         {"role": "system", "content": system},
-        {"role": "user", "content": _user_prompt(policy, batch, sdk_brief)},
+        {"role": "user", "content": _user_prompt(policy, batch, sdk_brief,
+                                                 package_brief)},
     ]
-    raw = client.chat(msgs)
-    data = _extract_json(raw)
-    items = data.get("items")
-    if not isinstance(items, list):
-        raise AiError("模型输出缺少 items 数组：%s" % str(data)[:300])
+    # 输出预算给到 8192：一批 16 项、每项理由/建议/证据加起来轻松超过 4096，
+    # 截断后只能靠半截 JSON 抢救，最后几项必然漏答（实测表现为「批次未取得
+    # AI 结论」）。客户端在 finish_reason=length 时还会再翻倍重试一次。
+    raw = client.chat(msgs, max_tokens=8192)
+    items = None
+    try:
+        data = _extract_json(raw)
+        got = data.get("items")
+        if isinstance(got, list):
+            items = got
+    except AiError:
+        items = None
+    if items is None:
+        items = _salvage_items(raw)
+        if not items:
+            raise AiError("无法从模型输出解析 JSON，且没有可抢救的完整条目：%s"
+                          % (raw or "")[:200])
 
     wanted = {r.no for r in batch}
     out: Dict[str, Dict] = {}
@@ -447,11 +597,8 @@ def _judge_batch(client: DeepSeekClient, policy, batch: List[Rule],
             "evidence": _clip(evidence, 160) if evidence else "",
             "confidence": max(0.0, min(1.0, conf)),
         }
-    missing = wanted - set(out)
-    if missing:
-        # 模型漏项：不整批报废，漏的那几项掉回降级路径
-        raise AiError("模型漏答 %d 项：%s" % (len(missing), "、".join(sorted(missing))))
-    return out
+    missing = sorted(wanted - set(out))
+    return out, missing
 
 
 # 进程内缓存：同一次分析里重复跑（比如用户切了平台又切回来）不重复花钱。
@@ -499,12 +646,14 @@ def last_failed_batches() -> List[str]:
 
 
 def _cache_key(policy, rule: Rule, model: str, standard: str = "strict",
-               sdk_brief: str = "") -> str:
+               sdk_brief: str = "", package_brief: str = "") -> str:
     # 档位必须进键：同一份政策在两档下结论不同，共用缓存等于第二档白跑一遍旧结果。
     # SDK 清单也要进键：同一份政策带不带清单，第三方相关项的结论可能不同。
+    # 安装包事实同样进键：同一份政策带不带包内证据，包侧交叉核对的结论会变。
     h = hashlib.sha1((policy.full_text or "").encode("utf-8")).hexdigest()[:16]
     s = hashlib.sha1((sdk_brief or "").encode("utf-8")).hexdigest()[:6] if sdk_brief else "0"
-    return "%s|%s|%s|%s|%s" % (h, rule.no, model, standard, s)
+    p = hashlib.sha1((package_brief or "").encode("utf-8")).hexdigest()[:6] if package_brief else "0"
+    return "%s|%s|%s|%s|%s|%s" % (h, rule.no, model, standard, s, p)
 
 
 # ---------------------------------------------------------------------------
@@ -513,11 +662,11 @@ def _cache_key(policy, rule: Rule, model: str, standard: str = "strict",
 
 def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]] = None,
                api_key: Optional[str] = None, *,
-               base_url: str = DEFAULT_BASE_URL, model: str = DEFAULT_MODEL,
+               base_url: str = DEFAULT_BASE_URL, model: str = "",
                batch_size: int = BATCH_SIZE, max_workers: int = 8, timeout: int = 120,
                progress: Optional[Callable[[int, int, str], None]] = None,
                only_pending: bool = False, standard: str = "strict",
-               sdk_brief: str = "") -> List[Finding]:
+               sdk_brief: str = "", package_brief: str = "") -> List[Finding]:
     """对 97 项做 AI 研判，返回与 rules 顺序一致的 Finding 列表。
 
     base_findings：规则引擎初判。AI 判成功的项用 AI 结论，失败的项原样沿用初判，
@@ -530,6 +679,9 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
     standard = "lenient" if str(standard or "").strip().lower() in (
         "lenient", "loose", "宽松", "宽") else "strict"
 
+    # 先定下真正要用的模型名再算缓存键：留空时若把空串写进键，之后显式指定
+    # 同一个模型也会被当成另一轮，白跑一遍；反之切服务商也不会吃到旧缓存。
+    model = resolve_model(base_url, model)
     client = DeepSeekClient(api_key, base_url=base_url, model=model, timeout=timeout)
     rules = list(rules)
     base = list(base_findings or [])
@@ -554,7 +706,7 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
     cached_nos = set()
     pending: List[Rule] = []
     for r in todo:
-        k = _cache_key(policy, r, model, standard, sdk_brief)
+        k = _cache_key(policy, r, model, standard, sdk_brief, package_brief)
         hit = _cache_get(k)
         if hit is not None:
             judged[r.no] = hit
@@ -574,29 +726,74 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
 
     def run_one(batch: List[Rule]):
         try:
-            return batch, _judge_batch(client, policy, batch, standard, sdk_brief), None
+            got, missing = _judge_batch(client, policy, batch, standard, sdk_brief,
+                                        package_brief)
+            return batch, got, missing, None
         except AiError as exc:
-            return batch, None, exc
+            return batch, None, [], exc
         except Exception as exc:  # 任何意外都不能炸掉整次分析
-            return batch, None, AiError(str(exc))
+            return batch, None, [], AiError(str(exc))
 
-    if batches:
-        with ThreadPoolExecutor(max_workers=max(1, min(max_workers, len(batches)))) as pool:
-            futures = [pool.submit(run_one, b) for b in batches]
+    def _put(batch_no_items: Dict[str, Dict]) -> None:
+        for no, item in batch_no_items.items():
+            judged[no] = item
+            _cache_put(_cache_key(policy, _rule_by_no(rules, no), model,
+                                  standard, sdk_brief, package_brief), item)
+
+    # 输出侧失败（截断、空正文、漏答）值得缩小批次再试一次：批次越小，
+    # 模型要写的字越少，越不容易再被 max_tokens 截断。鉴权/网络类错误不重试，
+    # 那是白等一遍。
+    _OUTPUT_SIDE = ("解析 JSON", "空内容", "items 数组", "漏答")
+
+    def _retry_worthy(err_text: str) -> bool:
+        return any(k in (err_text or "") for k in _OUTPUT_SIDE)
+
+    retry_nos: List[str] = []
+
+    def _run(batches_to_run: List[List[Rule]], phase: str) -> None:
+        nonlocal done, total_steps
+        if not batches_to_run:
+            return
+        with ThreadPoolExecutor(max_workers=max(1, min(max_workers, len(batches_to_run)))) as pool:
+            futures = [pool.submit(run_one, b) for b in batches_to_run]
             for fut in futures:
-                batch, result, err = fut.result()
+                batch, result, missing, err = fut.result()
                 done += 1
                 if result:
-                    for no, item in result.items():
-                        judged[no] = item
-                        _cache_put(_cache_key(policy, _rule_by_no(rules, no), model,
-                                              standard, sdk_brief), item)
-                    label = "已完成 %d/%d 批" % (done, len(batches))
-                else:
+                    _put(result)
+                if err is not None:
                     failed_batches.append(str(err or "")[:200])
+                    if _retry_worthy(str(err)):
+                        retry_nos.extend(r.no for r in batch)
                     label = "第 %d 批失败，已降级：%s" % (done, str(err)[:80])
+                elif missing:
+                    retry_nos.extend(missing)
+                    label = "已完成 %d/%d 批，%d 项待重试" % (done, total_steps, len(missing))
+                else:
+                    label = "已完成 %d/%d 批" % (done, total_steps)
                 if progress:
                     progress(done, total_steps, label)
+
+    _run(batches, "首轮")
+
+    # 补漏：只重试输出侧失败的那几项，批次缩到 1/4，且只补一次。
+    # 再多就变成无底洞——真答不出来的项本来就该落回规则引擎初判。
+    if retry_nos:
+        by_no = {r.no: r for r in rules}
+        pending_retry = [by_no[n] for n in dict.fromkeys(retry_nos)
+                         if n in by_no and n not in judged]
+        if pending_retry:
+            small = max(1, batch_size // 4)
+            retry_batches = [pending_retry[i:i + small]
+                             for i in range(0, len(pending_retry), small)]
+            total_steps += len(retry_batches)
+            if progress:
+                progress(done, total_steps, "补漏重试 %d 项（批次缩到 %d）"
+                         % (len(pending_retry), small))
+            _run(retry_batches, "补漏")
+            still = [n for n in retry_nos if n not in judged]
+            if still:
+                failed_batches.append("补漏后仍未取得结论：%s" % "、".join(dict.fromkeys(still)))
 
     # 装配最终结果
     out: List[Finding] = []
@@ -681,7 +878,7 @@ def _fallback_finding(rule: Rule, base_by_no: Dict[str, Finding]) -> Finding:
 # ---------------------------------------------------------------------------
 
 def test_connection(api_key: str, base_url: str = DEFAULT_BASE_URL,
-                    model: str = DEFAULT_MODEL, timeout: int = 30) -> Dict:
+                    model: str = "", timeout: int = 30) -> Dict:
     """连通性自检：发一句最短的话，确认 Key/网络/模型都对。"""
     client = DeepSeekClient(api_key, base_url=base_url, model=model, timeout=timeout)
     reply = client.chat(

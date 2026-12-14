@@ -137,6 +137,28 @@ metadata:
 
 **包内事实 ≠ 报告结论。** 面板里 AI 建议单独渲染成一块（`.beta-ai`）并标「AI 建议」+ 置信度，与静态证据视觉上分开；概览行固定写「建议结论须本人确认后写入报告」。
 
+### 政策 + 安装包一起分析（推荐流程）
+
+先解析安装包（Beta 包解析 → 解析），再点「开始检测」，两条通路会互相看见：
+
+- **包侧 AI 拿政策原文**：`cmd_artifact_parse` 接收 `policy` / `policyBase64` + `policyName`，`_artifact_ai` 把政策正文以 `policy_text` 传给 `ai_judge.adjudicate`，模型才能做「政策说不收集、包里却有调用点」这类交叉核对。面板导入 txt/md 时会直接写进 `state.policy.text`；docx/pdf 走 `policyBase64` 在后端解出（`_policy_text_from_upload`，临时文件用完即删）。
+- **政策侧 AI 拿包内事实**：`cmd_analyze` 接收 `artifact`（`beta_package_analysis_parse` 的返回体），把 `ai_judge._facts_block` + 前 60 条包侧初判拼成 `package_brief` 传进 `privacy_compliance.ai.adjudicate`；缓存键含 `package_brief` 哈希，换包必须重跑。
+- **证据挂到行上，结论不动**：`artifact.platform == platform` 时按编号把 `pkg = {suggested, confidence, evidence, ai, aiReason, aiNote}` 挂到 `rows[].pkg`，返回体 `package = {name, format, platform, bundleId, versionName, nFindings, rowLinked, platformMismatch}`。口径不一致（包按 android 解析、政策按 weixin 研判）时 `platformMismatch: true` 且**不按编号硬拼**，否则会把别的规则库的证据挂到错的检测项上。
+- 装配异常只写 `package.error` 并打印 `[analyze] 安装包事实装配失败：…`，政策研判照常完成。
+
+面板上：解析成功后结果区会写明「已与隐私政策交叉核对」/「未提供隐私政策」/「政策解析失败」；检测结果每项头部带「有包内证据」标签，展开后是「安装包静态证据（初判：…）」。
+
+### AI 批次失败的处理语义（别改回整批降级）
+
+模型一批 16 项、每项要写理由，很容易撞上 `max_tokens` 上限或空回复。**整批降级会把已经答对的项一起丢掉**——用户看到的就是「AI 研判用不了」。现在的处理（`privacy_compliance/ai.py` 与 `beta_package_analysis/ai_judge.py` 同构）：
+
+1. 输出被截断（`finish_reason == "length"`）→ `chat()` 把 `max_tokens` 翻倍重试一次（上限 `MAX_TOKENS_CAP = 16384`），仍不够就交给批次层。
+2. JSON 解析失败 → `_salvage_items` 从残缺文本里抢救已经写完的条目（逐个 `raw_decode`，取 `no` + `conclusion`/`reason`/`advice` 齐全者），抢救到就不算失败。
+3. 漏答/截断剩下的编号 → 批次层把批次缩到 `batch_size // 4` 再补一次，仍缺才沿用规则引擎结论（`note` 带 `ai-fallback`）。
+4. `last_failed_batches()` 如实记账；前端据此显示「以下批次未取得 AI 结论：…」，`ai.aiCount` 只数真正拿到 AI 结论的项。
+
+`tests/test_combined_flow.py`（6 项）锁住「包内事实不改结论 / 口径不一致不硬拼 / 装配失败不炸 / 包侧拿到政策正文 / 政策临时文件用完即删」。
+
 ## 铁律
 
 1. **不要把 `待核实` 说成 `符合`。** 待核实的含义是「光看政策文本判不了，必须实测」，这是**结论**，不是失败。
@@ -177,6 +199,16 @@ metadata:
   overflow: auto;
 }
 ```
+
+## 大安装包上传：走流式通路（踩过的坑，勿重犯）
+
+面板里上传安装包走 `POST /api/dsh-privacy-compliance/artifact/parse-stream`，**帧格式 = 4 字节大端选项长度 + 选项 JSON + 文件原始字节**。不 base64、不落盘，直接交给 `scripts/privacy_cli.py` 的 `cmd_artifact_parse(req, raw=...)`（它的约定就是「不落临时文件」——安装包可能含未公开的业务包名）。
+
+- **为什么要单独开一条**：通用路由的请求体上限是 `BODY_LIMIT = 24MB`，而 169.5MB 的银行 APK base64 后约 226MB。原先后端超限直接 `req.destroy()`，浏览器只能看到 `Failed to fetch`，面板里没有任何可读原因。
+- **超限必须「先读完再回错」**：`readBody(req, cap)` 超限后清空缓存、继续把请求体读空，再 reject 一个带 `statusCode = 413` 的错误（`guard` 据此回状态码）。请求体没读完就断开，客户端只会得到网络错误。
+- 旧的 JSON 通路 `/artifact/parse`（`path` 或 `dataBase64`）仍保留，上限 `ARTIFACT_JSON_LIMIT = 300MB`；原文件上限 `ARTIFACT_MAX_BYTES = 200MB`，与前端 `BETA_MAX` 一致。
+- **转发前先 `req.pause()`**：读完帧头后要先暂停再摘掉 `data` 监听，然后才 `req.pipe(child.stdin)`。流在 flowing 模式下没有消费者时，读到的块会被直接丢弃——实测因此丢了整整一个 64KiB 块（`size` 报 177641070 而非 177706606），证据随之少一条。`runBetaStream` 会按声明的 `Content-Length` 记账，不一致时回 `code: "truncated"`，不拿残包去解析。
+- **验收基线**：同一个包走流式通路与本机 `path` 通路，结果必须逐项一致（实测一份 169.5MB 的银行 APK：177,706,606 字节，33 条证据，byKind = policy 1 / sdk 8 / api 12 / permission 10 / permission-unused 1 / manifest 1）。
 
 ## 现场校验指引（onsite）
 
@@ -223,18 +255,40 @@ python3 scripts/learn_from_reports.py --src "<报告目录>" [--dry]
 - 项目存档（自动保存）：`~/.privacy-compliance/projects.json`
 - 客户实体词典：`data/redact_private.json`（**不进仓库**，`.gitignore` 已排除）
 
-**同步两份副本的雷区**：`rsync` 时排除 `package.json` 与 `cordis.patch.yml` —— 两层的包名不同（dist 是 `privacy-policy-checker`，运行时必须是 `dsh-privacy-compliance`，因为 profile 的 `bundles` 和 `link:` 依赖都用后者）。被覆盖后插件会整条不激活，`set_plugin` 报 `{"code":"unaddressable"}`：
+**两份副本的「身份」必须各自同名（踩过的坑，2026-12-14）**：一份副本里有四处身份字符串，必须完全一致 —— `package.json` 的 `name`、`cordis.patch.yml` 的行 `id`/`name`、`client.js` 里 `window.__ModuleLoader__.load({ id })` 的 id、`index.js` 的 `const PLUGIN_NAME`。两层用的名字不同：
+
+| 副本 | 身份 | 原因 |
+| --- | --- | --- |
+| dist（发布源） | `privacy-policy-checker` | 与 `community-entry.json` 的 id、tarball 名一致 |
+| 运行时（profile `link:`） | `dsh-privacy-compliance` | profile 的 `bundles` 和 `link:` 依赖都用后者 |
+
+**为什么必须同名**：DSH 的 client-modules 用「Loader 行名」去找包清单 —— `locatePkgJson(loaderName)` → `nearestPackage(moduleUrl, expectedPackageName)` **只接受 `name === 行名` 的 package.json**；对不上就 `resolveMeta` 返回 `null`，**整个客户端行不合成**。而行 id 又等于包名（`graphRow(packageName, …)`），所以 `client.js` 的模块 id 也必须等于包名。
+
+**症状极隐蔽**：Host 半照常工作（`/api/dsh-privacy-compliance/health` 200、三个 tool 都在），只是侧栏没有入口、main 槽没有页面，**日志里一行报错都没有**（浏览器端最多在 module system 的 last import failure / 设置→插件列表里留痕）。2026-12-14 就是运行时 package.json 被同步成 dist 版本（`privacy-policy-checker`）导致面板消失的。修完必须 `set_plugin` 关一次再开才重新合成客户端行。
+
+**同步流程**（rsync 排除两份身份文件，同步完用脚本盖章 + 校验）：
 
 ```bash
 rsync -a --delete --exclude .git --exclude out \
   --exclude 'data/redact_private.json' \
   --exclude package.json --exclude cordis.patch.yml ./ dsh-privacy-compliance/
+# 盖章：把运行时的四处身份统一成 dsh-privacy-compliance（client.js / index.js 会被 rsync 带成 dist 的发布名）
+python3 dsh-privacy-compliance/scripts/stamp_identity.py dsh-privacy-compliance dsh-privacy-compliance
+# 只校验不写文件（不给名字只要求四处同名）
+python3 dsh-privacy-compliance/scripts/stamp_identity.py dsh-privacy-compliance --check dsh-privacy-compliance
 ```
+
+反向同步（运行时 → dist）后盖回发布名：`python3 dist/dsh-privacy-compliance/scripts/stamp_identity.py dist/dsh-privacy-compliance privacy-policy-checker`。发布前自查：`python3 dist/dsh-privacy-compliance/scripts/stamp_identity.py dist/dsh-privacy-compliance --check`。
+
+> `API_PREFIX`（`/api/dsh-privacy-compliance`）和 client.js 的 `API` 常量**不**属于身份，两层保持一致即可，不要跟着改。
+
+**发布前必须过门：`python3 scripts/check_release.py --dir dist/dsh-privacy-compliance`**（2026-12-14 加，源之一是真踩到坑）。一条命令做三件事：① 上面的四处身份同名；② `npm pack` 文件清单里不能有 `data/redact_private.json`、`data/learned/`、`out/`；③ 把 tarball 真解包后对**发布物**再扫敏感串。注意工作树的 `scan_sensitive.py` 会豁免私有词表、跳过 `out/`，所以工作树 PASS **不代表** tarball 干净。 门只对着**发布源**跑；运行时那份（$WORKSPACE/dsh-privacy-compliance）有本机路径和旧版 CSS 类名前缀，拿去跑门会固定红，那是预期：它不是拿来发布的。门会一直记着那天的两条教训：
+
+- `package.json` 的 `files` 数组一旦写整目录 `"data/"`，`.gitignore` 与 `.npmignore` 对 `npm pack` **都不生效**（实测：npm 11，白名单优先），本机客户词表和学习库会被原样打进 tarball 发到 GitHub Release。所以 `files` 里的 data 必须**逐项列举**（`data/rules/`、`data/artifact/`、`data/items_*.json`、`data/meta.json`、`data/redact_private.example.json`），不许退回 `"data/"`。
+- `data/learned/`、`data/redact_private.json` 在代码里都是**可选加载**（缺文件回落 `{}`），不发布它们不会破坏运行时；本机仍然照常学习落盘。
+
 - 规则库：`data/rules/overlay_<platform>.json`（97 项，`weixin` / `zhifubao` 各一份）
 - 报告模板：`templates/report_template.docx`；汇总表模板：`templates/summary_template.xlsx`
-- 规则库：`data/rules/overlay_<platform>.json`（97 项，`weixin` / `zhifubao` 各一份）
-- 报告模板：`templates/report_template.docx`
-- 汇总表模板：`templates/summary_template.xlsx`
 - 两个模板都可用环境变量 `PRIVACY_TEMPLATE_DOCX` / `PRIVACY_TEMPLATE_XLSX` 换成自备模板
 
 导出时是对模板副本做**文本外科手术**（改封面、概述计数与条目、基本信息表、汇总表、逐项结论与测试过程），不重建文档 —— 97 项的要求/标准规范文本量巨大且已定稿，重建必然漂移。
@@ -242,3 +296,71 @@ rsync -a --delete --exclude .git --exclude out \
 概述区的三类问题罗列条目（隐私政策文本 / 应用功能设计 / 其他要求）用**正文样式**（`正文（首行缩进2字符）`，styleId 245）+ `numId=16` 符号列表，**不能用 Heading 5** —— 用标题会让这些罗列项进 Word 导航窗格和自动目录，把检测概述撑成一棵标题树。注意：用户的历史交付报告里那里确实是 Heading 5，那是旧模板的问题，已确认按正文输出（2026-11-04 用户明确要求「改成正文，不要用标题，之前是我的模板有问题」）。详情区那 97 项的 Heading 3/4/5 层级仍然保留、也必须保留。
 
 目录（`w:sdt` 里的 TOC 域）是**缓存结果**：模板缓存写着「2.1 应用基本信息」，而正文标题是「2.1 服务号基本信息」。导出器 `_build_toc` 会把缓存行改成平台实际标题，并在 `settings.xml` 插入 `<w:updateFields w:val="true"/>`（必须排在 `footnotePr`/`compat`/`rsids` 之前，插错位置 Word 会判文档损坏），让 Word 打开时重新计算页码。
+
+## 安装包 × 隐私政策一起分析（顺序无关）
+
+- **内容匹配决定口径**：`privacy_cli.cmd_artifact_parse` 现在按包格式自动选平台，走
+  `_guess_platform(result)`（apk→android、ipa→ios、wxapkg→miniapp）。请求里的
+  `platform` 与包格式冲突时（拿 APK 却传 weixin），返回体带 `detectedPlatform`、
+  `platformAutoSwitched: {from, to}`、`platformWarning`，并已按包格式口径完成判定。
+  前端 `betaParse()` 收到后会把「检测口径」下拉一起切过去（下拉确实有该选项才切），
+  用户随后仍可手动改回。工具/命令行不给平台时推断口径，行为兼容，只是多了 detected 字段。
+- **交叉核对的顺序无关**：包侧 AI 的政策来源依次是——显式 `policy_text` 参数 →
+  `req["policy"]` → 解析时留在结果里的 `policyForAi`。docx/pdf/txt/md 上传的政
+  策用 `policyBase64 + policyName` 由 `_policy_text_from_upload()` 解成正文（临时
+  文件用完即删）。**之前 `cmd_artifact_parse` 只看 `req["policy"]`，界面导 docx 时
+  该字段为空，于是「已交叉核对」是假的**——这正是「给了政策又给了包，AI 却像没看见
+  政策」的根因。
+- **补跑包侧 AI**：`scripts/privacy_cli.py:cmd_artifact_ai(req)` 接受解析结果
+  (`artifact`) + 政策，不必重新上传安装包。路由两条：本地 `webui/server.py` 的
+  `/api/artifact/ai`、DSH 插件的 `POST /api/dsh-privacy-compliance/artifact/ai`
+  （同样的 Beta 开关准入；payload 带整个 artifact，所以用 `ARTIFACT_JSON_LIMIT`，
+  超时 600s）。前端「开始检测」时若 `state.artifact` 存在、开了 AI、`crossChecked`
+  仍为 false，会先补跑一次再做政策侧分析；补跑失败不阻断政策侧检测。
+- **安装包事实不进项目存档**（`projects.FIELDS` 里刻意没有 `artifact`）：解析承诺
+  不落盘。换项目/新建项目时必须用 `resetArtifactUi()` 把包证据和结果区一起清掉，
+  否则上一个项目的证据会悄悄混进当前项目。载入存档后界面会明确提示「本项目未关联
+  安装包，需要交叉核对时请重新解析」。
+- **口径错配时的证据关联**：`cmd_analyze` 收到 `artifact`，若包的平台口径与本次不同
+  但格式相容（`judge.platform_mismatch` 返回空），会按当前口径重算一次静态判定
+  （`judge.evaluate(artifact, platform, policy=<纯文本>)`）再逐行挂证据；格式不相容
+  则只给整体事实，`package.platformMismatch = True`、不硬拼编号。注意
+  `judge.evaluate` 的 `policy` 必须是**纯文本**——`cmd_analyze` 里的 `policy` 是
+  `Policy` 对象，要传 `policy.full_text`（传对象会让整段装配失败，只剩一行日志）。
+
+## 签名与自签名（APK / IPA）
+
+- `beta_package_analysis/signing.py`：证书解析失败**不再把 `sigValid` 写成 False** ——
+  恒为 `sigValid: null` + `error`（本工具不验签，PKCS#7 验签链交给 apksigner/codesign，
+  package-encrypted 包在 `error` 里明说无法读取）。新增 `selfSigned` / `expired` /
+  `summary`。自签名判定严格：APK 只认 RSA/PKCS#7 的**签发主体 = 主体**；`schemes`
+  为空（v1-only / META-INF 为空）仍从 META-INF 抓证书。IPA 在 `ipa_signing.py`
+  同名字段；Info.plist 或 embedded.mobileprovision 缺失是「读取失败」而不是「未签名」。
+- 展示：2.1「签名信息」栏旁的 `<em id="i_signature_note">` 放 `summary`（例如
+  「自签名证书 · RSA 1024 位 · 有效期 2012-07-20 至 2037-07-14 · 签名方案 v2/v1」），
+  报告模板那一格仍只填证书主题，格式不动；包侧 AI 的事实块也带上这段。
+
+## 模型不硬绑 + AI 输出预算
+
+- `privacy_compliance/ai.py:resolve_model(base_url, model)`：显式模型名原样用；留空则
+  按 baseUrl 取 `providers.py` 里该服务商的 `default`（DeepSeek→deepseek-chat、
+  智谱→glm-4-flash、通义→qwen-turbo…）；**认不出服务商返回空串，不再猜
+  deepseek-chat**——把 DeepSeek 的模型名发给陌生网关只会换来 model not found。
+  `DeepSeekClient` 在模型仍为空时抛「该接口地址没有预置默认模型，请手填模型名」。
+- `ai.adjudicate` / `ai_judge.adjudicate` 都在算缓存键之前 resolve 一次模型名，
+  否则空串进键、换个默认模型又吃到旧结论。前端切服务商不再无条件灌 `models[0]`
+  （用户手填且该服务商也提供的模型保留）；「测试连通」成功后自动拉一次模型列表供挑选。
+  「判定标准」默认改回**严格档**（新建项目、载入旧档无 standard 字段时同样）。
+- `ai_judge.adjudicate(max_findings=None)`：默认值现读 `MAX_FINDINGS`，写成默认参数
+  `= MAX_FINDINGS` 会把定义时的值钉死（测试改常量不生效，已踩过）。
+- 输出预算：一批 16 项、每项理由/证据/建议，`max_tokens=8192`；`chat()` 在
+  `finish_reason=length` 或正文为空时翻倍重试一次（上限 `MAX_TOKENS_CAP`），推理模型
+  正文全被思考占用时明确提示换非推理档。`_judge_batch` 先 `_extract_json`、失败再
+  `_salvage_items` 抢救已写完的条目，漏答项缩小批次重试一次，仍拿不到才降级；
+  `_artifact_ai` 任何失败都如实写 `used:false + reason`，不谎报 AI 已生效。
+
+> **同步 `skill/SKILL.md` 到 dist 的坑（2026-12-14 踩过）**：运行时那份的「项目位置」
+> 写的是本机家目录下的绝对路径，直接 `cp` 到 dist 会让发布门第 3 步「解包后扫敏感串」
+> 失败（扫描器把家目录路径当敏感串）。同步后必须把这两行换回
+> `$WORKSPACE/dist/dsh-privacy-compliance` 与 `$WORKSPACE/dsh-privacy-compliance`
+> （其余内容两边一致），再跑 `check_release.py`。新增段落里也不要写本机绝对路径。
