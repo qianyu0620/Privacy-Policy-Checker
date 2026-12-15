@@ -21,15 +21,33 @@
 
 ## 界面预览
 
-| 工作台概览 | 逐项复核与现场指引 |
-|:---:|:---:|
-| ![工作台概览](assets/screenshot-02-report-overview.png) | ![逐项复核](assets/screenshot-03-report-detail.png) |
+**① 工作台首页**：填检测对象、选平台口径和判定标准，导入政策。
+
+![工作台首页](assets/screenshot-01-workbench-home.png)
+
+**② 检测结论**：顶部是计数汇总，下面是逐项列表；每一项都带结论、问题/建议类型、判定档位和人工操作标记。
+
+![检测结论](assets/screenshot-02-workbench-results.png)
+
+**③ 需人工操作清单**：把必须你亲手抓包或实测的项单独筛出来，每项都给操作入口、步骤、判定要点和留证位置。
+
+![需人工操作](assets/screenshot-03-workbench-manual.png)
+
+**④ 导出报告**：可先让模型复核整改建议再导出，导出格式与模板逐格对齐。
+
+![导出报告](assets/screenshot-04-workbench-export.png)
+
+**⑤ 产物**：Word 报告封面与 Excel 汇总表。
 
 | Word 报告封面 | Excel 汇总表 |
 |:---:|:---:|
-| ![Word 报告封面](assets/screenshot-01-report-cover.png) | ![Excel 汇总表](assets/screenshot-04-summary-table.png) |
+| ![Word 报告封面](assets/screenshot-05-report-cover.png) | ![Excel 汇总表](assets/screenshot-06-summary-table.png) |
 
-截图由仓库内置的虚构示例政策生成，不包含真实客户信息。
+**APK 解析辅助验证**（可选 Beta 功能）：导入安装包后，权限声明、敏感 API 引用点等静态事实会逐条挂到对应检测项，AI 给出建议结论、置信度、引用事实和「怎么测 / 怎么改」，再由检测人员抓包或实测定案。静态证据只能证明「包里具备这个能力」，证明不了「运行时真这么干」。
+
+![APK 解析辅助验证](assets/screenshot-07-apk-artifact.png)
+
+前六张截图由仓库内置的虚构示例政策生成（检测对象名「示例银行信用卡服务号」为虚构）；APK 截图来自真实安装包的解析结果，其中第三方 SDK 的政策链接已替换为占位域名。所有截图均不包含客户名称、真实政策正文或账号信息。
 
 ## 快速开始
 
