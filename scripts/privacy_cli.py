@@ -858,8 +858,9 @@ ALLOWED_UPLOAD_EXT = (".docx", ".pdf", ".txt", ".md")
 
 
 def cmd_upload(req):
-    """前端上传的 base64 政策文件落盘，再交给 policy 解析。"""
+    """前端上传的 base64 政策文件解析完毕后立即删除临时文件，避免残留客户资料。"""
     import base64
+    import uuid
     name = os.path.basename(req.get("fileName") or "policy.docx")
     ext = os.path.splitext(name)[1].lower()
     if ext not in ALLOWED_UPLOAD_EXT:
@@ -874,11 +875,16 @@ def cmd_upload(req):
         return _err("文件解码失败：" + str(exc))
     os.makedirs(UPLOAD_DIR, exist_ok=True)
     safe = "".join(c if (c.isalnum() or c in "._-") else "_" for c in name)
-    path = os.path.join(UPLOAD_DIR, safe)
+    path = os.path.join(UPLOAD_DIR, "upload-%s-%s" % (uuid.uuid4().hex[:10], safe))
     with open(path, "wb") as f:
         f.write(data)
-    summary = cmd_policy({"path": path})
-    summary["path"] = path
+    try:
+        summary = cmd_policy({"path": path})
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
     return summary
 
 

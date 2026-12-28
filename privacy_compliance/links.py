@@ -156,8 +156,12 @@ _CACHE_LOCK = threading.Lock()
 # URL 清洗与分类
 # ---------------------------------------------------------------------------
 
+_HOME_ANCHORS = {"官网", "官方网站", "公司官网", "企业官网", "开发者官网", "网站首页", "首页"}
+_POLICY_URL_WORDS = ("privacy", "policy", "agreement", "yinsi", "legal", "license", "sdk", "隐私", "协议", "声明", "条款")
+
+
 def _clean_url(raw: str) -> str:
-    u = (raw or "").strip()
+    u = (raw or "").strip().replace("&amp;", "&")
     if not u:
         return ""
     # 去掉尾部常见标点
@@ -252,7 +256,28 @@ def _classify_role(url: str, anchor: str, context: str, heading: str, source: st
     if any(m in anc_ctx for m in _FIRST_PARTY_AGREEMENT_MARKERS) and not has_direct_sdk:
         return "app_policy"
 
+    # 区分「厂商营销官网」：避免每行同时给官网+隐私政策时，首页挤占 max_links 探测配额
+    anc_stripped = (anchor or "").strip().strip("《》\"'“”")
+    is_home_label = anc_stripped in _HOME_ANCHORS
+    is_home_prefix = False
+    if context and url in context:
+        idx_u = context.find(url)
+        before_u = context[max(0, idx_u - 16):idx_u]
+        is_home_prefix = bool(re.search(r"(?:官网|官方网站|官网链接|官方网址)\s*[：:]\s*$", before_u))
+    is_bare_home = False
+    try:
+        sp_u = urlsplit(url)
+        if sp_u.path in ("", "/") and not sp_u.query:
+            if not any(w in (low_url + " " + low_anchor) for w in _POLICY_URL_WORDS):
+                is_bare_home = True
+    except Exception:
+        pass
+    if (is_home_label or is_home_prefix) and not any(w in (low_url + " " + low_anchor) for w in ("privacy", "policy", "yinsi", "隐私")):
+        return "vendor_home"
+
     all_hint_blob = low_anchor + " " + low_url + " " + low_ctx
+    if is_bare_home and any(m in (low_head + " " + low_ctx) for m in _THIRD_PARTY_CONTEXT_MARKERS + _KNOWN_SDK_VENDORS):
+        return "vendor_home"
     if "sdk" in all_hint_blob or any(v in all_hint_blob for v in _KNOWN_SDK_VENDORS):
         return "sdk_policy"
     if any(m in (low_head + " " + low_ctx) for m in _THIRD_PARTY_CONTEXT_MARKERS):
@@ -374,8 +399,8 @@ def _add_candidate(items: List[Dict], seen: Dict[str, int], raw_url: str, *,
 
 
 def _extract_urls_from_line(line: str) -> List[Tuple[str, str]]:
-    """先提取 Markdown 链接 [text](url)，再提取剩余裸 URL，避免括号与分号粘连。"""
-    s = line or ""
+    """先反转义 &amp;，再提取 Markdown 链接 [text](url) 与剩余裸 URL，避免括号与分号粘连。"""
+    s = (line or "").replace("&amp;", "&")
     found: List[Tuple[str, str]] = []
     spans: List[Tuple[int, int]] = []
     for m in _MD_LINK_RE.finditer(s):
@@ -497,8 +522,8 @@ def extract_policy_links(policy, sdk_text: str = "", artifact: Optional[Dict] = 
         for u in (entry.get("urls") or []):
             _add_candidate(items, seen, str(u or ""), context="安装包政策入口", source="artifact_entry")
 
-    # 优先级排序：sdk_list → sdk_policy → app_policy，同级保持原文顺序
-    order = {"sdk_list": 0, "sdk_policy": 1, "app_policy": 2}
+    # 优先级排序：sdk_list → sdk_policy → app_policy → vendor_home，同级保持原文顺序
+    order = {"sdk_list": 0, "sdk_policy": 1, "app_policy": 2, "vendor_home": 3}
     items.sort(key=lambda x: order.get(x.get("role") or "app_policy", 9))
     return items
 
@@ -760,7 +785,7 @@ def format_links_brief(report: Optional[Dict], max_chars: int = 7500) -> str:
             c.get("cleartextHttp", 0),
         )
     )
-    role_names = {"sdk_list": "第三方SDK清单页", "sdk_policy": "SDK/第三方政策", "app_policy": "应用政策/协议"}
+    role_names = {"sdk_list": "第三方SDK清单页", "sdk_policy": "SDK/第三方政策", "app_policy": "应用政策/协议", "vendor_home": "厂商官网"}
     parts = [header]
     used = len(header)
     for idx, it in enumerate(report.get("items") or [], 1):
@@ -817,7 +842,11 @@ def match_links_to_rules(rules, report: Optional[Dict]) -> Dict[str, List[Dict]]
     items = report.get("items") or []
     if not items:
         return {}
-    sdk_items = [_slim_link(x) for x in items if x.get("role") in ("sdk_list", "sdk_policy")]
+    sdk_items = [
+        _slim_link(x) for x in items
+        if x.get("role") in ("sdk_list", "sdk_policy")
+        or (x.get("role") == "vendor_home" and x.get("status") == "broken")
+    ]
     all_slim = [_slim_link(x) for x in items]
     http_items = [_slim_link(x) for x in items if not x.get("isHttps")]
     issue_items = [

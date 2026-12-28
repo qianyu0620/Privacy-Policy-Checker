@@ -78,14 +78,25 @@ window.__ModuleLoader__.load({
       const onMessage = async (ev) => {
         const d = ev.data;
         if (!d || d.type !== "pc-download" || !d.url) return;
+        if (typeof window !== "undefined" && window.location && ev.origin && ev.origin !== window.location.origin) {
+          return;
+        }
+        let targetUrl = "";
+        try {
+          const u = new URL(String(d.url), window.location.origin);
+          if (u.origin !== window.location.origin || u.pathname !== API + "/download") return;
+          targetUrl = u.href;
+        } catch {
+          return;
+        }
         let payload;
         try {
-          payload = { type: "pc-download-done", ...(await saveFromIframe(d.url, d.name || "导出文件")) };
+          payload = { type: "pc-download-done", ...(await saveFromIframe(targetUrl, d.name || "导出文件")) };
         } catch (err) {
           payload = { type: "pc-download-done", ok: false, error: String(err && err.message ? err.message : err), name: d.name };
         }
         try {
-          ev.source.postMessage(payload, "*");
+          ev.source.postMessage(payload, window.location.origin || "*");
         } catch (err) {
           console.error("[dsh-privacy-compliance] postMessage back failed:", err);
         }

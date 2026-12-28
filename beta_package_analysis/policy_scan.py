@@ -43,8 +43,8 @@ _EN_POLICY = re.compile(
     re.I,
 )
 
-# 指向隐私页的 URL：域名/路径里带 privacy 才算，避免把普通隐私相关的图片路径算进来
-_URL = re.compile(rb"https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]{6,200}", re.I)
+# 指向隐私页的 URL：域名/路径里带 privacy 才算，避免把普通隐私相关的图片路径算进来（排除 JS 引号/逗号/括号）
+_URL = re.compile(rb"https?://[A-Za-z0-9._~:/?#@!$&*+=%-]{6,200}", re.I)
 _PRIVACY_IN_URL = re.compile(rb"privac|yinsi|personal[-_]?info", re.I)
 
 _CHUNK = 4 * 1024 * 1024
@@ -96,7 +96,7 @@ class _Acc:
                 if not _PRIVACY_IN_URL.search(u):
                     continue
                 try:
-                    text = u.decode("utf-8", "replace")
+                    text = u.decode("utf-8", "replace").rstrip(".,:")
                 except Exception:
                     continue
                 if text in self._seen_urls:

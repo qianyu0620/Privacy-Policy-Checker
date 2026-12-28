@@ -89,7 +89,7 @@ def _normalize_http_url(url: str) -> str:
     if not re.match(r"^https?://", u_str, re.I):
         raise ValueError("只支持 http:// 或 https:// 网址")
     sp = urlsplit(u_str)
-    host = (sp.hostname or "").strip().lower()
+    host = (sp.hostname or "").strip().lower().rstrip(".")
     if not host:
         raise ValueError("不允许访问本机或内网地址")
     try:

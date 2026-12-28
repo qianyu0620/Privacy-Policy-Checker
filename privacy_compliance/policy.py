@@ -168,6 +168,8 @@ def load_policy(path: str) -> Policy:
     else:
         raise ValueError("不支持的格式：%s" % ext)
 
+    text = re.sub(r"[\x0b\x0c]", "\n", text or "")
+    text = re.sub(r"[\x00-\x08\x0e-\x1f\x7f]", "", text)
     p = Policy(path=path, name=os.path.splitext(os.path.basename(path))[0])
     p.full_text = text
     p.n_chars = len(_norm(text))
@@ -375,7 +377,9 @@ def _read_pdf_with_links(path: str):
             page_texts.append(pg_text)
             try:
                 annots = pg.get("/Annots") or []
-                for ref in annots:
+                if hasattr(annots, "get_object"):
+                    annots = annots.get_object()
+                for ref in (annots or []):
                     obj = ref.get_object() if hasattr(ref, "get_object") else ref
                     if not isinstance(obj, dict):
                         continue

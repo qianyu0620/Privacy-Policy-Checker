@@ -87,14 +87,25 @@ def patch(pid: str, changes: Dict) -> Dict:
     if rec is None:
         rec = {"id": pid}
         rec["createdAt"] = _now()
-    for k, v in (changes or {}).items():
+    changes = changes or {}
+    plat_changed = bool(
+        "platform" in changes and rec.get("platform") and changes["platform"] != rec.get("platform")
+    )
+    replace_overrides = bool(changes.get("replaceOverrides"))
+    if plat_changed and "overrides" not in changes:
+        rec["overrides"] = {}
+    for k, v in changes.items():
         if k not in FIELDS or k in ("id", "createdAt"):
             continue
-        # overrides 按编号合并：前端可能只发改过的那一项，不能把整表覆盖掉
+        # overrides：切换平台 / 传空对象 / 显式 replaceOverrides 时整表替换，防止旧平台覆盖项僵尸复活；
+        # 同平台下的局部更新仍按编号合并。
         if k == "overrides" and isinstance(v, dict):
-            merged = dict(rec.get("overrides") or {})
-            merged.update(v)
-            rec[k] = merged
+            if plat_changed or len(v) == 0 or replace_overrides:
+                rec[k] = dict(v)
+            else:
+                merged = dict(rec.get("overrides") or {})
+                merged.update(v)
+                rec[k] = merged
         else:
             rec[k] = v
     return save(rec)

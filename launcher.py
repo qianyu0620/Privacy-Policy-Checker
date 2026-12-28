@@ -17,7 +17,6 @@
     python launcher.py --port 9000
     python launcher.py --no-browser
     python launcher.py --check     # 只做环境自检，不起服务
-    python launcher.py --set-key sk-xxx      # 可选：把 API Key 存进本地配置文件
 """
 import argparse
 import os
@@ -113,7 +112,7 @@ def main(argv=None):
     ap.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     ap.add_argument("--check", action="store_true", help="只做环境自检")
     ap.add_argument("--set-key", metavar="KEY", default="",
-                    help="把 API Key 写进 webui/model.json（面板里也能填，存浏览器本地）")
+                    help="已废弃：为避免密钥落入仓库目录，请在浏览器工作台「AI 语义研判」中填写 API Key")
     args = ap.parse_args(argv)
 
     say("")
@@ -143,18 +142,7 @@ def main(argv=None):
         return 0 if ok else 1
 
     if args.set_key:
-        import json
-        cfg_path = os.path.join(HERE, "webui", "model.json")
-        cfg = {}
-        if os.path.exists(cfg_path):
-            try:
-                cfg = json.load(open(cfg_path, "r", encoding="utf-8"))
-            except Exception:
-                cfg = {}
-        cfg["apiKey"] = args.set_key.strip()
-        with open(cfg_path, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, ensure_ascii=False, indent=2)
-        say("API Key 已写入 %s" % cfg_path)
+        say("提示：为避免密钥落入仓库目录，已不再写入 webui/model.json；请在浏览器工作台「AI 语义研判」中填写 API Key（仅保存在当前浏览器 localStorage）。")
         say("")
 
     # 起服务：直接把参数转给 webui/server.py，保持单一实现

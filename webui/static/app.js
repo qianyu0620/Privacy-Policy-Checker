@@ -209,6 +209,7 @@ const state = {
       policyHyperlinks: (state.policy && state.policy.hyperlinks) || [],
       stats: state.result ? counts() : null,
       overrides: state.overrides,
+      replaceOverrides: true,
       info: readInfoFields(),
       serviceType: $("i_svc").value,
       sdkText: $("i_sdk").value,
@@ -1193,7 +1194,7 @@ const state = {
     }
     const c = report.counts;
     const items = report.items || [];
-    const roleLabel = { sdk_list: "SDK清单页", sdk_policy: "SDK/第三方政策", app_policy: "应用政策/协议" };
+    const roleLabel = { sdk_list: "SDK清单页", sdk_policy: "SDK/第三方政策", app_policy: "应用政策/协议", vendor_home: "厂商官网" };
     box.className = "source-record link-report";
     box.innerHTML = "";
     const sum = el("summary", null,
@@ -1658,6 +1659,7 @@ const state = {
     const d = ev.data;
     if (!d || d.type !== "pc-download-done") return;
     if (d.ok) toast("已保存：" + (d.path || d.name));
+    else if (d.cancelled) return;
     else toast("保存失败：" + (d.error || "未知原因"), true);
   });
 

@@ -21,6 +21,7 @@
    供应商预设只是把常见组合填进去，用户随时可以手改。
 """
 import argparse
+import ipaddress
 import json
 import mimetypes
 import os
@@ -94,6 +95,20 @@ def _load_pkg_version():
 VERSION = _load_pkg_version()
 
 
+def _is_loopback_host(h):
+    host = (h or "").strip().lower()
+    if host in ("localhost", "[::1]", "::1"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host.strip("[]"))
+        mapped = getattr(ip, "ipv4_mapped", None)
+        if mapped is not None:
+            return mapped.is_loopback
+        return ip.is_loopback
+    except ValueError:
+        return False
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "PrivacyCompliance/" + VERSION
     protocol_version = "HTTP/1.1"
@@ -101,6 +116,37 @@ class Handler(BaseHTTPRequestHandler):
     # -- 基础设施 --------------------------------------------------------
     def log_message(self, fmt, *args):  # 默认会往 stderr 刷每条请求，太吵
         pass
+
+    def _check_same_origin_loopback(self):
+        """只接受本机同源请求，防御 CSRF 与 DNS Rebinding。"""
+        addr = (self.client_address[0] if self.client_address else "") or ""
+        if not _is_loopback_host(addr):
+            return False
+        if self.headers.get("X-Forwarded-For") or self.headers.get("CF-Connecting-IP"):
+            return False
+        host = (self.headers.get("Host") or "").strip()
+        if not host:
+            return False
+        try:
+            host_parsed = urlparse("http://" + host)
+            if not _is_loopback_host(host_parsed.hostname):
+                return False
+        except Exception:
+            return False
+        sfs = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sfs == "cross-site":
+            return False
+        origin = self.headers.get("Origin")
+        if origin is not None:
+            orig_s = origin.strip()
+            if orig_s.lower() == "null":
+                return False
+            try:
+                if urlparse(orig_s).netloc.lower() != host.lower():
+                    return False
+            except Exception:
+                return False
+        return True
 
     def _send(self, status, body, content_type="application/json; charset=utf-8",
               extra_headers=None):
@@ -166,6 +212,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- 路由 ------------------------------------------------------------
     def do_GET(self):
+        if not self._check_same_origin_loopback():
+            return self._error("拒绝跨站或非本机请求", 403)
         try:
             self._route_get()
         except Exception:
@@ -175,6 +223,16 @@ class Handler(BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_POST(self):
+        if not self._check_same_origin_loopback():
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if 0 < length <= 1024 * 1024:
+                self._discard(length)
+            else:
+                self.close_connection = True
+            return self._error("拒绝跨站或非本机请求", 403)
         try:
             self._route_post()
         except json.JSONDecodeError as exc:

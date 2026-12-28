@@ -722,5 +722,148 @@ class TestSecondAuditBugfixRegressions(unittest.TestCase):
         self.assertEqual(len(summary["hyperlinks"]), 85)
 
 
+class TestThirdAuditFullRepoRegressions(unittest.TestCase):
+    def test_sdk_parse_html_markdown_and_tsv_tables(self):
+        from privacy_compliance import sdk as sdk_mod
+        html = """
+        <html><head><title>第三方SDK清单</title></head><body>
+        <table>
+          <tr><th>序号</th><th>SDK名称</th><th>所属公司</th><th>使用目的</th><th>收集信息</th></tr>
+          <tr><td>1</td><td>极光推送 SDK</td><td>深圳市和讯华谷</td><td>消息推送</td><td>设备标识符</td></tr>
+          <tr><td>2</td><td>高德定位</td><td>高德软件有限公司</td><td>位置服务</td><td>经纬度</td></tr>
+        </table>
+        </body></html>
+        """
+        text, _, _ = fetch_mod._parse_html(html, "text/html")
+        parsed_html = sdk_mod.parse(text)
+        self.assertEqual([x["name"] for x in parsed_html], ["极光推送 SDK", "高德定位"])
+
+        md_table = (
+            "| 分类 | SDK名称 | 用途 | 链接 |\n"
+            "| --- | --- | --- | --- |\n"
+            "| 消息推送类 | 极光推送 SDK | 消息推送 | https://www.jiguang.cn/license/privacy |\n"
+            "| 崩溃监控类 | 腾讯 Bugly | 崩溃上报 | https://bugly.qq.com |\n"
+        )
+        parsed_md = sdk_mod.parse(md_table)
+        self.assertEqual([x["name"] for x in parsed_md], ["极光推送 SDK", "腾讯 Bugly"])
+
+        tsv = "序号\tSDK名称\t用途\n1\t友盟统计\t统计分析\n"
+        parsed_tsv = sdk_mod.parse(tsv)
+        self.assertEqual([x["name"] for x in parsed_tsv], ["友盟统计"])
+
+        pol = _policy_from_text("本应用接入极光推送 SDK、高德定位与腾讯 Bugly。")
+        cmp_res = sdk_mod.compare(pol, parsed_html)
+        self.assertEqual(cmp_res["missing"], [])
+
+    def test_docx_and_xlsx_export_sanitize_control_chars(self):
+        from privacy_compliance.docx_writer import ReportBuilder
+        from privacy_compliance.xlsx_writer import XlsxBuilder
+        from privacy_compliance.model import NONCONFORM
+
+        rules = engine_mod.load_rules("weixin")
+        rules_by_no = {r.no: r for r in rules}
+        findings = [
+            Finding(
+                no=r.no,
+                conclusion=(NONCONFORM if i == 0 else CONFORM),
+                process=("经核查，含有软回车\x0b换页符\x0c与空字节\x00的说明。" if i == 0 else "经核查，符合。"),
+                advice=("建议补充\x0b说明\x0c。" if i == 0 else "无"),
+                evidence=[],
+            )
+            for i, r in enumerate(rules)
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            dp = os.path.join(tmp, "out.docx")
+            xp = os.path.join(tmp, "out.xlsx")
+            ReportBuilder("weixin").build(dp, findings, rules_by_no, {"name": "测试\x0b产品"}, "测试\x0b产品")
+            XlsxBuilder("weixin").build(xp, findings, rules_by_no, "测试\x0b产品", "测试产品", {"version": "1.0\x0c"})
+            self.assertGreater(os.path.getsize(dp), 10000)
+            self.assertGreater(os.path.getsize(xp), 1000)
+
+    def test_projects_patch_clears_zombie_overrides(self):
+        from privacy_compliance import projects as project_store
+        old_dir = project_store.DIR
+        with tempfile.TemporaryDirectory() as tmp:
+            project_store.DIR = os.path.join(tmp, "projects")
+            try:
+                rec = project_store.save({"name": "P1", "platform": "weixin", "overrides": {"5.1.4.2": {"conclusion": "符合"}}})
+                pid = rec["id"]
+                # 同平台局部更新仍应合并
+                project_store.patch(pid, {"overrides": {"5.2.4.1": {"process": "x"}}})
+                self.assertEqual(set(project_store.load(pid)["overrides"].keys()), {"5.1.4.2", "5.2.4.1"})
+                # 显式 replaceOverrides 整表替换
+                project_store.patch(pid, {"overrides": {"5.2.4.1": {"process": "y"}}, "replaceOverrides": True})
+                self.assertEqual(set(project_store.load(pid)["overrides"].keys()), {"5.2.4.1"})
+                # 切换平台 + 空 overrides 清零旧覆盖项
+                project_store.patch(pid, {"platform": "android", "overrides": {}})
+                reloaded = project_store.load(pid)
+                self.assertEqual(reloaded["platform"], "android")
+                self.assertEqual(reloaded["overrides"], {})
+            finally:
+                project_store.DIR = old_dir
+
+    def test_vendor_homepage_deprioritized_and_amp_unescaped(self):
+        rows = ["四、第三方 SDK 清单"]
+        for i in range(1, 16):
+            rows.append(f"SDK{i} | 消息推送 | 官网：https://sdk{i}.example.com | 隐私政策：https://sdk{i}.example.com/privacy?a=1&amp;b=2")
+        p = _policy_from_text("\n".join(rows))
+        cands = links_mod.extract_policy_links(p)
+        top20 = cands[:20]
+        privacy_covered = [x for x in top20 if x["role"] == "sdk_policy"]
+        self.assertEqual(len(privacy_covered), 15)
+        self.assertTrue(all("a=1&b=2" in x["url"] for x in privacy_covered))
+        homes = [x for x in cands if x["role"] == "vendor_home"]
+        self.assertEqual(len(homes), 15)
+
+    def test_webui_server_rejects_cross_site_and_dns_rebinding(self):
+        import urllib.error
+        import urllib.request
+        from webui import server as web_server
+
+        srv = web_server.ThreadingHTTPServer(("127.0.0.1", 0), web_server.Handler)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        base = f"http://127.0.0.1:{srv.server_port}"
+        try:
+            with urllib.request.urlopen(base + "/api/health", timeout=5) as r:
+                self.assertEqual(r.status, 200)
+            for headers in (
+                {"Origin": "https://evil.example"},
+                {"Sec-Fetch-Site": "cross-site"},
+                {"Host": f"evil.rebind.test:{srv.server_port}"},
+            ):
+                req = urllib.request.Request(base + "/api/health", headers=headers)
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req, timeout=5)
+                self.assertEqual(ctx.exception.code, 403)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_scan_sensitive_detects_secret_patterns(self):
+        import scan_sensitive as ss
+        fake_key = "sk-" + ("A" * 24)
+        hits = []
+        ss.scan_text("apiKey=" + fake_key, "sample.txt", hits)
+        self.assertTrue(any(name == "api-key(sk-*)" for _, name in hits))
+
+    def test_policy_scan_trims_js_quotes_and_commas(self):
+        from beta_package_analysis.policy_scan import scan_bytes
+        js = b"const cfg = { privacyUrl: 'https://app.example.com/privacy', api: 'https://api.example.com/v1' };"
+        self.assertEqual(scan_bytes(js)["urls"], ["https://app.example.com/privacy"])
+
+    def test_cmd_upload_cleans_temp_and_trailing_dot_fqdn(self):
+        self.assertEqual(
+            fetch_mod._normalize_http_url("https://example.com./privacy"),
+            "https://example.com/privacy",
+        )
+        before = set(os.listdir(privacy_cli.UPLOAD_DIR)) if os.path.isdir(privacy_cli.UPLOAD_DIR) else set()
+        b64 = base64.b64encode("一、引言\n示例隐私政策正文。".encode("utf-8")).decode("ascii")
+        res = privacy_cli.cmd_upload({"fileName": "clean_test.txt", "fileBase64": b64})
+        after = set(os.listdir(privacy_cli.UPLOAD_DIR)) if os.path.isdir(privacy_cli.UPLOAD_DIR) else set()
+        self.assertTrue(res["ok"])
+        self.assertEqual(before, after)
+
+
 if __name__ == "__main__":
     unittest.main()

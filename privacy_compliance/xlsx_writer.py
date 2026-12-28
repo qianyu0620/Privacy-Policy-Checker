@@ -15,7 +15,7 @@ from openpyxl.styles import Alignment, Font
 from openpyxl.utils import get_column_letter
 
 from .model import NONCONFORM, PRIO_ISSUE, PRIO_SUGGEST
-from .docx_writer import TEMPLATE_XLSX, get_profile, template_paths
+from .docx_writer import TEMPLATE_XLSX, _xml_safe, get_profile, template_paths
 
 HEADERS = ["序号", "检测对象", "应用类型", "问题类型", "检测项", "检测要求",
            "检测标准规范", "检测结果", "整改优先级", "问题描述", "整改建议"]
@@ -74,7 +74,7 @@ class XlsxBuilder:
         p = self.profile
         info = info or {}
         # 标题
-        ws["A1"] = "%s检测结果汇总表" % product_name
+        ws["A1"] = _xml_safe("%s检测结果汇总表" % product_name, allow_newline=False)
 
         # 采集不符合项
         rows = []
@@ -129,7 +129,10 @@ class XlsxBuilder:
                 key = HEADER_VALUE_KEYS.get(name)
                 if key is None:
                     continue
-                cell = ws.cell(row=r, column=c, value=values.get(key, ""))
+                val = values.get(key, "")
+                if isinstance(val, str):
+                    val = _xml_safe(val, allow_newline=True)
+                cell = ws.cell(row=r, column=c, value=val)
                 cell.font = data_font
                 cell.alignment = align
 

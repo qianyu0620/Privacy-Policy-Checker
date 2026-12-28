@@ -46,6 +46,7 @@ import scan_sensitive as ss  # noqa: E402
 FORBIDDEN = (
     "data/redact_private.json",
     "data/learned/",
+    "webui/model.json",
     "out/",
     ".pc-work/",
 )

@@ -67,10 +67,21 @@ def iter_files(root):
             yield os.path.join(dirpath, name)
 
 
+# 常见明文密钥形态正则（不写字面示例，防止扫描器自命中）
+SECRET_REGEXES = [
+    (re.compile(r"\bsk-[A-Za-z0-9]{20,}\b"), "api-key(sk-*)"),
+    (re.compile(r"\bghp_[A-Za-z0-9]{30,}\b"), "github-pat(ghp_*)"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{30,}\b"), "github-pat"),
+]
+
+
 def scan_text(text, label, hits):
     for pat in PATTERNS:
         if pat in text:
             hits.append((label, pat))
+    for rx, name in SECRET_REGEXES:
+        if rx.search(text):
+            hits.append((label, name))
 
 
 def main():

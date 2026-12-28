@@ -19,48 +19,119 @@ SDK_RULE_MARKERS = ("SDK", "第三方", "共享", "委托", "嵌入", "合作方
 SDK_LIST_MARKERS = ("SDK", "第三方")
 
 
+_HEADER_TOKENS = {
+    "序号", "编号", "分类", "类别", "类型", "功能类型", "功能类别", "业务类型",
+    "名称", "sdk名称", "sdk", "第三方sdk", "第三方名称",
+    "插件名称", "组件名称", "共享方", "共享方名称", "合作方", "合作方名称",
+    "公司", "公司名称", "所属公司", "运营方", "提供方", "用途", "使用目的",
+    "功能", "包名", "说明", "收集信息", "收集个人信息", "个人信息类型",
+    "隐私政策", "隐私政策链接", "官网", "链接",
+}
+_CATEGORY_CELL_RE = re.compile(
+    r"^(?:[\u4e00-\u9fff]{2,10}(?:类|类型|服务|功能)|推送|统计|定位|地图|支付|分享|登录|安全|风控|广告|客服)$"
+)
+_DESC_SKIP_LABELS = {"查看", "点击查看", "查看隐私政策", "隐私政策", "链接", "详情", "官网"}
+
+
+def _norm_cell_header(s: str) -> str:
+    return re.sub(r"[\s:：()（）]+", "", s or "").lower()
+
+
 def _clean(s: str) -> str:
     return re.sub(r"[\|\r]+", " ", s or "").strip()
 
 
-def parse(text: str) -> List[Dict]:
-    """把粘贴的清单拆成 [{name, desc}]。
+def _is_header_cells(cells: List[str]) -> bool:
+    if not cells:
+        return True
+    first = _norm_cell_header(cells[0])
+    if first not in _HEADER_TOKENS:
+        return False
+    if len(cells) == 1:
+        return True
+    return sum(1 for c in cells if _norm_cell_header(c) in _HEADER_TOKENS) >= 2
 
-    支持的写法：每行一个（「1. 极光推送：消息推送」）、用分号分隔、
-    Markdown 表格行（| 极光推送 | 消息推送 | http://… |）。
-    名称取第一个分隔符之前的部分；只有名称没有说明也可以。
+
+def parse(text: str) -> List[Dict]:
+    """把粘贴或网页抓取的 SDK 清单拆成 [{name, desc}]。
+
+    支持的写法：
+    - HTML / Markdown 竖线表格（| 序号 | SDK名称 | 所属公司 | 用途 | 链接 |）
+    - Excel / 网页复制的 Tab 分隔表格
+    - 每行一个（「1. 极光推送：消息推送」）或用分号分隔
     """
     out: List[Dict] = []
     seen = set()
     raw = text or ""
-    # 表格行先归一：竖线换成「：」后面留一个空格，让名称/说明可切
-    chunks = re.split(r"[\n；;]+", raw)
-    for line in chunks:
-        line = _clean(line).strip(" \t-•·*")
+
+    def _add(name: str, desc: str) -> None:
+        n = re.sub(r"\s+", " ", (name or "").strip(" \t-—_*•·")).strip()
+        if len(n) < 2:
+            return
+        if re.match(r"^(?:https?://|www\.)", n, re.I):
+            return
+        key = n.lower()
+        if key in seen:
+            return
+        seen.add(key)
+        out.append({"name": n[:80], "desc": re.sub(r"\s+", " ", desc or "").strip()[:160]})
+
+    for raw_line in raw.splitlines():
+        if len(out) >= 120:
+            break
+        line = raw_line.strip(" \t\r")
         if not line:
             continue
-        if re.fullmatch(r"[-: ]+", line):
+
+        # 1) 表格行：竖线表格或含 >= 2 个非空列的 Tab 分隔行
+        is_pipe = "|" in line
+        tab_cells = [c.strip(" \t\r-•·*") for c in line.split("\t") if c.strip(" \t\r-•·*")] if ("\t" in line and not is_pipe) else []
+        if is_pipe or len(tab_cells) >= 2:
+            raw_cells = [c.strip(" \t\r-•·*") for c in line.split("|")] if is_pipe else tab_cells
+            cells = [c for c in raw_cells if c]
+            if not cells:
+                continue
+            if all(re.fullmatch(r"[-: ]+", c) for c in cells):
+                continue
+            if _is_header_cells(cells):
+                continue
+            if len(cells) >= 2 and re.fullmatch(r"[(（]?\d{1,3}[)）.、]?", cells[0]):
+                cells = cells[1:]
+            if not cells:
+                continue
+            if (len(cells) >= 2 and "sdk" not in cells[0].lower()
+                    and _CATEGORY_CELL_RE.match(cells[0])):
+                name, rest = cells[1], cells[2:]
+            else:
+                name, rest = cells[0], cells[1:]
+            desc = "；".join(
+                c for c in rest
+                if not re.match(r"^(?:https?://|www\.)", c, re.I)
+                and c not in _DESC_SKIP_LABELS
+            )
+            _add(name, desc)
             continue
-        if re.match(r"^(序号|名称|SDK名称|SDK|第三方SDK|公司|用途|包名|说明)[\s:：]", line) and len(line) < 30:
-            continue  # 表头
-        line = re.sub(r"^[(（]?\d{1,3}[)）.、]\s*", "", line)
-        #  | 变空格后，名称到第一个空白前；有冒号则到冒号前
-        m = re.match(r"^([^：:，,\s]{1,40})[：:]\s*(.*)$", line)
-        if m:
-            name, desc = m.group(1), m.group(2)
-        else:
-            # 没有冒号：整行就是名称（「腾讯 Bugly」），别把第二个词当说明切走
-            name, desc = line, ""
-        name = name.strip("-—_")
-        if len(name) < 2:
-            continue
-        if re.match(r"^(https?://|www\.)", name, re.I):
-            continue  # 纯链接行
-        key = name.lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append({"name": name, "desc": desc[:160]})
+
+        # 2) 非表格行：不含 URL 时按中文/英文分号拆分
+        sub_lines = [line] if "http" in line.lower() else re.split(r"[；;]+", line)
+        for sub in sub_lines:
+            sub = _clean(sub).strip(" \t-•·*")
+            if not sub or re.fullmatch(r"[-: ]+", sub):
+                continue
+            ws_tokens = [t for t in sub.split() if t]
+            if len(ws_tokens) >= 2 and sum(1 for t in ws_tokens if _norm_cell_header(t) in _HEADER_TOKENS) == len(ws_tokens):
+                continue
+            if re.match(r"^(序号|名称|SDK名称|SDK|第三方SDK|公司|用途|包名|说明)[\s:：]", sub) and len(sub) < 30:
+                continue
+            sub = re.sub(r"^[(（]?\d{1,3}[)）.、]\s*", "", sub)
+            m = re.match(r"^([^：:，,\s]{1,40})[：:]\s*(.*)$", sub)
+            if m and not re.match(r"^https?$", m.group(1), re.I):
+                name, desc = m.group(1), m.group(2)
+            else:
+                name, desc = sub, ""
+            _add(name, desc)
+            if len(out) >= 120:
+                break
     return out[:120]
 
 

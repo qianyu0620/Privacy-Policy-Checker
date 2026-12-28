@@ -410,8 +410,24 @@ def _para_text(el, doc):
     return Paragraph(el, doc).text
 
 
+_XML_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]")
+
+
+def _xml_safe(val, allow_newline: bool = True) -> str:
+    """剔除 XML 1.0 / Excel 不允许的控制字符（如 Word 软回车 \\x0b、PDF 换页符 \\x0c）。"""
+    if val is None:
+        return ""
+    s = str(val).replace("\r\n", "\n").replace("\r", "\n")
+    if allow_newline:
+        s = s.replace("\x0b", "\n").replace("\x0c", "\n")
+    else:
+        s = s.replace("\x0b", " ").replace("\x0c", " ").replace("\n", " ").replace("\t", " ")
+    return _XML_ILLEGAL_RE.sub("", s)
+
+
 def _set_runs_text(p_el, doc, text):
     """把段落内容替换成单个 run，保留原首个 run 的 rPr。"""
+    text = _xml_safe(text, allow_newline=False)
     runs = p_el.findall(qn("w:r"))
     if not runs:
         par = Paragraph(p_el, doc)
@@ -429,7 +445,7 @@ def _set_runs_text(p_el, doc, text):
 
 def _set_cell_text(cell, text, keep_style_para=True):
     """把单元格文本替换为 text，保留第一段的格式。支持 \n 分段。"""
-    lines = str(text).split("\n")
+    lines = _xml_safe(text, allow_newline=True).split("\n")
     first_p = cell.paragraphs[0]
     # 删除多余段落
     for p in cell.paragraphs[1:]:
@@ -445,6 +461,7 @@ def _set_cell_text(cell, text, keep_style_para=True):
 
 def _set_paragraph_text(p_el, text):
     """把段落第一段文字设为 text，删除其余 run；段落无 run 时补一个。"""
+    text = _xml_safe(text, allow_newline=True)
     runs = p_el.findall(qn("w:r"))
     if not runs:
         r = etree.SubElement(p_el, qn("w:r"))
@@ -530,7 +547,7 @@ def _make_overview_item_para(guide_el, doc, text_main, text_suffix):
         szr = etree.SubElement(run_rPr, qn("w:sz"))
         szr.set(qn("w:val"), "24")
         t = etree.SubElement(run, qn("w:t"))
-        t.text = txt
+        t.text = _xml_safe(txt, allow_newline=False)
         t.set(qn("xml:space"), "preserve")
     return new
 
