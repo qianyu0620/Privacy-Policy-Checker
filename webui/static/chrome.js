@@ -85,7 +85,7 @@
   function apply(dark) {
     const root = document.documentElement;
     if (dark) root.setAttribute("data-theme", "dark");
-    else root.removeAttribute("data-theme");
+    else root.setAttribute("data-theme", "light");
   }
   window.addEventListener("message", (ev) => {
     const d = ev.data;

@@ -4,8 +4,6 @@
 模型本身不能上网：由本机把网页抓下来、去标签，再把正文交给模型研判。
 只放行公网 http/https：内网地址、回环、链路本地一律拒绝，防止把本机服务暴露给提示词。
 """
-import gzip
-import io
 import ipaddress
 import re
 import socket
@@ -29,7 +27,7 @@ _POLICY_KEYWORDS = (
 
 
 class _Text(HTMLParser):
-    SKIP = {"script", "style", "noscript", "svg", "head", "template"}
+    SKIP = {"script", "style", "noscript", "svg", "template"}
     BLOCK = {"p", "div", "li", "tr", "br", "h1", "h2", "h3", "h4", "h5", "h6",
              "section", "table", "ul", "ol", "article"}
 
@@ -59,9 +57,10 @@ class _Text(HTMLParser):
     def handle_data(self, data):
         if self.skip:
             return
-        self.parts.append(data)
         if getattr(self, "_in_title", False):
             self.title += data
+            return
+        self.parts.append(data)
 
     def text(self) -> str:
         t = "".join(self.parts)
@@ -118,8 +117,9 @@ def _decode_body(raw: bytes, headers) -> Tuple[str, str]:
     data = raw or b""
     if "gzip" in cenc or data[:2] == b"\x1f\x8b":
         try:
-            with gzip.GzipFile(fileobj=io.BytesIO(data)) as gz:
-                data = gz.read(MAX_BYTES + 1)
+            decomp = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(data, MAX_BYTES + 1)
+            if decomp:
+                data = decomp
         except Exception:
             pass
     elif "deflate" in cenc:
@@ -286,20 +286,27 @@ def probe_url(url: str, timeout: int = 8) -> Dict:
         base.update(status="broken", statusLabel="无法访问", error=str(exc)[:200])
         return base
 
-    # 跳转目标最终兜底校验
-    fh = (urlsplit(final).hostname or "").lower()
-    if fh and not _is_public(fh):
-        base.update(
-            finalUrl=final,
-            isHttps=final.lower().startswith("https://"),
-            status="blocked_local",
-            statusLabel="跳转至非公网地址，已拦截",
-            error="跳转目标为非公网地址",
-        )
+    # 跳转目标最终兜底校验 + 解码（确保永不抛异常）
+    try:
+        fh = (urlsplit(final).hostname or "").lower()
+        if fh and not _is_public(fh):
+            base.update(
+                finalUrl=final,
+                isHttps=final.lower().startswith("https://"),
+                status="blocked_local",
+                statusLabel="跳转至非公网地址，已拦截",
+                error="跳转目标为非公网地址",
+            )
+            return base
+        decoded, ctype = _decode_body(raw, headers)
+        text, title, is_html = _parse_html(decoded, ctype)
+    except Exception as exc:
+        msg = str(exc)[:200]
+        if "本机或内网" in msg:
+            base.update(status="blocked_local", statusLabel="跳转至非公网地址，已拦截", error=msg)
+        else:
+            base.update(status="broken", statusLabel="无法访问", error=msg)
         return base
-
-    decoded, ctype = _decode_body(raw, headers)
-    text, title, is_html = _parse_html(decoded, ctype)
     base["finalUrl"] = final
     base["isHttps"] = final.lower().startswith("https://")
     base["httpStatus"] = int(http_status) if http_status is not None else 200

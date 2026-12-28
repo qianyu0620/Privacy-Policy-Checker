@@ -25,8 +25,15 @@ from urllib.parse import urlsplit
 from . import fetch as fetch_mod
 from . import sdk as sdk_mod
 
-# 仅匹配 ASCII 合法 URL 字符，避免把紧贴在后的中文标点或汉字吞进 URL
-_URL_RE = re.compile(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+", re.I)
+# 仅匹配 ASCII 合法 URL 字符（排除 Markdown 括号 [] 与分号 ; 等常见分隔符）
+_URL_RE = re.compile(r"https?://[A-Za-z0-9\-._~:/?#@!$&()*+=%]+", re.I)
+_MD_LINK_RE = re.compile(
+    r"\[([^\[\]\n]{1,120})\]\(\s*(https?://[A-Za-z0-9\-._~:/?#@!$&()*+=%]+)\s*\)",
+    re.I,
+)
+_ITEM_HEADER_RE = re.compile(r"^\s*(?:[(（]?\d{1,3}[)）.、]|•|·|-|\*)\s*\S")
+_ADVERSATIVE_RE = re.compile(r"(?:但是|不过|除外|除了|除非|但)")
+_SENT_BOUND_RE = re.compile(r"[。；！？\n]")
 
 _IGNORED_DOMAINS = (
     "schemas.openxmlformats.org",
@@ -55,15 +62,40 @@ _SDK_LIST_HINTS = (
     "third-party", "thirdparty", "third_party", "sdk-directory",
 )
 
-_SDK_POLICY_HINTS = (
-    "sdk", "推送", "统计", "定位", "地图", "支付", "分享", "登录", "崩溃",
-    "广告", "风控", "客服", "语音", "人脸", "实名", "验证", "安全", "埋点",
-    "bugly", "极光", "jpush", "友盟", "umeng", "高德", "amap", "百度", "baidu",
-    "腾讯", "qq", "wechat", "weixin", "阿里", "alipay", "个推", "getui",
-    "穿山甲", "优量汇", "神策", "sensors", "growingio", "talkingdata",
-    "firebase", "mob", "sharesdk", "openinstall", "shumei", "数美", "同盾",
-    "云闪付", "银联", "华为", "小米", "oppo", "vivo", "荣耀",
+_THIRD_PARTY_CONTEXT_MARKERS = (
+    "sdk", "第三方", "合作方", "合作伙伴", "共享", "对外提供", "嵌入", "委托处理", "接入",
 )
+_KNOWN_SDK_VENDORS = (
+    "bugly", "极光", "jpush", "友盟", "umeng", "高德", "amap", "baidumap",
+    "百度地图", "百度定位", "腾讯地图", "qqconnect", "opensdk", "个推", "getui",
+    "穿山甲", "pangle", "优量汇", "神策", "sensors", "growingio", "talkingdata",
+    "firebase", "mob", "sharesdk", "openinstall", "shumei", "数美", "同盾",
+    "网易易盾", "阿里云", "腾讯云", "华为hms", "hms", "mipush", "小米推送",
+    "oppopush", "vivopush",
+)
+_SDK_FUNC_WORDS = (
+    "推送", "统计", "定位", "地图", "崩溃", "风控", "埋点", "广告",
+)
+_FIRST_PARTY_AGREEMENT_MARKERS = (
+    "用户服务协议", "用户协议", "服务协议", "服务条款",
+    "儿童隐私", "儿童个人信息", "未成年人",
+)
+_GENERIC_META_LABELS = (
+    "隐私政策链接", "隐私协议链接", "隐私权政策链接", "隐私政策地址", "官网链接",
+    "官方网址", "运营方", "提供方", "开发者", "公司名称", "所属公司",
+    "收集个人信息类型", "收集的信息", "使用目的", "使用场景", "个人信息类型",
+    "链接", "地址", "详见",
+)
+_CONTEXT_SYNONYMS: Dict[str, Tuple[str, ...]] = {
+    "地理位置": ("位置", "定位信息", "定位数据", "定位权限"),
+    "应用安装列表": ("安装列表", "应用列表", "软件列表", "已安装应用", "应用信息"),
+    "通讯录/通话/短信": ("通讯录", "联系人", "短信", "通话"),
+    "IMEI/设备唯一标识": ("设备标识", "唯一标识", "设备识别"),
+    "IMSI/SIM信息": ("sim", "运营商"),
+    "OAID/广告标识": ("广告标识", "oaid", "idfa"),
+    "MAC地址": ("mac",),
+    "剪贴板": ("剪贴", "粘贴板"),
+}
 
 _GENERIC_ANCHORS = {
     "点击查看", "查看", "查看详情", "详情", "链接", "这里", "此处", "点此",
@@ -170,7 +202,7 @@ def _classify_role(url: str, anchor: str, context: str, heading: str, source: st
     low_anchor = (anchor or "").lower()
     low_ctx = (context or "").lower()
     low_head = (heading or "").lower()
-    probe_text = re.sub(r"\s+", "", " ".join((low_url, low_anchor, low_ctx[:140])))
+    probe_text = re.sub(r"\s+", "", " ".join((low_url, low_anchor, low_ctx[:180])))
     if any(k in probe_text for k in _SDK_LIST_HINTS):
         return "sdk_list"
     if ("名单" in probe_text or "清单" in probe_text or "目录" in probe_text) and ("sdk" in probe_text or "第三方" in probe_text):
@@ -179,26 +211,36 @@ def _classify_role(url: str, anchor: str, context: str, heading: str, source: st
         return "sdk_list"
     if source == "sdk_text":
         return "sdk_policy"
-    if any(k in (low_anchor + " " + low_url) for k in ("sdk", "privacy")):
-        # 若上下文含第三方/SDK 提示或锚文本非纯"隐私政策"，归入 sdk_policy
-        if any(k in (low_ctx + " " + low_head + " " + low_anchor + " " + low_url) for k in _SDK_POLICY_HINTS):
-            # 但如果是被测应用自己的"隐私政策"，避免误标
-            if source == "artifact_entry":
-                return "app_policy"
-            return "sdk_policy"
-    if any(k in (low_anchor + " " + low_head + " " + low_ctx[:120]) for k in _SDK_POLICY_HINTS):
-        if source != "artifact_entry":
+    if source == "artifact_entry":
+        return "app_policy"
+
+    # 第一方协议保护：避免主政策提及「注册登录/支付」时把用户服务协议/儿童隐私声明误判为 SDK 政策
+    anc_url = low_anchor + " " + low_url
+    anc_ctx = low_anchor + " " + low_ctx
+    has_direct_sdk = ("sdk" in anc_url) or any(v in anc_url for v in _KNOWN_SDK_VENDORS)
+    if any(m in anc_ctx for m in _FIRST_PARTY_AGREEMENT_MARKERS) and not has_direct_sdk:
+        return "app_policy"
+
+    all_hint_blob = low_anchor + " " + low_url + " " + low_ctx
+    if "sdk" in all_hint_blob or any(v in all_hint_blob for v in _KNOWN_SDK_VENDORS):
+        return "sdk_policy"
+    if any(m in (low_head + " " + low_ctx) for m in _THIRD_PARTY_CONTEXT_MARKERS):
+        if any(w in all_hint_blob for w in _SDK_FUNC_WORDS) or "隐私" in all_hint_blob or "privacy" in all_hint_blob:
             return "sdk_policy"
     return "app_policy"
+
+
+def _strip_item_prefix(s: str) -> str:
+    return re.sub(r"^\s*(?:[(（]?\d{1,3}[)）.、]|•|·|-|\*)\s*", "", s or "").strip()
 
 
 def _infer_subject(url: str, anchor: str, context: str, role: str) -> str:
     a = re.sub(r"\s+", " ", (anchor or "").strip()).strip("《》\"'“”")
     if a and a not in _GENERIC_ANCHORS and not re.match(r"^https?://", a, re.I) and len(a) >= 2:
-        return a[:40]
+        return _strip_item_prefix(a)[:40] or a[:40]
     ctx = re.sub(r"\s+", " ", (context or "").strip())
     if ctx:
-        # 表格行：取第一个非空且非序号/非 URL 的单元格
+        # 表格行或多行 SDK 块：跳过序号、纯 URL 与字段标签行（如「运营方：…」「隐私政策链接：…」）
         if "|" in ctx:
             parts = [p.strip() for p in ctx.split("|") if p.strip()]
             for part in parts:
@@ -206,15 +248,21 @@ def _infer_subject(url: str, anchor: str, context: str, role: str) -> str:
                     continue
                 if part in _GENERIC_ANCHORS:
                     continue
-                if len(part) >= 2:
-                    return part[:40]
+                stripped = _strip_item_prefix(part)
+                if any(stripped.startswith(lbl + "：") or stripped.startswith(lbl + ":") or stripped == lbl
+                       for lbl in _GENERIC_META_LABELS):
+                    continue
+                if len(stripped) >= 2:
+                    return stripped[:40]
         # 书名号或冒号前名称
         m = re.search(r"《([^》]{2,36})》", ctx)
         if m and m.group(1) not in _GENERIC_ANCHORS:
             return m.group(1)[:40]
         m = re.match(r"^(?:[(（]?\d{1,3}[)）.、]\s*)?([^：:，,\s]{2,28})[：:]", ctx)
-        if m and m.group(1) not in _GENERIC_ANCHORS:
-            return m.group(1)[:40]
+        if m:
+            cand = m.group(1).strip()
+            if cand not in _GENERIC_ANCHORS and cand not in _GENERIC_META_LABELS:
+                return cand[:40]
     if role == "sdk_list":
         return "第三方 SDK 清单"
     try:
@@ -265,13 +313,57 @@ def _add_candidate(items: List[Dict], seen: Dict[str, int], raw_url: str, *,
     })
 
 
+def _extract_urls_from_line(line: str) -> List[Tuple[str, str]]:
+    """先提取 Markdown 链接 [text](url)，再提取剩余裸 URL，避免括号与分号粘连。"""
+    s = line or ""
+    found: List[Tuple[str, str]] = []
+    spans: List[Tuple[int, int]] = []
+    for m in _MD_LINK_RE.finditer(s):
+        raw_anchor = (m.group(1) or "").strip()
+        raw_url = (m.group(2) or "").strip()
+        anchor = "" if re.match(r"^https?://", raw_anchor, re.I) else raw_anchor
+        found.append((raw_url, anchor))
+        spans.append((m.start(), m.end()))
+    if spans:
+        chars = list(s)
+        for st, ed in spans:
+            for i in range(st, ed):
+                chars[i] = " "
+        rest = "".join(chars)
+    else:
+        rest = s
+    for m in _URL_RE.finditer(rest):
+        found.append((m.group(0), ""))
+    return found
+
+
+def _line_window_context(lines: List[str], idx: int) -> str:
+    """为多行段落式 SDK 说明回溯最多 4 行上下文，遇到编号条目头即止。"""
+    cur = (lines[idx] or "").strip()
+    if "|" in cur:
+        return cur
+    collected = [cur] if cur else []
+    steps = 0
+    j = idx - 1
+    while j >= 0 and steps < 4:
+        prev = (lines[j] or "").strip()
+        j -= 1
+        if not prev:
+            continue
+        collected.insert(0, prev)
+        steps += 1
+        if _ITEM_HEADER_RE.match(prev):
+            break
+    return " | ".join(collected)[:360]
+
+
 def extract_policy_links(policy, sdk_text: str = "", artifact: Optional[Dict] = None) -> List[Dict]:
     """从 Policy、SDK 清单文本及安装包入口 URL 中提取候选链接并去重。"""
     items: List[Dict] = []
     seen: Dict[str, int] = {}
 
     if policy is not None:
-        # 1) 文档超链接注解（docx <w:hyperlink> / pdf /Annots）
+        # 1) 文档超链接注解（docx <w:hyperlink>/域代码 / pdf /Annots）
         for hl in getattr(policy, "hyperlinks", []) or []:
             if not isinstance(hl, dict):
                 continue
@@ -282,27 +374,50 @@ def extract_policy_links(policy, sdk_text: str = "", artifact: Optional[Dict] = 
                 heading=hl.get("heading") or "",
                 source=hl.get("source") or "docx-hyperlink",
             )
-        # 2) 政策正文里的明文 URL（按章节遍历以保留 heading 上下文）
+        # 2) 政策正文里的明文 URL（按章节遍历，保留 heading 与多行 SDK 块上下文）
         sections = getattr(policy, "sections", None) or []
         if sections:
             for sec in sections:
                 heading = getattr(sec, "heading", "") or ""
-                for line in (getattr(sec, "text", "") or "").splitlines():
-                    for m in _URL_RE.finditer(line):
+                lines = (getattr(sec, "text", "") or "").splitlines()
+                for idx, line in enumerate(lines):
+                    urls = _extract_urls_from_line(line)
+                    if not urls:
+                        continue
+                    ctx = _line_window_context(lines, idx)
+                    if heading and "|" not in line and len(ctx) < 320 and heading not in ctx:
+                        ctx = (heading + " | " + ctx)[:360]
+                    for raw_url, anchor in urls:
                         _add_candidate(
-                            items, seen, m.group(0),
-                            context=line, heading=heading, source="policy_text",
+                            items, seen, raw_url,
+                            anchor=anchor, context=ctx, heading=heading, source="policy_text",
                         )
         else:
-            for line in (getattr(policy, "full_text", "") or "").splitlines():
-                for m in _URL_RE.finditer(line):
-                    _add_candidate(items, seen, m.group(0), context=line, source="policy_text")
+            lines = (getattr(policy, "full_text", "") or "").splitlines()
+            for idx, line in enumerate(lines):
+                urls = _extract_urls_from_line(line)
+                if not urls:
+                    continue
+                ctx = _line_window_context(lines, idx)
+                for raw_url, anchor in urls:
+                    _add_candidate(
+                        items, seen, raw_url,
+                        anchor=anchor, context=ctx, source="policy_text",
+                    )
 
     # 3) 用户提供的第三方 SDK 清单文本
     if sdk_text:
-        for line in (sdk_text or "").splitlines():
-            for m in _URL_RE.finditer(line):
-                _add_candidate(items, seen, m.group(0), context=line, source="sdk_text")
+        lines = (sdk_text or "").splitlines()
+        for idx, line in enumerate(lines):
+            urls = _extract_urls_from_line(line)
+            if not urls:
+                continue
+            ctx = _line_window_context(lines, idx)
+            for raw_url, anchor in urls:
+                _add_candidate(
+                    items, seen, raw_url,
+                    anchor=anchor, context=ctx, source="sdk_text",
+                )
 
     # 4) 安装包静态解析出的政策入口 URL
     if isinstance(artifact, dict):
@@ -320,6 +435,17 @@ def extract_policy_links(policy, sdk_text: str = "", artifact: Optional[Dict] = 
 # 对端正文解析
 # ---------------------------------------------------------------------------
 
+def _is_negated_before(text: str, idx: int) -> bool:
+    """句内否定判定：向前回溯至句界与转折连词，识别长并列否定清单。"""
+    prefix = text[max(0, idx - 60):idx]
+    parts = _SENT_BOUND_RE.split(prefix)
+    clause = parts[-1] if parts else prefix
+    adv = list(_ADVERSATIVE_RE.finditer(clause))
+    if adv:
+        clause = clause[adv[-1].end():]
+    return bool(_NEGATION_RE.search(clause))
+
+
 def _detect_categories(text: str) -> List[str]:
     low = (text or "").lower()
     if not low:
@@ -329,16 +455,23 @@ def _detect_categories(text: str) -> List[str]:
         hit = False
         for kw in kws:
             kw_l = kw.lower()
-            start = 0
-            while True:
-                idx = low.find(kw_l, start)
-                if idx < 0:
-                    break
-                win = text[max(0, idx - 10):idx]
-                if not _NEGATION_RE.search(win):
-                    hit = True
-                    break
-                start = idx + len(kw_l)
+            is_ascii = all(ord(ch) < 128 for ch in kw_l)
+            if is_ascii:
+                pattern = r"(?<![a-z0-9])" + re.escape(kw_l) + r"(?![a-z0-9])"
+                for m in re.finditer(pattern, low):
+                    if not _is_negated_before(text, m.start()):
+                        hit = True
+                        break
+            else:
+                start = 0
+                while True:
+                    idx = low.find(kw_l, start)
+                    if idx < 0:
+                        break
+                    if not _is_negated_before(text, idx):
+                        hit = True
+                        break
+                    start = idx + len(kw_l)
             if hit:
                 break
         if hit:
@@ -392,11 +525,12 @@ def _analyze_remote_content(probe: Dict, item: Dict) -> Dict:
 
     ctx = (item.get("context") or "").strip()
     if role == "sdk_policy" and status == "ok_policy" and len(ctx) >= 12:
-        ctx_low = ctx.lower()
+        ctx_low = (ctx + " " + (item.get("heading") or "")).lower()
         for cat, kws, is_high in _REMOTE_DATA_CATEGORIES:
             if not is_high or cat not in categories:
                 continue
-            if not any(kw.lower() in ctx_low for kw in kws):
+            check_terms = tuple(kws) + _CONTEXT_SYNONYMS.get(cat, ())
+            if not any(term.lower() in ctx_low for term in check_terms):
                 undisclosed.append(cat)
 
     merged = dict(item)
@@ -459,7 +593,7 @@ def probe_policy_links(
     """提取并并发探测政策内链接，返回完整报告（含 raw text，对外展示请经 public_report）。"""
     candidates = extract_policy_links(policy, sdk_text=sdk_text, artifact=artifact)
     total_found = len(candidates)
-    limit = max(0, int(max_links or 20))
+    limit = 20 if max_links is None else max(0, int(max_links))
     targets = candidates[:limit]
     use_cache = fetcher is None
     fn = fetcher or (lambda u: fetch_mod.probe_url(u, timeout=timeout))
@@ -635,11 +769,12 @@ def match_links_to_rules(rules, report: Optional[Dict]) -> Dict[str, List[Dict]]
 
 
 def apply_link_notes(findings, rules, report: Optional[Dict], ai_used: bool = False) -> List[str]:
-    """在未启用 AI 时，对死链在相关检测项中补充说明并温和降级核心 SDK 清单项。
+    """在未经过 AI 研判或人工覆盖的相关检测项中补充死链说明，并温和降级核心 SDK 清单项。
 
     绝对不自动将任何项判为「不符合」；403/429/SPA 也不当作死链。
+    按条目级别跳过：人工覆盖项（auto=False）与已被 AI 判定的项绝不改写。
     """
-    if ai_used or not isinstance(report, dict):
+    if not isinstance(report, dict):
         return []
     items = report.get("items") or []
     if not items:
@@ -657,9 +792,18 @@ def apply_link_notes(findings, rules, report: Optional[Dict], ai_used: bool = Fa
     note_text = "【链接核验】联网探测发现政策内 %d 个链接无法正常访问：%s，建议人工复核。" % (
         len(broken_items), broken_desc)
 
+    from .ai import _is_ai_note
+
     touched: List[str] = []
     by_rule = {f.no: r for r, f in zip(rules, findings)}
     for f in findings:
+        if not getattr(f, "auto", True):
+            continue
+        f_note = getattr(f, "note", "") or ""
+        if _is_ai_note(f_note):
+            continue
+        if ai_used and not f_note:
+            continue
         r = by_rule.get(f.no)
         if r is None:
             continue
@@ -668,7 +812,7 @@ def apply_link_notes(findings, rules, report: Optional[Dict], ai_used: bool = Fa
             f.process = (f.process or "").rstrip() + (" " if f.process else "") + note_text
             if sdk_mod.is_sdk_list_rule(r) and f.conclusion == "符合":
                 f.conclusion = "待核实"
-                f.note = (f.note + "+links").strip("+")
+                f.note = (f_note + "+links").strip("+")
             touched.append(f.no)
     return touched
 

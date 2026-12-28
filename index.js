@@ -11,8 +11,9 @@
  * 只会引入格式漂移。这里只负责搬运。
  */
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve as resolvePath, basename, sep } from "node:path";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, extname, join, resolve as resolvePath, basename, sep } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -341,13 +342,29 @@ function runCli(command, payload, cfg, { timeoutMs = 600000 } = {}) {
  * 直接在 Node 里解析 docx 没有意义——Python 那边的解析器已经处理过
  * 长段拼接型（支付宝）和带标题样式型（微信）两种极端版面。
  */
+const ALLOWED_UPLOAD_EXT = new Set([".docx", ".pdf", ".txt", ".md"]);
+
 function persistUpload(fileName, base64) {
-  const safeName = String(fileName || "policy.docx").replace(/[\\/:*?"<>|]/g, "_");
+  const safeName = basename(String(fileName || "policy.docx")).replace(/[\\/:*?"<>|]/g, "_");
+  const ext = extname(safeName).toLowerCase();
+  if (!ALLOWED_UPLOAD_EXT.has(ext)) {
+    const err = new Error("不支持的文件格式：" + (ext || "(无扩展名)"));
+    err.statusCode = 400;
+    throw err;
+  }
+  const raw = String(base64 || "").replace(/^data:[^,]*,/, "");
   const dir = join(tmpdir(), "dsh-privacy-compliance");
   mkdirSync(dir, { recursive: true });
-  const target = join(dir, Date.now() + "_" + safeName);
-  writeFileSync(target, Buffer.from(String(base64 || ""), "base64"));
+  const target = join(dir, `${Date.now()}_${randomUUID().slice(0, 8)}_${safeName}`);
+  writeFileSync(target, Buffer.from(raw, "base64"));
   return target;
+}
+
+function removeTempUpload(tempPath) {
+  if (!tempPath) return;
+  try {
+    unlinkSync(tempPath);
+  } catch {}
 }
 
 /**
@@ -646,24 +663,36 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
     const body = await readBody(req);
     const cfg = runtimeConfig(body);
     const payload = { ...body };
+    let tempPath = "";
     if (body.fileBase64) {
-      payload.path = persistUpload(body.fileName, body.fileBase64);
+      tempPath = persistUpload(body.fileName, body.fileBase64);
+      payload.path = tempPath;
       delete payload.fileBase64;
     }
-    const result = await runCli("policy", payload, cfg, { timeoutMs: 120000 });
-    writeJson(res, 200, result);
+    try {
+      const result = await runCli("policy", payload, cfg, { timeoutMs: 120000 });
+      writeJson(res, 200, result);
+    } finally {
+      removeTempUpload(tempPath);
+    }
   });
 
   const analyze = guard(async (req, res) => {
     const body = await readBody(req);
     const cfg = runtimeConfig(body);
     const payload = { ...body };
+    let tempPath = "";
     if (body.fileBase64) {
-      payload.path = persistUpload(body.fileName, body.fileBase64);
+      tempPath = persistUpload(body.fileName, body.fileBase64);
+      payload.path = tempPath;
       delete payload.fileBase64;
     }
-    const result = await runCli("analyze", payload, cfg, { timeoutMs: 900000 });
-    writeJson(res, 200, result);
+    try {
+      const result = await runCli("analyze", payload, cfg, { timeoutMs: 900000 });
+      writeJson(res, 200, result);
+    } finally {
+      removeTempUpload(tempPath);
+    }
   });
 
   const exportRoute = guard(async (req, res) => {
@@ -807,12 +836,18 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
     const body = await readBody(req);
     const cfg = runtimeConfig(body);
     const payload = { ...body };
+    let tempPath = "";
     if (body.fileBase64) {
-      payload.path = persistUpload(body.fileName, body.fileBase64);
+      tempPath = persistUpload(body.fileName, body.fileBase64);
+      payload.path = tempPath;
       delete payload.fileBase64;
     }
-    const result = await runCli("probe_links", payload, cfg, { timeoutMs: 90000 });
-    writeJson(res, 200, result);
+    try {
+      const result = await runCli("probe_links", payload, cfg, { timeoutMs: 90000 });
+      writeJson(res, 200, result);
+    } finally {
+      removeTempUpload(tempPath);
+    }
   });
 
   const projectSave = guard(async (req, res) => {
@@ -981,7 +1016,7 @@ function summarizeAnalyze(result, limit = 12) {
   const lines = [
     `平台：${result.platform}`,
     `判定标准：${stdLabel}`,
-    `政策：${result.policy?.name || "未命名"}（${result.policy?.n_chars ?? 0} 字）`,
+    `政策：${result.policy?.name || "未命名"}（${result.policy?.chars ?? result.policy?.n_chars ?? 0} 字）`,
     `合计 ${st.total} 项：符合 ${st.conform}、不符合 ${st.nonconform}、待核实 ${st.pending}`,
     `其中问题项 ${st.issue}、建议项 ${st.suggest}`,
     result.ai?.used ? `AI 研判：已启用（${result.ai.model}）` : `AI 研判：未启用${result.ai?.reason ? "（" + result.ai.reason + "）" : ""}`,

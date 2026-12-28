@@ -139,6 +139,7 @@ def _policy_summary(p):
     d["headings"] = p.headings[:60]
     d["sections"] = [s.heading for s in p.sections][:60]
     d["preview"] = p.full_text[:1200]
+    d["fullText"] = p.full_text
     d["hyperlinks"] = list(getattr(p, "hyperlinks", []) or [])[:60]
     return d
 
@@ -300,7 +301,12 @@ def cmd_analyze(req):
                            "reason": "AI 研判失败，已降级为规则引擎结果：" + str(exc)[:300]}
                 _log("[analyze] AI 失败：", exc)
 
-    # 3) 用户手工覆盖（Web UI 里改过的结论要能带回来重算）
+    sdk_cmp = sdk_mod.apply_sdk(findings, rules, policy, sdks) if sdks else None
+    if links_report:
+        links_mod.apply_link_notes(findings, rules, links_report, ai_used=bool(ai_meta.get("used")))
+    link_map = links_mod.match_links_to_rules(rules, links_report) if links_report else {}
+
+    # 3) 用户手工覆盖（Web UI 里改过的结论始终优先，不得被规则或链接核验改写）
     overrides = req.get("overrides") or {}
     if overrides:
         for f in findings:
@@ -315,11 +321,6 @@ def cmd_analyze(req):
                 f.advice = ov["advice"]
             f.auto = False
             f.note = (f.note + "+manual").strip("+")
-
-    sdk_cmp = sdk_mod.apply_sdk(findings, rules, policy, sdks) if sdks else None
-    if links_report:
-        links_mod.apply_link_notes(findings, rules, links_report, ai_used=bool(ai_meta.get("used")))
-    link_map = links_mod.match_links_to_rules(rules, links_report) if links_report else {}
 
     # 对立项最终收口：5.3.1.4 / 5.3.1.5 互斥。先按「检测对象的服务类型」定下适用哪一项
     # （操作者选定，或按「类型」栏文字推断），另一项不适用；类型未知时沿用

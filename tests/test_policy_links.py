@@ -302,5 +302,255 @@ class TestProbePolicyLinksAndAiInjection(unittest.TestCase):
         self.assertIn("geo.example.com", captured_pkg_prompts[0])
 
 
+class TestAuditBugfixRegressions(unittest.TestCase):
+    def test_html_title_inside_head_and_not_in_body(self):
+        html = "<html><head><title>极光推送隐私政策</title></head><body><p>正文收集说明。</p></body></html>"
+        text, title, is_html = fetch_mod._parse_html(html, "text/html; charset=utf-8")
+        self.assertTrue(is_html)
+        self.assertEqual(title, "极光推送隐私政策")
+        self.assertIn("正文收集说明。", text)
+        self.assertNotIn("极光推送隐私政策", text)
+
+    def test_truncated_gzip_decompresses_cleanly(self):
+        big_html = ("<html><head><title>隐私政策</title></head><body><p>隐私政策个人信息收集说明。</p>" * 4000) + "</body></html>"
+        gz = gzip.compress(big_html.encode("utf-8"))
+        truncated_gz = gz[:-10]
+        decoded, _ = fetch_mod._decode_body(truncated_gz, {"Content-Encoding": "gzip", "Content-Type": "text/html; charset=utf-8"})
+        self.assertIn("隐私政策个人信息收集说明", decoded)
+        self.assertNotIn("\x1f\x8b", decoded[:10])
+
+    def test_probe_url_catches_late_dns_error(self):
+        class _FakeResp:
+            status = 200
+            headers = {"Content-Type": "text/html; charset=utf-8"}
+
+            def read(self, n=-1):
+                return b"<html><body>hello</body></html>"
+
+            def geturl(self):
+                return "https://changed-host.example/final"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        class _FakeOpener:
+            def open(self, req, timeout=8):
+                return _FakeResp()
+
+        calls = {"n": 0}
+
+        def _fake_public(host):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return True
+            raise ValueError("域名无法解析：changed-host.example")
+
+        with mock.patch.object(fetch_mod, "_is_public", side_effect=_fake_public), \
+             mock.patch.object(fetch_mod, "_make_opener", return_value=_FakeOpener()):
+            res = fetch_mod.probe_url("https://initial.example/start")
+        self.assertEqual(res["status"], "broken")
+        self.assertIn("changed-host.example", res["error"])
+
+    def test_markdown_and_semicolon_urls_split_cleanly(self):
+        sample = (
+            "详见 [https://sdk.example.com/privacy](https://sdk.example.com/privacy)\n"
+            "链接：https://a.example.com/p1;https://b.example.com/p2\n"
+            "详见 [极光推送](https://www.jiguang.cn/license/privacy)\n"
+        )
+        items = links_mod.extract_policy_links(_policy_from_text(sample))
+        urls = [x["url"] for x in items]
+        self.assertIn("https://sdk.example.com/privacy", urls)
+        self.assertIn("https://a.example.com/p1", urls)
+        self.assertIn("https://b.example.com/p2", urls)
+        self.assertIn("https://www.jiguang.cn/license/privacy", urls)
+        self.assertFalse(any("](" in u or ";" in u for u in urls))
+        jg = next(x for x in items if "jiguang.cn" in x["url"])
+        self.assertEqual(jg["anchor"], "极光推送")
+
+    def test_ascii_word_boundary_and_long_coordinated_negation(self):
+        cats_eng = links_mod._detect_categories("We use industry-standard security mechanisms to protect your data.")
+        self.assertEqual(cats_eng, [])
+        cats_neg = links_mod._detect_categories("本SDK不会收集您的通讯录、短信内容、通话记录、剪贴板或应用安装列表等个人敏感信息。")
+        self.assertEqual(cats_neg, [])
+        # 转折后的类别仍应正常识别
+        cats_adv = links_mod._detect_categories("本SDK不会收集您的通讯录，但会收集您的剪贴板信息。")
+        self.assertNotIn("通讯录/通话/短信", cats_adv)
+        self.assertIn("剪贴板", cats_adv)
+
+    def test_multiline_sdk_block_synonyms_and_first_party_guard(self):
+        multi_sdk = (
+            "四、第三方 SDK 目录\n"
+            "1. 极光推送 SDK\n"
+            "运营方：深圳市和讯华谷信息技术有限公司\n"
+            "收集个人信息类型：设备标识符（IMEI、OAID、Android ID、MAC）、应用安装列表、位置\n"
+            "使用目的：消息推送\n"
+            "隐私政策链接：https://www.jiguang.cn/license/privacy\n"
+        )
+        extracted = links_mod.extract_policy_links(_policy_from_text(multi_sdk))
+        self.assertEqual(len(extracted), 1)
+        self.assertEqual(extracted[0]["role"], "sdk_policy")
+        self.assertEqual(extracted[0]["subject"], "极光推送 SDK")
+        analyzed = links_mod._analyze_remote_content({
+            "status": "ok_policy", "isHttps": True, "httpStatus": 200, "reachable": True,
+            "title": "极光隐私政策",
+            "text": "极光推送 SDK 会收集 IMEI、OAID、Android ID、MAC地址、应用安装列表与地理位置信息以提供推送服务。",
+        }, extracted[0])
+        self.assertEqual(analyzed["undisclosedHints"], [])
+
+        fp_text = (
+            "一、引言\n"
+            "欢迎使用本应用！您在注册登录或使用支付功能前，请仔细阅读"
+            "《用户服务协议》（https://app.example.com/terms）与"
+            "《儿童隐私保护声明》（https://app.example.com/child）。"
+        )
+        fp_items = links_mod.extract_policy_links(_policy_from_text(fp_text))
+        self.assertTrue(all(x["role"] == "app_policy" for x in fp_items))
+
+    def test_docx_table_heading_merged_cells_and_field_hyperlinks(self):
+        import docx
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
+        from docx.opc.constants import RELATIONSHIP_TYPE as RT
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "complex.docx")
+            doc = docx.Document()
+            doc.add_heading("四、第三方 SDK 清单", level=1)
+            tbl = doc.add_table(rows=2, cols=2)
+            # 横向合并第 0 行两个单元格
+            merged = tbl.cell(0, 0).merge(tbl.cell(0, 1))
+            mp = merged.paragraphs[0]
+            rid = doc.part.relate_to("https://sdk.example.com/merged", RT.HYPERLINK, is_external=True)
+            hl = OxmlElement("w:hyperlink")
+            hl.set(qn("r:id"), rid)
+            r = OxmlElement("w:r")
+            t = OxmlElement("w:t")
+            t.text = "合并单元格 SDK"
+            r.append(t)
+            hl.append(r)
+            mp._element.append(hl)
+
+            # 第 1 行使用 <w:fldSimple> 域代码超链接
+            fp = tbl.cell(1, 0).paragraphs[0]
+            fld = OxmlElement("w:fldSimple")
+            fld.set(qn("w:instr"), ' HYPERLINK "https://sdk.example.com/field" \\* MERGEFORMAT ')
+            fr = OxmlElement("w:r")
+            ft = OxmlElement("w:t")
+            ft.text = "域代码 SDK"
+            fr.append(ft)
+            fld.append(fr)
+            fp._element.append(fld)
+            tbl.cell(1, 1).text = "用于消息推送"
+
+            # 文档末尾新增标题，不得覆盖上方表格的 heading
+            doc.add_heading("十、联系我们", level=1)
+            doc.add_paragraph("客服邮箱：privacy@example.com")
+            doc.save(path)
+
+            pol = load_policy(path)
+            self.assertEqual(pol.summary()["chars"], pol.summary()["n_chars"])
+            merged_hits = [h for h in pol.hyperlinks if h["url"] == "https://sdk.example.com/merged"]
+            self.assertEqual(len(merged_hits), 1)
+            self.assertEqual(merged_hits[0]["heading"], "四、第三方 SDK 清单")
+            field_hits = [h for h in pol.hyperlinks if h["url"] == "https://sdk.example.com/field"]
+            self.assertEqual(len(field_hits), 1)
+            self.assertEqual(field_hits[0]["heading"], "四、第三方 SDK 清单")
+            self.assertEqual(field_hits[0]["text"], "域代码 SDK")
+
+    def test_override_wins_and_fallback_gets_link_note(self):
+        from privacy_compliance import sdk as sdk_mod
+        rules = engine_mod.load_rules("weixin")
+        sdk_rule = next(r for r in rules if sdk_mod.is_sdk_list_rule(r))
+        broken_report = {
+            "enabled": True,
+            "counts": {"totalFound": 1, "probed": 1, "broken": 1},
+            "items": [{
+                "url": "https://dead.example.com/p",
+                "finalUrl": "https://dead.example.com/p",
+                "role": "sdk_policy",
+                "subject": "失效SDK",
+                "status": "broken",
+                "statusLabel": "无法访问（HTTP 404）",
+                "httpStatus": 404,
+                "isHttps": True,
+            }],
+        }
+        res = privacy_cli.cmd_analyze({
+            "platform": "weixin",
+            "text": "一、第三方共享\n示例隐私政策内容，详见 https://dead.example.com/p\n",
+            "linksReport": broken_report,
+            "overrides": {sdk_rule.no: {"conclusion": "符合", "process": "人工已复核通过。"}},
+        })
+        row = next(r for r in res["rows"] if r["no"] == sdk_rule.no)
+        self.assertEqual(row["conclusion"], "符合")
+        self.assertEqual(row["process"], "人工已复核通过。")
+
+        # ai_used=True 时，ai-fallback 项仍应收到死链提示，ai-ok 项不改写
+        f_ok = Finding(no=sdk_rule.no, conclusion=CONFORM, process="AI 已判。", advice="无", evidence=[], auto=True, note="ai")
+        f_fb = Finding(no=sdk_rule.no, conclusion=CONFORM, process="规则初判。", advice="无", evidence=[], auto=True, note="ai-fallback")
+        touched_ok = links_mod.apply_link_notes([f_ok], [sdk_rule], broken_report, ai_used=True)
+        touched_fb = links_mod.apply_link_notes([f_fb], [sdk_rule], broken_report, ai_used=True)
+        self.assertEqual(touched_ok, [])
+        self.assertEqual(touched_fb, [sdk_rule.no])
+        self.assertEqual(f_fb.conclusion, "待核实")
+        self.assertIn("【链接核验】", f_fb.process)
+
+    def test_anchor_evidence_falls_back_when_paraphrased_and_cache_key_scoped(self):
+        policy = _policy_from_text("收集个人信息类型：设备标识符（IMEI、OAID、Android ID）。")
+        self.assertEqual(ai_mod._anchor_evidence(policy, "模型自己概括的一句不在原文里的话"), [])
+        anchored = ai_mod._anchor_evidence(policy, "收集个人信息类型：设备标识符（IMEI、OAID）")
+        self.assertTrue(anchored)
+        self.assertTrue(policy.evidence(anchored))
+
+        rules = engine_mod.load_rules("weixin")
+        non_link_rule = next(r for r in rules if not ai_mod._rule_needs_links(r))
+        k1 = ai_mod._cache_key(policy, non_link_rule, "m", "strict", "", "", "")
+        k2 = ai_mod._cache_key(policy, non_link_rule, "m", "strict", "", "", "links-changed")
+        self.assertEqual(k1, k2)
+
+    def test_select_policy_context_preserves_long_intro_and_dedups(self):
+        long_intro = "引言：" + ("本隐私政策适用于本移动客户端提供的各项金融与生活服务。" * 45)
+        rest = "\n".join(f"{i}、章节{i}\n" + ("常规条款说明文字。" * 50) for i in range(1, 35))
+        ctx = ai_judge_mod._select_policy_context(
+            long_intro + "\n" + rest, {}, "android", [{"no": "5.1.3.3", "title": "第三方SDK"}],
+        )
+        self.assertIn("引言：", ctx)
+
+    def test_project_roundtrip_preserves_fulltext_and_hyperlinks(self):
+        from privacy_compliance import projects as project_store
+        old_dir = project_store.DIR
+        with tempfile.TemporaryDirectory() as tmp:
+            project_store.DIR = os.path.join(tmp, "projects")
+            try:
+                docx_path = os.path.join(tmp, "sample.docx")
+                _make_docx_with_hyperlinks(docx_path)
+                with open(docx_path, "rb") as f:
+                    b64 = base64.b64encode(f.read()).decode("ascii")
+                res = privacy_cli.cmd_analyze({
+                    "platform": "weixin",
+                    "fileName": "sample.docx",
+                    "fileBase64": b64,
+                })
+                self.assertIn("示例推送 SDK", res["policy"]["fullText"])
+                self.assertEqual(res["policy"]["chars"], res["policy"]["n_chars"])
+                saved = project_store.save({
+                    "name": "docx测试项目",
+                    "policyName": "sample.docx",
+                    "policyText": res["policy"]["fullText"],
+                    "policyHyperlinks": res["policy"]["hyperlinks"],
+                })
+                loaded = project_store.load(saved["id"])
+                self.assertIn("示例推送 SDK", loaded["policyText"])
+                self.assertEqual(len(loaded["policyHyperlinks"]), 2)
+                listing = project_store.list_projects()
+                self.assertNotIn("policyText", listing[0])
+                self.assertNotIn("policyHyperlinks", listing[0])
+            finally:
+                project_store.DIR = old_dir
+
+
 if __name__ == "__main__":
     unittest.main()

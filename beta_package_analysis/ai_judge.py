@@ -349,9 +349,12 @@ def _select_policy_context(policy_text: str, pkg: Dict[str, Any], platform: str,
             for t in getattr(r, "topic", []) or []:
                 _add_term(str(t))
         blob = " ".join((title, req, ev_text))
-        for tok in re.findall(r"[\u4e00-\u9fff]{2,12}|[A-Za-z][A-Za-z0-9_.-]{2,30}", blob):
-            if tok not in ("我们", "用户", "收集", "使用", "信息", "个人", "检测", "要求", "说明", "未明示", "是否", "相关", "以及"):
+        for tok in re.split(r"[、，,。；：:的及与和或向对在未不是否应说明告知明示/／\s（）()《》“”\"']+", blob):
+            tok = tok.strip()
+            if 2 <= len(tok) <= 12 and tok not in ("我们", "用户", "收集", "使用", "信息", "个人", "检测", "要求", "相关", "以及"):
                 _add_term(tok)
+        for tok in re.findall(r"[A-Za-z][A-Za-z0-9_.-]{2,30}", blob):
+            _add_term(tok)
         for kind, kws in judge_mod._INFO_TERMS.items():  # noqa: SLF001
             if kind in blob or any(k in blob for k in kws):
                 _add_term(kind)
@@ -393,12 +396,20 @@ def _select_policy_context(policy_text: str, pkg: Dict[str, Any], platform: str,
         return True
 
     # 1) 保留开头（发布信息/总则）与结尾（更新/生效日期、联系方式）的完整自然段
+    covered_paras = set()
     head_used = 0
     for idx, para in enumerate(p.paragraphs[:8]):
+        if head_used == 0 and len(para) > 1000:
+            clipped = _clip_sentence(para, 1000)
+            if _add_block(-1, idx, clipped):
+                head_used += len(clipped)
+                covered_paras.add(para.strip())
+            break
         if head_used + len(para) > 1000:
             break
         if _add_block(-1, idx, para):
             head_used += len(para)
+            covered_paras.add(para.strip())
     tail_used = 0
     tail_start = max(0, len(p.paragraphs) - 3)
     for idx in range(tail_start, len(p.paragraphs)):
@@ -407,6 +418,7 @@ def _select_policy_context(policy_text: str, pkg: Dict[str, Any], platform: str,
             break
         if _add_block(100000, idx, para):
             tail_used += len(para)
+            covered_paras.add(para.strip())
 
     # 2) 为每个章节算相关度分数
     scored: List[Tuple[int, int, Any, List[str]]] = []
@@ -433,12 +445,16 @@ def _select_policy_context(policy_text: str, pkg: Dict[str, Any], platform: str,
     for _, s_idx, sec, sec_paras in scored:
         if used >= budget - 100:
             break
+        fresh_paras = [x for x in sec_paras if x not in covered_paras]
+        if not fresh_paras:
+            continue
         full_sec = ((sec.heading + "\n") if sec.heading else "") + sec.text.strip()
-        if len(full_sec) <= 2200 and full_sec.strip():
+        if len(full_sec) <= 2200 and full_sec.strip() and len(fresh_paras) == len(sec_paras):
             _add_block(s_idx, 0, full_sec)
+            covered_paras.update(fresh_paras)
             continue
         matched_idxs = []
-        for pi, para in enumerate(sec_paras):
+        for pi, para in enumerate(fresh_paras):
             np = _norm(para)
             hits = sum(1 for nt in norm_terms if nt in np)
             if hits > 0:
@@ -451,7 +467,8 @@ def _select_policy_context(policy_text: str, pkg: Dict[str, Any], platform: str,
         matched_idxs.sort(key=lambda item: (-item[0], item[1]))
         chosen_pis = sorted(pi for _, pi, _ in matched_idxs[:8])
         for pi in chosen_pis:
-            _add_block(s_idx, pi, sec_paras[pi])
+            if _add_block(s_idx, pi, fresh_paras[pi]):
+                covered_paras.add(fresh_paras[pi])
 
     ordered_parts: List[str] = []
     if outline:

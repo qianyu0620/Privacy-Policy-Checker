@@ -203,9 +203,10 @@ const state = {
       productName: $("productName").value.trim(),
       platform: $("platform").value,
       standard: $("standard").value,
-      policyText: $("policyText").value,
+      policyText: $("policyText").value || (state.policy && state.policy.text) || "",
       policyName: (state.policy && state.policy.fileName) || "",
       policySummary: (state.result && state.result.policy) || null,
+      policyHyperlinks: (state.policy && state.policy.hyperlinks) || [],
       stats: state.result ? counts() : null,
       overrides: state.overrides,
       info: readInfoFields(),
@@ -293,7 +294,10 @@ const state = {
     $("cardResult").classList.add("hidden");
     $("cardExport").classList.add("hidden");
     $("fileName").textContent = p.policyName ? p.policyName + "（已存档）" : "";
-    state.policy = p.policyName ? { fileName: p.policyName, fileBase64: "", text: p.policyText || "" } : null;
+    state.policy = (p.policyName || (p.policyHyperlinks && p.policyHyperlinks.length))
+      ? { fileName: p.policyName || "", fileBase64: "", text: p.policyText || "", hyperlinks: p.policyHyperlinks || [] }
+      : null;
+    if (typeof renderLinks === "function") renderLinks(null);
     if (p.policyText) {
       $("analyzeNote").textContent = "已恢复存档，点「开始检测」重新研判";
     }
@@ -319,6 +323,7 @@ const state = {
     $("i_svc").value = "auto";
     $("cardResult").classList.add("hidden");
     $("cardExport").classList.add("hidden");
+    if (typeof renderLinks === "function") renderLinks(null);
     setSaveFlag("");
     closeDrawer();
     toast("已新建项目");
@@ -1017,6 +1022,10 @@ const state = {
       payload.fileName = state.policy.fileName;
     } else {
       payload.text = text;
+      if (state.policy && Array.isArray(state.policy.hyperlinks) && state.policy.hyperlinks.length
+          && (!state.policy.text || text === state.policy.text.trim())) {
+        payload.hyperlinks = state.policy.hyperlinks;
+      }
     }
 
     // 政策与安装包的先后顺序不该影响交叉核对：先解析包、后导入政策时，包侧 AI
@@ -1045,6 +1054,9 @@ const state = {
             platform: refreshed.platform || state.artifact.platform,
           });
           payload.artifact = state.artifact;
+          if (refreshed.ai && refreshed.ai.links) {
+            payload.linksReport = refreshed.ai.links;
+          }
           paintBetaResult(state.artifact);
         }
       } catch (err) {
@@ -1064,6 +1076,14 @@ const state = {
         return;
       }
       state.result = res;
+      if (res.policy && res.policy.fullText) {
+        state.policy = Object.assign({}, state.policy || {}, {
+          text: res.policy.fullText,
+          hyperlinks: res.policy.hyperlinks || (state.policy && state.policy.hyperlinks) || [],
+        });
+      } else if (res.policy && Array.isArray(res.policy.hyperlinks) && state.policy) {
+        state.policy.hyperlinks = res.policy.hyperlinks;
+      }
       state.filter = "nonconform";
       if (!state.project.name) {
         const guess = $("projectName").value.trim() || $("productName").value.trim();
@@ -1117,11 +1137,12 @@ const state = {
     const res = state.result;
     const policy = res.policy || {};
     const lkCounts = (res.links && res.links.counts) || null;
+    const nChars = policy.chars || policy.n_chars || 0;
     $("resultNote").textContent =
       "展开检测项可查看原文摘录和判定口径。「需人工操作」须补充实测证据；「带复核」须核对初判。" +
       " 平台 " + platformMeta(res.platform).label +
       " · 口径 " + (res.standard === "lenient" ? "宽松（只报硬伤）" : "严格（正式报告）") +
-      (policy.n_chars ? " · 政策 " + policy.n_chars + " 字" : "") +
+      (nChars ? " · 政策 " + nChars + " 字" : "") +
       (res.serviceType === "standard" ? " · 服务类型：常见类型（判 5.3.1.4）" : "") +
       (res.serviceType === "nonstandard" ? " · 服务类型：非常见类型（判 5.3.1.5）" : "") +
       (res.sdk && res.sdk.total ? " · SDK 清单 " + res.sdk.total + " 个，政策未提及 " + res.sdk.missing.length + " 个" : "") +

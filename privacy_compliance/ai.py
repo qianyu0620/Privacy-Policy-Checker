@@ -373,22 +373,24 @@ def _item_block(rule: Rule, ctx: str) -> str:
 # 提示词
 # ---------------------------------------------------------------------------
 
-def _batch_needs_links(batch: List[Rule]) -> bool:
-    """仅对与 SDK/第三方/外链/访问/传输加密相关的批次注入链接核验简报。"""
+def _rule_needs_links(rule: Rule) -> bool:
+    """判断单条检测项是否与 SDK/第三方/外链/访问/传输加密相关。"""
     try:
         from . import sdk as sdk_mod
     except Exception:
         sdk_mod = None
-    for r in batch:
-        no = str(getattr(r, "no", "") or "")
-        if no in ("5.1.1.1", "5.1.1.2", "5.1.1.3"):
-            return True
-        if sdk_mod is not None and sdk_mod.is_sdk_rule(r):
-            return True
-        blob = (getattr(r, "title", "") or "") + " " + (getattr(r, "requirement", "") or "")
-        if any(k in blob for k in ("链接", "HTTPS", "明文", "加密传输", "无法访问")):
-            return True
-    return False
+    no = str(getattr(rule, "no", "") or "")
+    if no in ("5.1.1.1", "5.1.1.2", "5.1.1.3"):
+        return True
+    if sdk_mod is not None and sdk_mod.is_sdk_rule(rule):
+        return True
+    blob = (getattr(rule, "title", "") or "") + " " + (getattr(rule, "requirement", "") or "")
+    return any(k in blob for k in ("链接", "HTTPS", "明文", "加密传输", "无法访问"))
+
+
+def _batch_needs_links(batch: List[Rule]) -> bool:
+    """仅对与 SDK/第三方/外链/访问/传输加密相关的批次注入链接核验简报。"""
+    return any(_rule_needs_links(r) for r in batch)
 
 
 def _user_prompt(policy, batch: List[Rule], sdk_brief: str = "",
@@ -539,21 +541,32 @@ def _clip_sentence(s: str, n: int) -> str:
 
 
 def _anchor_evidence(policy, raw_ev: str) -> List[str]:
-    """将模型返回的原文摘录回锚定到政策原文中的完整自然段或章节。"""
+    """将模型返回的原文摘录回锚定到政策原文中的完整自然段或章节。
+
+    若无法在原文中找到匹配片段，返回空列表，交由调用方回退到规则引擎已核实的
+    evidence，绝不把未经原文验证的概括句塞进报告引用栏。
+    """
     cleaned = (raw_ev or "").strip().strip("“”\"'‘’ ")
     if not cleaned:
         return []
     ev = policy.evidence([cleaned], max_items=1)
     if ev:
         return ev
-    # 若模型在引文中插入省略号或拼接了多句，拆成较长片段逐段回锚定
-    parts = [p.strip("“”\"'‘’ ") for p in re.split(r"(?:…|\.{3,}|\n|[。；])", cleaned)]
+    # 1) 按句界 / 省略号 / 换行拆片
+    parts = [p.strip("“”\"'‘’ ") for p in re.split(r"(?:…|\.{3,}|\n|[。；！？])", cleaned)]
     parts = sorted({p for p in parts if len(p) >= 8}, key=len, reverse=True)
     for seg in parts:
         ev = policy.evidence([seg], max_items=1) or policy.evidence([seg[:40]], max_items=1)
         if ev:
             return ev
-    return [_clip_sentence(cleaned, 1200)]
+    # 2) 二次拆片：处理模型提前闭合括号或轻微改写子句的情形
+    subparts = [p.strip("“”\"'‘’ ") for p in re.split(r"[，,、：:（）()《》]+", cleaned)]
+    subparts = sorted({p for p in subparts if len(p) >= 6}, key=len, reverse=True)
+    for seg in subparts:
+        ev = policy.evidence([seg], max_items=1)
+        if ev:
+            return ev
+    return []
 
 
 # ---------------------------------------------------------------------------
@@ -724,7 +737,7 @@ def _cache_key(policy, rule: Rule, model: str, standard: str = "strict",
     h = hashlib.sha1((policy.full_text or "").encode("utf-8")).hexdigest()[:16]
     s = hashlib.sha1((sdk_brief or "").encode("utf-8")).hexdigest()[:6] if sdk_brief else "0"
     p = hashlib.sha1((package_brief or "").encode("utf-8")).hexdigest()[:6] if package_brief else "0"
-    lk = hashlib.sha1((links_brief or "").encode("utf-8")).hexdigest()[:6] if links_brief else "0"
+    lk = hashlib.sha1((links_brief or "").encode("utf-8")).hexdigest()[:6] if (links_brief and _rule_needs_links(rule)) else "0"
     return "%s|%s|%s|%s|%s|%s|%s" % (h, rule.no, model, standard, s, p, lk)
 
 
