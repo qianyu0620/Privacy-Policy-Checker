@@ -79,8 +79,23 @@ _EXPORT_LOCK = threading.Lock()
 _STATIC_CACHE: dict = {}
 
 
+def _load_pkg_version():
+    """从仓库根 package.json 读取单一版本号，避免多处硬编码漂移。"""
+    try:
+        with open(os.path.join(ROOT, "package.json"), "r", encoding="utf-8") as f:
+            ver = json.load(f).get("version")
+            if isinstance(ver, str) and ver.strip():
+                return ver.strip()
+    except Exception:
+        pass
+    return "2.0.2-beta"
+
+
+VERSION = _load_pkg_version()
+
+
 class Handler(BaseHTTPRequestHandler):
-    server_version = "PrivacyCompliance/2.0.1-beta"
+    server_version = "PrivacyCompliance/" + VERSION
     protocol_version = "HTTP/1.1"
 
     # -- 基础设施 --------------------------------------------------------
@@ -439,7 +454,6 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, body, ctype, {"Content-Disposition": disp})
 
 
-VERSION = "1.7.0"
 OUT_DIR = DEFAULT_OUT
 
 

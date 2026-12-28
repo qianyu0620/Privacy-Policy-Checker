@@ -52,7 +52,10 @@ EXEMPT_FILES = {
 # out/ 是导出目录（.gitignore 已排除）：里面是按模板渲染的示例报告，
 # 正文带示例客户名是设计使然，不会进仓库。
 SKIP_DIRS = {".git", "__pycache__", "node_modules", ".DS_Store", "out"}
-TEXT_EXT = {".js", ".py", ".md", ".json", ".yml", ".yaml", ".txt", ".csv", ".ts", ".sh", ".toml"}
+TEXT_EXT = {
+    ".js", ".py", ".md", ".json", ".yml", ".yaml", ".txt", ".csv",
+    ".ts", ".sh", ".toml", ".html", ".css", ".cjs", ".mjs", ".bat", ".command",
+}
 
 
 def iter_files(root):

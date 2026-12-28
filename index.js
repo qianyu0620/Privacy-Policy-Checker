@@ -737,6 +737,7 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
   }
 
   const uiApp = guard(async (req, res) => sendStatic(res, "app.js"));
+  const uiChrome = guard(async (req, res) => sendStatic(res, "chrome.js"));
   const uiStyle = guard(async (req, res) => sendStatic(res, "style.css"));
 
   const uiIndex = guard(async (req, res) => {
@@ -944,6 +945,7 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
     { kind: "exact", path: `${API_PREFIX}/ui`, handler: uiIndex },
     { kind: "exact", path: `${API_PREFIX}/ui/`, handler: uiIndex },
     { kind: "exact", path: `${API_PREFIX}/ui/app.js`, handler: uiApp },
+    { kind: "exact", path: `${API_PREFIX}/ui/chrome.js`, handler: uiChrome },
     { kind: "exact", path: `${API_PREFIX}/ui/style.css`, handler: uiStyle },
   ];
 }

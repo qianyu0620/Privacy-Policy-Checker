@@ -50,6 +50,17 @@ FORBIDDEN = (
     ".pc-work/",
 )
 
+# 发布包必须包含的关键模块与资源，防止 package.json 的 files 白名单漏配。
+REQUIRED_ENTRIES = (
+    "privacy_compliance/",
+    "beta_package_analysis/",
+    "webui/static/app.js",
+    "webui/static/chrome.js",
+    "webui/static/style.css",
+    "PRIVACY.md",
+    "templates/",
+)
+
 
 def _step(msg):
     print("\n" + msg, flush=True)
@@ -198,15 +209,24 @@ def main(argv):
             pkgs = pkgs if isinstance(pkgs, list) else [pkgs]
             names = [f["path"] for p in pkgs for f in p.get("files", [])]
             bad = sorted({n for n in names if any(n.startswith(x) for x in FORBIDDEN)})
+            missing = [
+                req for req in REQUIRED_ENTRIES
+                if not any(n == req or n.startswith(req) for n in names)
+            ]
             print(f"  {len(names)} 个文件")
             if bad:
                 print("  [FAIL] 私有数据被打进包：", bad, file=sys.stderr)
                 failures.append("tarball 含私有数据")
             else:
                 print("  名单里没有任何私有数据")
+            if missing:
+                print("  [FAIL] 必备文件/目录缺失：", missing, file=sys.stderr)
+                failures.append("tarball 缺失必备模块或资源")
+            else:
+                print("  必备模块与静态资源齐全")
 
             _step("[3/5] 解包后扫描发布物")
-            if not bad:
+            if not bad and not missing:
                 subprocess.check_output(
                     [npm, "pack", "--pack-destination", tmp],
                     cwd=root, stderr=subprocess.DEVNULL,

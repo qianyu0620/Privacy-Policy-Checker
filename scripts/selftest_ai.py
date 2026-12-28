@@ -180,7 +180,7 @@ def main():
         check("符合 process 合理", c0.process.startswith("经核查"), c0.process)
         check("符合 advice 为「无」", c0.advice == "无", c0.advice)
         check("不符合 advice 非空", f0.advice and f0.advice != "无", f0.advice)
-        check("process 长度受控", all(0 < len(f.process) <= 260 for f in res),
+        check("process 长度受控", all(0 < len(f.process) <= 360 for f in res),
               str(max(len(f.process) for f in res)))
 
         print("[3] 缓存：再跑一次不应再调用")
@@ -510,6 +510,42 @@ def main():
           (_an.get("package") or {}).get("platformMismatch") is False)
     check("安装包事实不写进项目存档白名单",
           "artifact" not in __import__("privacy_compliance.projects", fromlist=["FIELDS"]).FIELDS)
+
+    print("[14] 政策证据回锚定（不中途截断）")
+    from privacy_compliance.policy import Policy, _split_sections, _norm
+    long_para = (
+        "我们会在您主动开启网点查询、同城优惠推荐、线下商户导航、附近活动提醒等功能时申请您的精确地理位置权限，"
+        "并在每次使用前通过系统弹窗明确告知获取目的、使用范围、保存期限及撤回授权的操作路径；"
+        "若您拒绝授权，您仍可正常浏览账单、查询积分、办理还款与使用在线客服等基本业务功能，"
+        "我们不会因此拒绝提供核心服务或频繁重复弹窗骚扰您，所有位置信息仅用于当前场景的实时查询且不会用于跨平台画像。"
+    )
+    assert len(long_para) > 180
+    long_text = "一、位置信息说明\n" + long_para + "\n二、联系我们\n客服邮箱：privacy@example.com。\n"
+    lp = Policy(path="", name="长段证据测试")
+    lp.full_text = long_text
+    lp.n_chars = len(_norm(long_text))
+    lp.paragraphs = [x.strip() for x in long_text.splitlines() if x.strip()]
+    lp.sections, lp.headings = _split_sections(lp.paragraphs, False, [])
+
+    ev_full = ai_mod._anchor_evidence(lp, long_para)
+    check("超180字完整原文摘录不被截在160字",
+          bool(ev_full) and long_para in ev_full[0] and "…" not in ev_full[0],
+          str(ev_full)[:120])
+
+    ellipsis_ev = "我们会在您主动开启网点查询、同城优惠推荐…不会用于跨平台画像。"
+    ev_anchored = ai_mod._anchor_evidence(lp, ellipsis_ev)
+    check("带省略号引用可回锚定到完整自然段",
+          bool(ev_anchored) and long_para in ev_anchored[0],
+          str(ev_anchored)[:120])
+
+    loc_rule = next(
+        (r for r in rules if any(k in "".join(r.topic or []) + (r.title or "") for k in ("位置", "定位"))),
+        rules[0],
+    )
+    ctx_out = ai_mod._policy_context(lp, loc_rule)
+    check("规则上下文按完整句/段边界截取",
+          "原文1：" in ctx_out and long_para in ctx_out and ctx_out.rstrip().endswith("。"),
+          ctx_out[:120])
 
     print("\n通过 %d 项，失败 %d 项" % (len(PASS), len(FAIL)))
     if FAIL:

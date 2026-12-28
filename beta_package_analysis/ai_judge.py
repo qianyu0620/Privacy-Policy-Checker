@@ -34,7 +34,7 @@ import json
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from . import judge as judge_mod
 
@@ -214,7 +214,7 @@ def _facts_block(pkg: Dict[str, Any], platform: str) -> str:
     tp = pkg.get("thirdParty") or []
     if tp:
         lines.append("小程序三方库痕迹 %d 个：%s" % (
-            len(tp), "、".join(str(t.get("name")) for t in tp[:15])))
+            len(tp), "、".join(str(t.get("name") if isinstance(t, dict) else t) for t in tp[:15])))
 
     pages = pkg.get("policyPages") or []
     if pages:
@@ -275,6 +275,198 @@ def _clip(s: str, n: int) -> str:
     return s if len(s) <= n else s[:n - 1] + "…"
 
 
+def _clip_sentence(s: str, n: int) -> str:
+    """按句末/子句边界安全截断，避免从句子中间硬切断。"""
+    s = (s or "").strip()
+    if len(s) <= n:
+        return s
+    lo = max(n // 2, n - 120)
+    win = s[:n + 1]
+    for sep_group in (("。", "；", "！", "？", "\n"), ("，", "、", "：", ";", ",")):
+        idx = max((win.rfind(ch, lo) for ch in sep_group), default=-1)
+        if idx >= lo:
+            cut = s[:idx + 1].strip()
+            if sep_group[0] == "。":
+                return cut
+            return cut.rstrip("，、：;,") + "…"
+    return s[:n - 1].rstrip() + "…"
+
+
+_SPECIAL_HEADING_RE = re.compile(
+    r"SDK|第三方|共享|对外提供|委托处理|权限|注销|撤回|推送|跨境|出境|未成年|儿童|存储|保存|投诉|联系",
+    re.I,
+)
+
+
+def _select_policy_context(policy_text: str, pkg: Dict[str, Any], platform: str,
+                           batch: List[Dict[str, Any]], budget: int = 14000) -> str:
+    """按本批检测项与包内 SDK 从长政策中动态召回完整章节/自然段。
+
+    短政策（<= budget）直接全文传入，零截断；长政策（如银行 2万~4.5万字隐私政策）
+    不再无脑截前 6000 字，避免把位于后半篇的第三方 SDK 清单、跨境、存储、投诉等
+    关键章节全部裁掉造成大量误判。
+    """
+    text = (policy_text or "").strip()
+    if not text:
+        return ""
+    if len(text) <= budget:
+        return text
+
+    from privacy_compliance.policy import Policy, _split_sections, _norm
+
+    paras = [x.strip() for x in text.splitlines() if x.strip()]
+    sections, headings = _split_sections(paras, False, [])
+    p = Policy(path="", name="", full_text=text, paragraphs=paras,
+               sections=sections, headings=headings, n_chars=len(_norm(text)))
+
+    # 收集本批检测项的检索词
+    terms: List[str] = []
+
+    def _add_term(t: str) -> None:
+        t = (t or "").strip()
+        if len(t) >= 2 and t not in terms:
+            terms.append(t)
+
+    rules_by_no: Dict[str, Any] = {}
+    try:
+        from privacy_compliance import engine as engine_mod
+        rules_by_no = {r.no: r for r in engine_mod.load_rules(platform)}
+    except Exception:
+        rules_by_no = {}
+
+    sdk_related = False
+    for f in batch:
+        no = str(f.get("no") or "")
+        title = str(f.get("title") or "")
+        req = str(f.get("requirement") or "")
+        ev_text = " ".join(str(x) for x in (f.get("evidence") or [])[:6])
+        if no.startswith(("5.1.3", "5.5.", "5.8.4")) or any(
+            k in (title + req) for k in ("SDK", "sdk", "第三方", "共享", "对外提供", "委托")
+        ):
+            sdk_related = True
+        r = rules_by_no.get(no)
+        if r is not None:
+            for t in getattr(r, "topic", []) or []:
+                _add_term(str(t))
+        blob = " ".join((title, req, ev_text))
+        for tok in re.findall(r"[\u4e00-\u9fff]{2,12}|[A-Za-z][A-Za-z0-9_.-]{2,30}", blob):
+            if tok not in ("我们", "用户", "收集", "使用", "信息", "个人", "检测", "要求", "说明", "未明示", "是否", "相关", "以及"):
+                _add_term(tok)
+        for kind, kws in judge_mod._INFO_TERMS.items():  # noqa: SLF001
+            if kind in blob or any(k in blob for k in kws):
+                _add_term(kind)
+                for k in kws[:4]:
+                    _add_term(k)
+
+    if sdk_related:
+        for k in ("第三方SDK", "第三方共享", "对外提供", "委托处理", "合作伙伴"):
+            _add_term(k)
+        try:
+            for sdk in judge_mod._detect_sdks(judge_mod._facts(pkg), platform):  # noqa: SLF001
+                _add_term(str(sdk.get("name") or "").split("（")[0].strip())
+                vendor = str(sdk.get("vendor") or "").split("/")[0].strip()
+                if vendor and vendor != "-":
+                    _add_term(vendor)
+        except Exception:
+            pass
+
+    norm_terms = [nt for nt in (_norm(t) for t in terms[:80]) if len(nt) >= 2]
+
+    # 按章节评分挑选完整段落/章节，最终按原文顺序拼接
+    outline = ("政策章节目录：" + "；".join(p.headings[:45])) if p.headings else ""
+    used = len(outline) + 120
+    selected_blocks: Dict[int, List[Tuple[int, str]]] = {}
+
+    def _add_block(sec_idx: int, sub_idx: int, block: str) -> bool:
+        nonlocal used
+        block = (block or "").strip()
+        if not block:
+            return False
+        existing = selected_blocks.setdefault(sec_idx, [])
+        if any(b == block or block in b for _, b in existing):
+            return False
+        cost = len(block) + 2
+        if used + cost > budget:
+            return False
+        existing.append((sub_idx, block))
+        used += cost
+        return True
+
+    # 1) 保留开头（发布信息/总则）与结尾（更新/生效日期、联系方式）的完整自然段
+    head_used = 0
+    for idx, para in enumerate(p.paragraphs[:8]):
+        if head_used + len(para) > 1000:
+            break
+        if _add_block(-1, idx, para):
+            head_used += len(para)
+    tail_used = 0
+    tail_start = max(0, len(p.paragraphs) - 3)
+    for idx in range(tail_start, len(p.paragraphs)):
+        para = p.paragraphs[idx]
+        if tail_used + len(para) > 800:
+            break
+        if _add_block(100000, idx, para):
+            tail_used += len(para)
+
+    # 2) 为每个章节算相关度分数
+    scored: List[Tuple[int, int, Any, List[str]]] = []
+    for s_idx, sec in enumerate(p.sections):
+        h = sec.heading or ""
+        body = sec.text or ""
+        norm_h = _norm(h)
+        norm_b = _norm(body)
+        score = 0
+        if h and _SPECIAL_HEADING_RE.search(h):
+            score += 3
+        for nt in norm_terms:
+            if nt in norm_h:
+                score += 6
+            elif nt in norm_b:
+                score += 1
+        if score > 0:
+            sec_paras = [x.strip() for x in body.splitlines() if x.strip()]
+            scored.append((score, s_idx, sec, sec_paras))
+
+    scored.sort(key=lambda item: (-item[0], item[1]))
+
+    # 3) 优先整章纳入（<= 2200 字），超长章节则仅纳入命中关键词的完整自然段
+    for _, s_idx, sec, sec_paras in scored:
+        if used >= budget - 100:
+            break
+        full_sec = ((sec.heading + "\n") if sec.heading else "") + sec.text.strip()
+        if len(full_sec) <= 2200 and full_sec.strip():
+            _add_block(s_idx, 0, full_sec)
+            continue
+        matched_idxs = []
+        for pi, para in enumerate(sec_paras):
+            np = _norm(para)
+            hits = sum(1 for nt in norm_terms if nt in np)
+            if hits > 0:
+                matched_idxs.append((hits, pi, para))
+        if not matched_idxs:
+            continue
+        # 标题先行，保证上下文完整
+        if sec.heading:
+            _add_block(s_idx, -1, sec.heading)
+        matched_idxs.sort(key=lambda item: (-item[0], item[1]))
+        chosen_pis = sorted(pi for _, pi, _ in matched_idxs[:8])
+        for pi in chosen_pis:
+            _add_block(s_idx, pi, sec_paras[pi])
+
+    ordered_parts: List[str] = []
+    if outline:
+        ordered_parts.append(outline)
+    for s_idx in sorted(selected_blocks.keys()):
+        for _, blk in sorted(selected_blocks[s_idx], key=lambda x: x[0]):
+            if blk not in ordered_parts:
+                ordered_parts.append(blk)
+
+    excerpt = "\n".join(ordered_parts).strip()
+    header = "（政策全文共 %d 字，以下为按本批检测项定位的完整章节与自然段摘录，共 %d 字）\n" % (
+        len(text), len(excerpt))
+    return header + excerpt
+
+
 def _user_prompt(pkg: Dict[str, Any], platform: str,
                  batch: List[Dict[str, Any]], policy_brief: str = "",
                  policy_text: str = "") -> str:
@@ -284,8 +476,9 @@ def _user_prompt(pkg: Dict[str, Any], platform: str,
     if policy_brief:
         head += ("【合规检测报告要求摘录】\n" + _clip(policy_brief, 1500) + "\n\n")
     if policy_text:
+        selected_policy = _select_policy_context(policy_text, pkg, platform, batch)
         head += (
-            "【隐私政策原文摘录】\n" + _clip(policy_text, 6000) + "\n\n"
+            "【隐私政策原文摘录】\n" + selected_policy + "\n\n"
             "这是被测对象的隐私政策正文。请把包内事实与政策表述交叉核对：政策声称"
             "不收集/不共享/未使用某类信息或某个第三方，而包内存在对应权限、敏感"
             "接口或 SDK 时，在 reason 里点名并把结论判为「待核实」，写清要抓什么包"
@@ -361,9 +554,9 @@ def _judge_batch(client, pkg, platform, batch, policy_brief="",
             conf = 0.0
         out[no] = {
             "conclusion": concl,
-            "reason": _clip(str(it.get("reason") or ""), 200),
-            "evidence": _clip(str(it.get("evidence") or ""), 200),
-            "advice": _clip(str(it.get("advice") or ""), 240),
+            "reason": _clip_sentence(str(it.get("reason") or ""), 320),
+            "evidence": _clip_sentence(str(it.get("evidence") or ""), 320),
+            "advice": _clip_sentence(str(it.get("advice") or ""), 360),
             "confidence": max(0.0, min(1.0, conf)),
             "by": "ai",
         }

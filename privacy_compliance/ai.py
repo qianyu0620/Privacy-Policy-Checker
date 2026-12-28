@@ -308,22 +308,31 @@ def _topic_terms(rule: Rule) -> List[str]:
     return terms[:14]
 
 
-def _policy_context(policy, rule: Rule, max_snips: int = 6) -> str:
-    """取该项最相关的政策原文片段。
+def _policy_context(policy, rule: Rule, max_snips: int = 5) -> str:
+    """取该项最相关的完整自然段/完整句子原文片段，避免中途断句。
 
-    命中太少时退化为「章节标题 + 全文开头」，保证模型至少看到政策框架，
-    不至于拿着空上下文硬猜。
+    命中太少时退化为「章节标题 + 句边界截断的全文开头」，保证模型至少看到政策框架。
     """
     terms = _topic_terms(rule)
     snips: List[str] = []
     seen = set()
     for t in terms:
-        for s in policy.find([t], window=140):
-            key = s[:40]
-            if key in seen:
-                continue
-            seen.add(key)
-            snips.append(s)
+        for s in policy.evidence([t], max_items=2, max_chars=900, prefer_section=True):
+            block = s.strip()
+            if len(block) > 900:
+                # 单段超长时按完整句切分，只取命中关键词的完整句子
+                sents = [x.strip() for x in re.split(r"(?<=[。；！？\n])", block) if x.strip()]
+                picked = [x for x in sents if t in x]
+                acc = ""
+                for x in (picked or sents):
+                    if acc and len(acc) + len(x) > 600:
+                        break
+                    acc += x
+                block = acc.strip() or _clip_sentence(block, 600)
+            key = block[:60]
+            if block and key not in seen:
+                seen.add(key)
+                snips.append(block)
             if len(snips) >= max_snips:
                 break
         if len(snips) >= max_snips:
@@ -342,7 +351,7 @@ def _policy_context(policy, rule: Rule, max_snips: int = 6) -> str:
     else:
         # 一条都没命中：给模型看政策开头，让它自己判断"是不是压根没写"
         lines.append("（未检索到与本题直接相关的段落，以下为政策开头供参考）")
-        lines.append(policy.full_text[:2500])
+        lines.append(_clip_sentence(policy.full_text, 2500))
     return "\n".join(lines)
 
 
@@ -391,7 +400,7 @@ def _user_prompt(policy, batch: List[Rule], sdk_brief: str = "",
     tail = (
         "\n\n请只返回一个 JSON 对象，格式严格如下（不要加解释文字、不要用 markdown 代码块）：\n"
         '{"items":[{"no":"检测项编号","conclusion":"符合|不符合|待核实",'
-        '"reason":"一句陈述句理由，20~120字","evidence":"政策原文摘录，不超过120字，没有就留空",'
+        '"reason":"一句陈述句理由，20~120字","evidence":"支撑结论的政策原文原句摘录（保持句子完整，勿用省略号截断），没有就留空",'
         '"advice":"不符合/待核实时的整改或实测建议；符合填无","confidence":0.8}]}\n'
         "items 必须覆盖上面的全部 %d 条，编号不能改、不能漏。" % len(batch)
     )
@@ -484,6 +493,41 @@ def _process_text(conclusion: str, reason: str) -> str:
 def _clip(s: str, n: int) -> str:
     s = (s or "").strip()
     return s if len(s) <= n else s[:n - 1] + "…"
+
+
+def _clip_sentence(s: str, n: int) -> str:
+    """按句末/子句边界安全截断，绝不从句子中间硬切断。"""
+    s = (s or "").strip()
+    if len(s) <= n:
+        return s
+    lo = max(n // 2, n - 120)
+    win = s[:n + 1]
+    for sep_group in (("。", "；", "！", "？", "\n"), ("，", "、", "：", ";", ",")):
+        idx = max((win.rfind(ch, lo) for ch in sep_group), default=-1)
+        if idx >= lo:
+            cut = s[:idx + 1].strip()
+            if sep_group[0] == "。":
+                return cut
+            return cut.rstrip("，、：;,") + "…"
+    return s[:n - 1].rstrip() + "…"
+
+
+def _anchor_evidence(policy, raw_ev: str) -> List[str]:
+    """将模型返回的原文摘录回锚定到政策原文中的完整自然段或章节。"""
+    cleaned = (raw_ev or "").strip().strip("“”\"'‘’ ")
+    if not cleaned:
+        return []
+    ev = policy.evidence([cleaned], max_items=1)
+    if ev:
+        return ev
+    # 若模型在引文中插入省略号或拼接了多句，拆成较长片段逐段回锚定
+    parts = [p.strip("“”\"'‘’ ") for p in re.split(r"(?:…|\.{3,}|\n|[。；])", cleaned)]
+    parts = sorted({p for p in parts if len(p) >= 8}, key=len, reverse=True)
+    for seg in parts:
+        ev = policy.evidence([seg], max_items=1) or policy.evidence([seg[:40]], max_items=1)
+        if ev:
+            return ev
+    return [_clip_sentence(cleaned, 1200)]
 
 
 # ---------------------------------------------------------------------------
@@ -592,9 +636,9 @@ def _judge_batch(client: DeepSeekClient, policy, batch: List[Rule],
         out[no] = {
             "conclusion": conclusion,
             "reason": reason,
-            "process": _clip(_process_text(conclusion, reason), 260),
+            "process": _clip_sentence(_process_text(conclusion, reason), 360),
             "advice": "无" if conclusion == CONFORM else (advice or ""),
-            "evidence": _clip(evidence, 160) if evidence else "",
+            "evidence": _clip_sentence(evidence, 1200) if evidence else "",
             "confidence": max(0.0, min(1.0, conf)),
         }
     missing = sorted(wanted - set(out))
@@ -818,11 +862,7 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
                                     (r.advice or "建议补充完善隐私政策相关说明。"))
         if conclusion == CONFORM:
             advice = "无"
-        ev = []
-        if item.get("evidence"):
-            raw_ev = str(item["evidence"]).strip()
-            ev = policy.evidence([raw_ev], max_items=1) or policy.evidence([raw_ev[:40]], max_items=1)
-            if not ev: ev = [raw_ev]
+        ev = _anchor_evidence(policy, str(item.get("evidence") or ""))
         if not ev and r.no in base_by_no:
             ev = list(base_by_no[r.no].evidence)[:2]
         out.append(Finding(

@@ -288,5 +288,58 @@ class TestFactsBlock(unittest.TestCase):
         self.assertIn("未检出", ai_judge._facts_block(pkg, "android"))
 
 
+class TestPolicyContextSelection(unittest.TestCase):
+    """长政策交叉核对不能再硬截前 6000 字。"""
+
+    def test_recalls_late_sdk_and_rights_sections_beyond_6000_chars(self):
+        filler_para = "本节说明通用业务规则与基础服务保障，我们遵循合法、正当、必要和诚信原则处理相关数据。"
+        filler = "\n".join(
+            ["二、业务功能说明\n" + (filler_para * 10)]
+            + [filler_para * 10 for _ in range(65)]
+        )
+        late_sdk = (
+            "\n五、第三方 SDK 清单与对外共享\n"
+            "我们接入了友盟统计（U-App）用于应用统计分析，以及高德定位用于网点查询与导航服务。"
+            "第三方服务商仅在授权范围内处理设备信息与位置信息。\n"
+            "六、您的权利与投诉渠道\n"
+            "您可通过应用内设置撤回授权或注销账号，也可通过客服邮箱 privacy@example.com 联系我们。\n"
+        )
+        long_policy = "一、引言\n欢迎使用示例银行客户端隐私政策。\n" + filler + late_sdk
+        self.assertGreater(len(long_policy), 25000)
+
+        pkg = dict(
+            PKG,
+            thirdParty=["com.umeng.analytics"],
+            packages=["com/amap/api/location"],
+        )
+        batch = [
+            {
+                "no": "5.1.3.3",
+                "title": "未告知所集成第三方SDK收集使用个人信息规则",
+                "requirement": "应明示第三方 SDK 名称、目的、收集的个人信息类型。",
+                "evidence": ["检出友盟统计（U-App）与高德定位 SDK"],
+            },
+            {
+                "no": "5.7.7.1",
+                "title": "地理位置信息专项检测",
+                "requirement": "应在授权后按最小必要原则收集位置信息。",
+                "evidence": ["声明 ACCESS_FINE_LOCATION"],
+            },
+        ]
+        prompt = ai_judge._user_prompt(pkg, "android", batch, policy_text=long_policy)
+        self.assertIn("友盟统计（U-App）", prompt)
+        self.assertIn("高德定位", prompt)
+        self.assertIn("政策全文共", prompt)
+        self.assertIn("完整章节与自然段摘录", prompt)
+        # 结尾联系邮箱也应保留
+        self.assertIn("privacy@example.com", prompt)
+
+    def test_clip_sentence_preserves_complete_sentence(self):
+        s = "第一句是完整的合规陈述。" + "第二句用于补充说明具体操作步骤和核验要求。" * 6
+        out = ai_judge._clip_sentence(s, 60)
+        self.assertTrue(out.endswith("。"), out)
+        self.assertNotIn("…", out)
+
+
 if __name__ == "__main__":
     unittest.main()

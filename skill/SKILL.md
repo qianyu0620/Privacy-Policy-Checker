@@ -249,8 +249,8 @@ python3 scripts/learn_from_reports.py --src "<报告目录>" [--dry]
 
 ## 项目位置
 
-- 仓库（发布源）：`dist/dsh-privacy-compliance`（`git` 仓库在这层，remote = github.com/qianyu0620/Privacy-Policy-Checker）；工作区根路径因机器而异，用 `$WORKSPACE/dist/dsh-privacy-compliance` 指代
-- DSH 插件（运行时）：`$WORKSPACE/dsh-privacy-compliance`，profile 用 `link:` 指过来
+- 唯一主仓库（发布源）：`Privacy-Policy-Checker`（`git` 仓库在这层，remote = github.com/qianyu0620/Privacy-Policy-Checker）；工作区根路径因机器而异，用 `$WORKSPACE/Privacy-Policy-Checker` 指代
+- DSH 插件（运行时垫片）：`$WORKSPACE/dsh-privacy-compliance`，profile 用 `link:` 指过来；通过 `python3 scripts/sync_runtime.py` 将共享代码/资源相对软链回主仓库，并仅复制 4 个身份绑定文件盖章为 `dsh-privacy-compliance`
 - 本地版导出的目录：`~/.privacy-compliance/out`（插件与本地版共用同一个）
 - 项目存档（自动保存）：`~/.privacy-compliance/projects.json`
 - 客户实体词典：`data/redact_private.json`（**不进仓库**，`.gitignore` 已排除）
