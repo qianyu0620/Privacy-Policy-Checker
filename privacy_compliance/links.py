@@ -18,7 +18,7 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
@@ -699,8 +699,11 @@ def probe_policy_links(
     timeout: int = 8,
     max_workers: int = 6,
     fetcher: Optional[Callable[[str], Dict]] = None,
+    progress: Optional[Callable[[int, int, str], None]] = None,
+    cancel_event=None,
 ) -> Dict:
     """提取并并发探测政策内链接，返回完整报告（含 raw text，对外展示请经 public_report）。"""
+    from .ai import AiCancelledError
     candidates = extract_policy_links(policy, sdk_text=sdk_text, artifact=artifact)
     total_found = len(candidates)
     limit = 20 if max_links is None else max(0, int(max_links))
@@ -709,6 +712,8 @@ def probe_policy_links(
     fn = fetcher or (lambda u: fetch_mod.probe_url(u, timeout=timeout))
 
     def _run_one(item: Dict) -> Dict:
+        if cancel_event is not None and cancel_event.is_set():
+            raise AiCancelledError("已取消外链核验")
         url = item["url"]
         if use_cache:
             cached = _cache_get(url)
@@ -737,8 +742,26 @@ def probe_policy_links(
     results: List[Dict] = []
     if targets:
         workers = max(1, min(int(max_workers or 6), len(targets)))
+        ordered: List[Optional[Dict]] = [None] * len(targets)
+        done = 0
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            results = list(pool.map(_run_one, targets))
+            fut_map = {pool.submit(_run_one, item): idx for idx, item in enumerate(targets)}
+            for fut in as_completed(fut_map):
+                idx = fut_map[fut]
+                if cancel_event is not None and cancel_event.is_set():
+                    for f in fut_map:
+                        f.cancel()
+                    raise AiCancelledError("已取消外链核验")
+                try:
+                    ordered[idx] = fut.result()
+                except AiCancelledError:
+                    for f in fut_map:
+                        f.cancel()
+                    raise
+                done += 1
+                if progress:
+                    progress(done, len(targets), "正在核验外链 (%d/%d)" % (done, len(targets)))
+        results = [x for x in ordered if x is not None]
 
     counts = {
         "totalFound": total_found,

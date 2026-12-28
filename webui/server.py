@@ -89,7 +89,7 @@ def _load_pkg_version():
                 return ver.strip()
     except Exception:
         pass
-    return "2.0.2-beta"
+    return "2.0.4-beta"
 
 
 VERSION = _load_pkg_version()
@@ -329,9 +329,70 @@ class Handler(BaseHTTPRequestHandler):
         return self._error("未知接口：" + path, 404)
 
     # -- 具体处理 --------------------------------------------------------
+    def _wants_ndjson(self):
+        if parse_qs(urlparse(self.path).query).get("stream") == ["1"]:
+            return True
+        return "application/x-ndjson" in (self.headers.get("Accept") or "").lower()
+
+    def _run_ndjson_stream(self, fn):
+        """以 HTTP/1.1 chunked NDJSON 推送实时进度，客户端断开时置位 cancel_event。"""
+        cancel_event = threading.Event()
+        write_lock = threading.Lock()
+        closed = False
+
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+        def _send_event(obj):
+            nonlocal closed
+            with write_lock:
+                if closed:
+                    return
+                try:
+                    line = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+                    self.wfile.write(("%x\r\n" % len(line)).encode("ascii") + line + b"\r\n")
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    closed = True
+                    cancel_event.set()
+
+        def _progress(evt):
+            _send_event({"type": "progress", **(evt or {})})
+
+        try:
+            result = fn(_progress, cancel_event)
+            _send_event({"type": "result", "data": result})
+        except (ValueError, FileNotFoundError) as exc:
+            _send_event({"type": "result", "data": {"ok": False, "code": "bad-request", "error": str(exc)}})
+        except Exception:
+            _send_event({
+                "type": "result",
+                "data": {"ok": False, "code": "internal", "error": "服务端异常",
+                         "detail": traceback.format_exc()[-1000:]},
+            })
+        finally:
+            with write_lock:
+                if not closed:
+                    try:
+                        self.wfile.write(b"0\r\n\r\n")
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        closed = True
+                if closed:
+                    self.close_connection = True
+
     def _handle_command(self, command, req):
         if command == "upload":
             return self._handle_upload(req)
+        if command == "analyze" and self._wants_ndjson():
+            return self._run_ndjson_stream(
+                lambda cb, ev: privacy_cli.cmd_analyze(req, progress_cb=cb, cancel_event=ev)
+            )
         if command == "export":
             # 导出目录由服务端决定，前端传什么都不算数——避免写到任意路径
             req["outDir"] = OUT_DIR
@@ -403,6 +464,10 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": False, "code": "beta-disabled", "enabled": False,
                 "error": "Beta 包解析未开启，请在设置里打开「Beta 包解析」开关",
             }, 404)
+        if self._wants_ndjson():
+            return self._run_ndjson_stream(
+                lambda cb, ev: privacy_cli.cmd_artifact_ai(req, progress_cb=cb, cancel_event=ev)
+            )
         try:
             result = privacy_cli.cmd_artifact_ai(req)
         except ValueError as exc:
@@ -502,6 +567,10 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": False, "code": "too-large",
                 "error": "安装包超过 %dMB 上限，已拒绝解析" % (ARTIFACT_MAX_BYTES // 1048576),
             }, 413)
+        if self._wants_ndjson():
+            return self._run_ndjson_stream(
+                lambda cb, ev: privacy_cli.cmd_artifact_parse(req, raw=data, progress_cb=cb, cancel_event=ev)
+            )
         try:
             result = privacy_cli.cmd_artifact_parse(req, raw=data)
         except ValueError as exc:

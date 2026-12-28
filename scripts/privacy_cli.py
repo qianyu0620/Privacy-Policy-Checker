@@ -157,11 +157,42 @@ def _policy_summary(p):
 # analyze
 # ---------------------------------------------------------------------------
 
-def cmd_analyze(req):
+def _emit_stderr_progress(evt):
+    """通过 stderr 输出结构化进度行，不污染 stdout 的 JSON 结果。"""
+    try:
+        sys.stderr.write("@@PROGRESS@@" + json.dumps(evt, ensure_ascii=False) + "\n")
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
+def cmd_analyze(req, progress_cb=None, cancel_event=None):
+    from privacy_compliance.ai import AiCancelledError
+
+    def _prog(phase, done, total, pct, text):
+        if cancel_event is not None and cancel_event.is_set():
+            raise AiCancelledError("已取消检测")
+        if progress_cb is not None:
+            try:
+                progress_cb({
+                    "phase": phase,
+                    "done": int(done),
+                    "total": int(total),
+                    "percent": int(max(0, min(99, pct))),
+                    "text": str(text or ""),
+                })
+            except Exception:
+                pass
+
     platform = req.get("platform") or "weixin"
-    policy = _policy_from_request(req)
-    rules = engine_mod.load_rules(platform)
-    rules_by_no = {r.no: r for r in rules}
+    try:
+        _prog("policy", 0, 1, 2, "正在读取隐私政策与规则库…")
+        policy = _policy_from_request(req)
+        rules = engine_mod.load_rules(platform)
+        rules_by_no = {r.no: r for r in rules}
+        _prog("policy", 1, 1, 6, "已读取政策原文（%d 字），正在执行规则初判…" % policy.n_chars)
+    except AiCancelledError:
+        return {"ok": False, "code": "cancelled", "cancelled": True, "error": "已取消检测"}
 
     # 第三方 SDK 清单：操作者贴进来（或由 fetch_url 抓回来）的清单，作为 AI 研判的上下文，
     # 并在规则层逐个核对隐私政策有没有提到。
@@ -232,6 +263,10 @@ def cmd_analyze(req):
     # 1) 规则引擎初判（纯本地，瞬时）
     findings = engine_mod.analyze(policy, platform, standard)
     ai_meta = {"used": False, "reason": ""}
+    try:
+        _prog("rule", 1, 1, 12, "本机规则初判完成（%d 项）" % len(rules))
+    except AiCancelledError:
+        return {"ok": False, "code": "cancelled", "cancelled": True, "error": "已取消检测"}
 
     # 1.5) 可选主动联网探测政策内含 SDK / 应用链接（后端默认关闭，保证离线单测零联网）
     links_report = None
@@ -241,13 +276,20 @@ def cmd_analyze(req):
         links_report = req.get("linksReport")
     elif req.get("probeLinks"):
         try:
+            _prog("links", 0, 1, 14, "正在提取并联网核验政策内 SDK/应用链接…")
             links_report = links_mod.probe_policy_links(
                 policy,
                 sdk_text=sdk_text,
                 artifact=artifact,
                 max_links=int(req.get("maxLinks") or 20),
                 timeout=int(req.get("linkTimeout") or 8),
+                progress=(lambda d, t, m: _prog(
+                    "links", d, t, 14 + (18 * d / max(1, t)), m
+                )) if progress_cb else None,
+                cancel_event=cancel_event,
             )
+        except AiCancelledError:
+            return {"ok": False, "code": "cancelled", "cancelled": True, "error": "已取消检测"}
         except Exception as exc:
             _log("[analyze] 链接核验失败：", exc)
             links_report = None
@@ -263,11 +305,15 @@ def cmd_analyze(req):
             ai_meta = {"used": False, "reason": "未提供 API Key，已仅使用规则引擎"}
         else:
             try:
-                from privacy_compliance.ai import (adjudicate,
-                                                   resolve_model)  # 延迟导入：没装/没配也能跑纯规则
+                from privacy_compliance.ai import (
+                    adjudicate,
+                    last_usage_summary,
+                    resolve_model,
+                )  # 延迟导入：没装/没配也能跑纯规则
                 # 模型名不再硬绑某个具体模型：用户填什么用什么，没填才按
                 # baseUrl 退回该服务商的快速档（providers.py）。
                 used_model = resolve_model(used_base, req.get("model") or "")
+                _prog("ai", 0, 1, 34, "正在调用 AI 语义研判（%s）…" % (used_model or used_base))
                 findings = adjudicate(
                     policy, rules, base_findings=findings, api_key=api_key,
                     base_url=used_base,
@@ -281,6 +327,10 @@ def cmd_analyze(req):
                     sdk_brief=sdk_brief,
                     package_brief=package_brief,
                     links_brief=links_brief,
+                    progress=(lambda d, t, m: _prog(
+                        "ai", d, t, 34 + (59 * d / max(1, t)), "AI 语义研判：" + m
+                    )) if progress_cb else None,
+                    cancel_event=cancel_event,
                 )
                 # adjudicate() 内部对失败的批次是静默降级的，所以这里必须按 note 实际
                 # 统计「有多少项真是模型给的」，否则 Key 无效时会谎报"AI 已生效"。
@@ -290,6 +340,7 @@ def cmd_analyze(req):
                 n_ai = sum(1 for f in findings if _is_ai_note(f.note))
                 n_fb = len(findings) - n_ai
                 failed_batches = last_failed_batches()
+                usage = last_usage_summary()
                 if n_ai == 0:
                     hint = (failed_batches[0] if failed_batches else
                             "模型未返回任何可用结论")
@@ -306,6 +357,12 @@ def cmd_analyze(req):
                                           % n_fb) if n_fb else "",
                                "model": used_model,
                                "aiCount": n_ai, "fallbackCount": n_fb}
+                if usage and usage.get("requests"):
+                    ai_meta["usage"] = usage
+                    if "elapsedMs" in usage:
+                        ai_meta["elapsedMs"] = usage["elapsedMs"]
+            except AiCancelledError:
+                return {"ok": False, "code": "cancelled", "cancelled": True, "error": "已取消检测"}
             except Exception as exc:  # AI 挂了不能毁掉整次分析
                 ai_meta = {"used": False,
                            "reason": "AI 研判失败，已降级为规则引擎结果：" + str(exc)[:300]}
@@ -408,6 +465,10 @@ def cmd_analyze(req):
         if lk:
             rows[-1]["linkChecks"] = lk
 
+    try:
+        _prog("assemble", 1, 1, 97, "正在汇总证据与待办清单…")
+    except AiCancelledError:
+        return {"ok": False, "code": "cancelled", "cancelled": True, "error": "已取消检测"}
     worklist = assist.build_worklist(rules, findings)
     return {
         "ok": True,
@@ -543,21 +604,33 @@ def _safe(name):
 # beta 包解析
 # ---------------------------------------------------------------------------
 
-def cmd_artifact_parse(req, raw=None):
-    """解析安装包，返回事实 + 规则映射（Beta）。
+def cmd_artifact_parse(req, raw=None, progress_cb=None, cancel_event=None):
+    """解析安装包，返回事实 + 规则映射（Beta）。"""
+    from privacy_compliance.ai import AiCancelledError
 
-    入参三选一：path（本地路径）、dataBase64（前端上传）、raw（调用方已经把
-    字节读进内存 —— 流式上传的 parse-stream 通路走这条）。base64 与 raw 都只在
-    内存里解析，不落临时文件 —— 安装包可能含未公开的业务包名，落盘就等于在
-    磁盘上留了份副本。
+    def _prog(phase, done, total, pct, text):
+        if cancel_event is not None and cancel_event.is_set():
+            raise AiCancelledError("已取消解析")
+        if progress_cb is not None:
+            try:
+                progress_cb({
+                    "phase": phase,
+                    "done": int(done),
+                    "total": int(total),
+                    "percent": int(max(0, min(99, pct))),
+                    "text": str(text or ""),
+                })
+            except Exception:
+                pass
 
-    第三个可选入参 policy（政策正文）：给了就做交叉核对 —— 包里检出某个 SDK、
-    政策里搜不到它的名字，「未告知所集成第三方SDK」这类结论才有方向性。
-    不给只出事实清单，方向一律「需实测」。
-    """
     import base64
     from beta_package_analysis.api import parse_bytes, parse_file
     from beta_package_analysis import judge
+
+    try:
+        _prog("unpack", 0, 1, 15, "正在解析安装包结构与静态事实…")
+    except AiCancelledError:
+        return {"ok": False, "code": "cancelled", "cancelled": True, "error": "已取消解析"}
 
     name = (req.get("name") or "").strip()
     if raw is not None:
@@ -619,12 +692,23 @@ def cmd_artifact_parse(req, raw=None):
         result["judgeStats"] = {"total": 0, "hit": 0, "error": str(exc)[:200]}
         result["judgeError"] = str(exc)[:300]
 
+    try:
+        _prog("judge", 1, 1, 28, "静态规则映射完成（命中 %d 项线索）" % len(result.get("findings") or []))
+    except AiCancelledError:
+        return {"ok": False, "code": "cancelled", "cancelled": True, "error": "已取消解析"}
+
     # 可选：让模型基于包内事实逐条研判。
     # 静态证据只能证明「有这个能力」，判不了「实际这么干」；但报告里要写的是
     # 符合/不符合。这一层的价值是把多条事实合成一个可签字的判断，
     # 代价是可能编造 —— 所以它输出的只是「建议」，且必须引用具体事实。
     if req.get("useAi"):
-        result["ai"] = _artifact_ai(result, platform, req, policy_text=policy, policy_obj=policy_obj)
+        try:
+            result["ai"] = _artifact_ai(
+                result, platform, req, policy_text=policy, policy_obj=policy_obj,
+                progress_cb=progress_cb, cancel_event=cancel_event,
+            )
+        except AiCancelledError:
+            return {"ok": False, "code": "cancelled", "cancelled": True, "error": "已取消解析"}
     elif req.get("policy") or req.get("policyBase64"):
         # 没开 AI 但给了政策：登记一下，后面「分析」那一步补跑 AI 时要用它
         result["policyForAi"] = policy
@@ -632,7 +716,8 @@ def cmd_artifact_parse(req, raw=None):
     return {"ok": True, **result}
 
 
-def _artifact_ai(result, platform, req, policy_text="", policy_obj=None):
+def _artifact_ai(result, platform, req, policy_text="", policy_obj=None,
+                 progress_cb=None, cancel_event=None):
     """跑 AI 研判并把结果合并进 findings。任何失败都如实返回，不假装成功。
 
     `policy_text` 由调用方传**已解出的政策正文**：政策在前端可能以 docx 的
@@ -642,8 +727,23 @@ def _artifact_ai(result, platform, req, policy_text="", policy_obj=None):
     """
     from beta_package_analysis import ai_judge
     from privacy_compliance import engine as engine_mod
-    from privacy_compliance.ai import resolve_model
+    from privacy_compliance.ai import AiCancelledError, resolve_model
     from privacy_compliance.providers import is_keyless_base_url
+
+    def _prog(phase, done, total, pct, text):
+        if cancel_event is not None and cancel_event.is_set():
+            raise AiCancelledError("已取消解析")
+        if progress_cb is not None:
+            try:
+                progress_cb({
+                    "phase": phase,
+                    "done": int(done),
+                    "total": int(total),
+                    "percent": int(max(0, min(99, pct))),
+                    "text": str(text or ""),
+                })
+            except Exception:
+                pass
 
     api_key = (req.get("apiKey") or "").strip()
     base_url = (req.get("baseUrl") or "https://api.deepseek.com").strip()
@@ -667,19 +767,27 @@ def _artifact_ai(result, platform, req, policy_text="", policy_obj=None):
                 p_obj.hyperlinks = _sanitize_hyperlinks(req.get("hyperlinks") or req.get("policyHyperlinks"))
             else:
                 p_obj = None
+            _prog("links", 0, 1, 30, "正在联网核验政策与包内入口链接…")
             links_report = links_mod.probe_policy_links(
                 p_obj,
                 sdk_text=(req.get("sdkText") or ""),
                 artifact=result,
                 max_links=int(req.get("maxLinks") or 20),
                 timeout=int(req.get("linkTimeout") or 8),
+                progress=(lambda d, t, m: _prog(
+                    "links", d, t, 30 + (15 * d / max(1, t)), m
+                )) if progress_cb else None,
+                cancel_event=cancel_event,
             )
             links_brief = links_mod.format_links_brief(links_report)
             links_pub = links_mod.public_report(links_report)
+        except AiCancelledError:
+            raise
         except Exception as exc:  # noqa: BLE001
             _log("[artifact] 链接核验失败：", exc)
     try:
         rules_by_no = {r.no: r for r in engine_mod.load_rules(platform)}
+        _prog("ai", 0, 1, 46, "正在调用包侧 AI 研判（%s）…" % (model or base_url))
         ai_judge.adjudicate(
             result, platform, findings, rules_by_no,
             api_key=api_key,
@@ -692,6 +800,10 @@ def _artifact_ai(result, platform, req, policy_text="", policy_obj=None):
             # 送 AI 的条数上限：面板里默认 60 条够用了（弱证据项注定待核实），
             # 但用户显式要求全量研判时不该被悄悄截掉。
             max_findings=int(req.get("maxFindings") or 60),
+            progress=(lambda d, t, m: _prog(
+                "ai", d, t, 46 + (49 * d / max(1, t)), "包侧 AI 研判：" + m
+            )) if progress_cb else None,
+            cancel_event=cancel_event,
         )
         stats = ai_judge.summarize(findings)
         result["findings"] = findings
@@ -699,6 +811,8 @@ def _artifact_ai(result, platform, req, policy_text="", policy_obj=None):
         if links_pub:
             out["links"] = links_pub
         return out
+    except AiCancelledError:
+        raise
     except Exception as exc:  # noqa: BLE001 - 降级必须如实上报
         _log("[artifact] ai judge failed:", exc)
         for f in findings:
@@ -706,7 +820,7 @@ def _artifact_ai(result, platform, req, policy_text="", policy_obj=None):
         return {"used": False, "model": model, "reason": "AI 研判失败：%s" % str(exc)[:200]}
 
 
-def cmd_artifact_ai(req):
+def cmd_artifact_ai(req, progress_cb=None, cancel_event=None):
     """对「已解析的安装包」补跑 AI 研判 —— 让政策与包的先后顺序不再有影响。
 
     之前只有解析那一次机会：先解析包、后导入政策，就再也无法把两者交叉
@@ -714,6 +828,7 @@ def cmd_artifact_ai(req):
     入参：artifact（cmd_artifact_parse 的返回，原样回传）+ 政策（policy 或
     policyBase64/policyName）+ apiKey/baseUrl/model/standard/reportStandard。
     """
+    from privacy_compliance.ai import AiCancelledError
     artifact = req.get("artifact") if isinstance(req.get("artifact"), dict) else None
     if not artifact:
         raise ValueError("缺少 artifact（先解析安装包，再把解析结果传回来）")
@@ -751,7 +866,13 @@ def cmd_artifact_ai(req):
                     result["findings"] = re_evaluated
         except Exception as exc:  # noqa: BLE001
             _log("[artifact/ai] 重新执行静态交叉核对失败：", exc)
-    ai = _artifact_ai(result, platform, req, policy_text=policy, policy_obj=policy_obj)
+    try:
+        ai = _artifact_ai(
+            result, platform, req, policy_text=policy, policy_obj=policy_obj,
+            progress_cb=progress_cb, cancel_event=cancel_event,
+        )
+    except AiCancelledError:
+        return {"ok": False, "code": "cancelled", "cancelled": True, "error": "已取消解析"}
     if policy_error:
         ai["policyError"] = policy_error
     if policy:
@@ -1115,7 +1236,12 @@ def main(argv=None):
     except Exception as exc:
         return _fail("请求 JSON 解析失败：" + str(exc), code="bad-request")
     try:
-        result = COMMANDS[args.command](req)
+        stream_prog = bool(req.pop("_streamProgress", False))
+        fn = COMMANDS[args.command]
+        if stream_prog and args.command in ("analyze", "artifact_parse", "artifact_ai"):
+            result = fn(req, progress_cb=_emit_stderr_progress)
+        else:
+            result = fn(req)
         _emit(result)
         return 0
     except FileNotFoundError as exc:

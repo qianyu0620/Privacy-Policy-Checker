@@ -143,47 +143,176 @@ const state = {
     return data;
   }
 
+  async function readResponseStreamOrJson(res, onProgress) {
+    const ctype = (
+      res && res.headers && typeof res.headers.get === "function"
+        ? (res.headers.get("content-type") || "")
+        : ""
+    ).toLowerCase();
+    let finalData = null;
+    const handleLine = (raw) => {
+      const line = raw.trim();
+      if (!line) return;
+      let msg;
+      try { msg = JSON.parse(line); } catch (err) { return; }
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "progress" && onProgress) onProgress(msg);
+      else if (msg.type === "result") finalData = msg.data;
+      else if (msg.type === "error") finalData = msg.data || { ok: false, error: msg.error || "请求失败" };
+    };
+    if (ctype.includes("application/x-ndjson")) {
+      if (res.body && typeof res.body.getReader === "function" && typeof TextDecoder === "function") {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buf = "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const lines = buf.split("\n");
+          buf = lines.pop() || "";
+          for (const line of lines) handleLine(line);
+        }
+        buf += decoder.decode();
+        if (buf.trim()) handleLine(buf);
+        return finalData || { ok: false, error: "流式响应未返回结果" };
+      }
+      if (typeof res.text === "function") {
+        const raw = await res.text();
+        for (const line of raw.split("\n")) handleLine(line);
+        return finalData || { ok: false, error: "流式响应未返回结果" };
+      }
+    }
+    return await res.json();
+  }
+
+  async function postJsonStream(path, body, { timeoutMs = 900000, onProgress = null, externalCtrl = null } = {}) {
+    const ctrl = externalCtrl || (timeoutMs && typeof AbortController === "function" ? new AbortController() : null);
+    const timer = (ctrl && timeoutMs) ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    const url = API + path;
+    let res;
+    try {
+      res = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Accept": "application/x-ndjson, application/json",
+        },
+        body: JSON.stringify(body || {}),
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      return await readResponseStreamOrJson(res, onProgress);
+    } catch (err) {
+      if (ctrl && ctrl._userCancelled) {
+        const cancelErr = new Error("已取消");
+        cancelErr.cancelled = true;
+        throw cancelErr;
+      }
+      if (err && err.name === "AbortError") {
+        throw new Error("请求超时（已等待 " + Math.round(timeoutMs / 1000) + " 秒）。AI 研判项多时会较慢，可减少检测项或稍后重试。");
+      }
+      if (err && err.message && err.message.includes("JSON")) {
+        throw new Error("服务端返回非 JSON（HTTP " + (res ? res.status : "?") + "）");
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  function createProgressUi(prefix, ctrl) {
+    const wrap = $(prefix + "Prog");
+    const txtEl = $(prefix + "ProgText");
+    const pctEl = $(prefix + "ProgPct");
+    const barEl = $(prefix + "ProgBar");
+    const cancelBtn = $("btnCancel" + prefix.charAt(0).toUpperCase() + prefix.slice(1));
+    const startedAt = Date.now();
+    let curPct = 0;
+    let curText = "准备中…";
+    const render = () => {
+      const secs = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+      if (txtEl) txtEl.textContent = curText;
+      if (pctEl) pctEl.textContent = Math.round(curPct) + "%" + (secs > 0 ? " · " + secs + "s" : "");
+      if (barEl) barEl.style.width = Math.max(0, Math.min(100, curPct)) + "%";
+    };
+    if (wrap && wrap.classList) wrap.classList.remove("hidden");
+    render();
+    const tick = typeof setInterval === "function" ? setInterval(render, 1000) : null;
+    if (cancelBtn) {
+      cancelBtn.disabled = false;
+      cancelBtn.onclick = () => {
+        cancelBtn.disabled = true;
+        curText = "正在取消…";
+        render();
+        if (ctrl) {
+          ctrl._userCancelled = true;
+          try { ctrl.abort(); } catch (err) {}
+        }
+      };
+    }
+    return {
+      update(pct, text) {
+        if (typeof pct === "number" && Number.isFinite(pct)) {
+          curPct = Math.max(curPct, Math.min(99, pct));
+        }
+        if (text) curText = String(text);
+        render();
+      },
+      finish() {
+        if (tick !== null && typeof clearInterval === "function") clearInterval(tick);
+        if (cancelBtn) cancelBtn.onclick = null;
+        if (wrap && wrap.classList) wrap.classList.add("hidden");
+        if (barEl) barEl.style.width = "0%";
+      },
+    };
+  }
+
   // 安装包走原始字节流：帧格式 = 4 字节大端选项长度 + 选项 JSON + 文件字节。
   // 不用 base64 的原因：169MB 的银行 APK base64 后 226MB，readAsDataURL + JSON.stringify
   // 会在渲染进程里先放两份字符串，再撞上服务端请求体上限；Blob 让浏览器直接从磁盘流式读取，
   // 服务端也只是管道转发，全程不占内存、不落盘。
-  async function postArtifactStream(file, options, timeoutMs) {
+  async function postArtifactStream(file, options, timeoutMs, streamOpts = {}) {
     const optBytes = new TextEncoder().encode(JSON.stringify(options || {}));
     const head = new Uint8Array(4);
     new DataView(head.buffer).setUint32(0, optBytes.length, false);
     const body = new Blob([head, optBytes, file], { type: "application/octet-stream" });
-    const ctrl = timeoutMs ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    const ctrl = streamOpts.externalCtrl || (timeoutMs && typeof AbortController === "function" ? new AbortController() : null);
+    const timer = (ctrl && timeoutMs) ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    const onProgress = streamOpts.onProgress || null;
     let res;
     try {
       res = await fetch(API + "/artifact/parse-stream?name=" + encodeURIComponent(file.name), {
         method: "POST",
-        headers: { "Content-Type": "application/octet-stream" },
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "Accept": "application/x-ndjson, application/json",
+        },
         body,
         signal: ctrl ? ctrl.signal : undefined,
       });
+      return await readResponseStreamOrJson(res, onProgress);
     } catch (err) {
+      if (ctrl && ctrl._userCancelled) {
+        const cancelErr = new Error("已取消");
+        cancelErr.cancelled = true;
+        throw cancelErr;
+      }
       if (err && err.name === "AbortError") {
         throw new Error("解析超时（已等待 " + Math.round(timeoutMs / 1000) + " 秒）。大包解压与 AI 研判都较慢，可稍后重试。");
+      }
+      if (err && err.message && err.message.includes("JSON")) {
+        const hint = res && res.status === 413
+          ? "安装包超过服务端上限，已拒绝解析。"
+          : res && res.status === 400
+            ? "上传不完整或请求格式不对，请重新选择安装包再解析。"
+            : "服务端返回了无法识别的内容。";
+        throw new Error(hint + "（HTTP " + (res ? res.status : "?") + "）");
       }
       throw new Error("上传失败：" + (err && err.message ? err.message : "网络错误") +
         "。请确认 DSH 面板服务在线后重试。");
     } finally {
       if (timer) clearTimeout(timer);
     }
-    let data;
-    try { data = await res.json(); }
-    catch (err) {
-      // 请求体没传完连接就断了时，DSH 的 HTTP 层会直接回一个空正文的 400，
-      // 这里翻成人话，别让用户对着"非 JSON"发呆。
-      const hint = res.status === 413
-        ? "安装包超过服务端上限，已拒绝解析。"
-        : res.status === 400
-          ? "上传不完整或请求格式不对，请重新选择安装包再解析。"
-          : "服务端返回了无法识别的内容。";
-      throw new Error(hint + "（HTTP " + res.status + "）");
-    }
-    return data;
   }
 
 
@@ -244,10 +373,24 @@ const state = {
     }
   }
 
+  function cancelPendingSave() {
+    if (state.saveTimer) {
+      clearTimeout(state.saveTimer);
+      state.saveTimer = null;
+    }
+  }
+
+  async function flushPendingSave(reason) {
+    if (state.saveTimer) {
+      cancelPendingSave();
+      await flushSave(reason);
+    }
+  }
+
   /** 防抖：输入后 AUTOSAVE_MS 落盘一次。 */
   function scheduleSave(reason) {
     if (["file", "form", "sdk"].includes(reason)) invalidateReview();
-    if (state.saveTimer) clearTimeout(state.saveTimer);
+    cancelPendingSave();
     setSaveFlag("待保存…", "busy");
     state.saveTimer = setTimeout(() => {
       state.saveTimer = null;
@@ -275,6 +418,7 @@ const state = {
 
   let viewGeneration = 0, reviewRevision = 0, overridePlatform = "";
   function applyProject(p) {
+    cancelPendingSave();
     ++viewGeneration; ++state.saveSeq; invalidateReview(); overridePlatform = p.platform || "weixin";
     state.project = { id: p.id, name: p.name || "" };
     $("projectName").value = p.name || "";
@@ -309,6 +453,7 @@ const state = {
   }
 
   function newProject() {
+    cancelPendingSave();
     ++viewGeneration; ++state.saveSeq; invalidateReview(); overridePlatform = "";
     state.project = { id: "", name: "" };
     state.result = null;
@@ -340,6 +485,7 @@ const state = {
   }
 
   async function openDrawer() {
+    await flushPendingSave("drawer");
     $("drawer").classList.remove("hidden");
     $("mask").classList.remove("hidden");
     await loadProjects();
@@ -395,6 +541,7 @@ const state = {
     open.onclick = async (e) => {
       e.stopPropagation();
       try {
+        await flushPendingSave("switch-project");
         const r = await getJson("/projects?id=" + encodeURIComponent(p.id));
         if (!r.ok) throw new Error(r.error || "读取失败");
         applyProject(r.project);
@@ -622,6 +769,8 @@ const state = {
     }
     $("btnBetaParse").disabled = true;
     hint.textContent = "正在上传并解析…";
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    const prog = createProgressUi("beta", ctrl);
     try {
       // 带上当前平台口径与政策正文：口径一致才能对上规则库，
       // 政策原文能让「包里检出、政策没提」的 SDK 直接给出方向。
@@ -650,7 +799,15 @@ const state = {
       } else if (state.policy && Array.isArray(state.policy.hyperlinks) && state.policy.hyperlinks.length) {
         opts.hyperlinks = state.policy.hyperlinks;
       }
-      const res = await postArtifactStream(file, opts, 630000);
+      const res = await postArtifactStream(file, opts, 630000, {
+        externalCtrl: ctrl,
+        onProgress: (evt) => prog.update(evt.percent, evt.text),
+      });
+      if (res && (res.cancelled || res.code === "cancelled")) {
+        hint.className = "mini";
+        hint.textContent = "已取消解析";
+        return;
+      }
       if (res && res.ok === false) {
         hint.className = "mini bad";
         hint.textContent = (res.code === "beta-disabled" ? "Beta 未开启：" : "解析失败：") + (res.error || "未知错误");
@@ -699,9 +856,15 @@ const state = {
         hint.textContent += " · 未提供隐私政策，仅输出包内证据（先导入隐私政策再解析，AI 才能做政策×包内交叉核对）";
       }
     } catch (err) {
+      if (err && err.cancelled) {
+        hint.className = "mini";
+        hint.textContent = "已取消解析";
+        return;
+      }
       hint.className = "mini bad";
       hint.textContent = "解析失败：" + err.message;
     } finally {
+      prog.finish();
       $("btnBetaParse").disabled = false;
     }
   }
@@ -1086,10 +1249,14 @@ const state = {
 
     // 政策与安装包的先后顺序不该影响交叉核对：先解析包、后导入政策时，包侧 AI
     // 当时没有政策可对照，这里用现有政策补跑一次（不必重新上传安装包）。
-    if (state.artifact && payload.useAi && !state.artifact.crossChecked) {
+    const analyzeCtrl = typeof AbortController === "function" ? new AbortController() : null;
+    const prog = createProgressUi("analyze", analyzeCtrl);
+    const needCrossRefresh = Boolean(state.artifact && payload.useAi && !state.artifact.crossChecked);
+    if (needCrossRefresh) {
       try {
         $("analyzeNote").textContent = "正在用隐私政策补跑包侧 AI 研判…";
-        const refreshed = await postJson("/artifact/ai", {
+        prog.update(5, "正在用隐私政策补跑包侧 AI 研判…");
+        const refreshed = await postJsonStream("/artifact/ai", {
           artifact: state.artifact,
           platform: payload.platform,
           standard: payload.standard,
@@ -1102,7 +1269,22 @@ const state = {
           apiKey: payload.apiKey,
           baseUrl: payload.baseUrl,
           model: payload.model,
-        }, 600000);
+        }, {
+          timeoutMs: 600000,
+          externalCtrl: analyzeCtrl,
+          onProgress: (evt) => {
+            const p = typeof evt.percent === "number" ? 5 + evt.percent * 0.3 : 15;
+            prog.update(p, evt.text || "正在补跑包侧 AI 研判…");
+          },
+        });
+        if (refreshed && (refreshed.cancelled || refreshed.code === "cancelled")) {
+          $("analyzeNote").textContent = "已取消本次检测";
+          toast("已取消检测");
+          prog.finish();
+          state.busy = "";
+          $("btnAnalyze").disabled = false;
+          return;
+        }
         if (refreshed && refreshed.ok !== false && refreshed.findings) {
           state.artifact = Object.assign({}, state.artifact, {
             findings: refreshed.findings,
@@ -1118,14 +1300,35 @@ const state = {
           paintBetaResult(state.artifact);
         }
       } catch (err) {
+        if (err && err.cancelled) {
+          $("analyzeNote").textContent = "已取消本次检测";
+          toast("已取消检测");
+          prog.finish();
+          state.busy = "";
+          $("btnAnalyze").disabled = false;
+          return;
+        }
         // 补跑失败不阻断政策侧检测：包侧证据仍然原样参与交叉核对。
         console.warn("[privacy] 包侧 AI 补跑失败：", err);
       }
     }
 
     try {
-      const res = await postJson("/analyze", payload);
+      const res = await postJsonStream("/analyze", payload, {
+        timeoutMs: 900000,
+        externalCtrl: analyzeCtrl,
+        onProgress: (evt) => {
+          const baseP = typeof evt.percent === "number" ? evt.percent : 20;
+          const mapped = needCrossRefresh ? 35 + baseP * 0.64 : baseP;
+          prog.update(mapped, evt.text || "研判中…");
+        },
+      });
       if (generation !== viewGeneration || project !== state.project) return;
+      if (res && (res.cancelled || res.code === "cancelled")) {
+        $("analyzeNote").textContent = "已取消本次检测";
+        toast("已取消检测");
+        return;
+      }
       if (overridePlatform && overridePlatform !== payload.platform && res.ok) state.overrides = {};
       if (res.ok) overridePlatform = payload.platform;
       if (res.ok === false || res.ok === undefined) {
@@ -1159,11 +1362,19 @@ const state = {
       $("cardExport").classList.remove("hidden");
       $("cardResult").scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (err) {
+      if (err && err.cancelled) {
+        $("analyzeNote").textContent = "已取消本次检测";
+        toast("已取消检测");
+        return;
+      }
       toast("检测失败：" + err.message, true);
     } finally {
+      prog.finish();
       state.busy = "";
       $("btnAnalyze").disabled = false;
-      $("analyzeNote").textContent = "";
+      if ($("analyzeNote").textContent !== "已取消本次检测") {
+        $("analyzeNote").textContent = "";
+      }
     }
   }
 
@@ -1213,8 +1424,11 @@ const state = {
     renderItems();
 
     const ai = res.ai || {};
+    const usage = ai.usage || {};
+    const usageNote = (usage.total_tokens ? " · 消耗 " + usage.total_tokens + " tokens" : "")
+      + (ai.elapsedMs ? " · " + (ai.elapsedMs / 1000).toFixed(1) + "s" : "");
     $("exportNote").textContent = ai.used
-      ? "AI 研判已启用（" + (ai.model || "") + "）" + (ai.reason ? " · " + ai.reason : "")
+      ? "AI 研判已启用（" + (ai.model || "") + "）" + usageNote + (ai.reason ? " · " + ai.reason : "")
       : "纯规则引擎" + (ai.reason ? " · " + ai.reason : "");
   }
 
@@ -1679,7 +1893,8 @@ const state = {
       state.exported = res;
       $("exportStatus").textContent = "已生成 · " + new Date().toLocaleTimeString();
       renderExportLinks();
-      scheduleSave("export");
+      cancelPendingSave();
+      await flushSave("export");
       toast("报告与汇总表已生成");
     } catch (err) {
       if (revision !== reviewRevision) return;

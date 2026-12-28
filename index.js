@@ -247,7 +247,48 @@ function runtimeConfig(input = {}) {
  * 跑一次 privacy_cli.py：请求 JSON 从 stdin 进，结果 JSON 从 stdout 出。
  * stdout 上的任何非 JSON 噪声都算故障——脚本约定日志只写 stderr。
  */
-function runCli(command, payload, cfg, { timeoutMs = 600000 } = {}) {
+function wantsNdjson(req) {
+  try {
+    const u = new URL(req.url ?? "/", "http://localhost");
+    if (u.searchParams.get("stream") === "1") return true;
+  } catch {}
+  return String(req.headers.accept || "").toLowerCase().includes("application/x-ndjson");
+}
+
+function attachStderrProgress(child, onProgress, errChunks) {
+  let rem = "";
+  child.stderr.on("data", (chunk) => {
+    const s = rem + chunk.toString("utf8");
+    const lines = s.split("\n");
+    rem = lines.pop() || "";
+    for (const line of lines) {
+      if (line.startsWith("@@PROGRESS@@")) {
+        if (onProgress) {
+          try {
+            const evt = JSON.parse(line.slice(12));
+            onProgress(evt);
+          } catch {}
+        }
+      } else if (line) {
+        errChunks.push(Buffer.from(line + "\n", "utf8"));
+      }
+    }
+  });
+  return () => {
+    if (rem) {
+      if (rem.startsWith("@@PROGRESS@@")) {
+        if (onProgress) {
+          try { onProgress(JSON.parse(rem.slice(12))); } catch {}
+        }
+      } else {
+        errChunks.push(Buffer.from(rem, "utf8"));
+      }
+      rem = "";
+    }
+  };
+}
+
+function runCli(command, payload, cfg, { timeoutMs = 600000, onProgress = null, resForCancel = null } = {}) {
   const cliPath = join(cfg.projectRoot, "scripts", "privacy_cli.py");
   return new Promise((resolve) => {
     if (!existsSync(cliPath)) {
@@ -276,9 +317,16 @@ function runCli(command, payload, cfg, { timeoutMs = 600000 } = {}) {
     const outChunks = [];
     const errChunks = [];
     let settled = false;
+    const onCloseCancel = () => {
+      if (resForCancel && !resForCancel.writableEnded) {
+        try { child.kill("SIGTERM"); } catch {}
+      }
+    };
+    if (resForCancel) resForCancel.once("close", onCloseCancel);
     const finish = (value) => {
       if (settled) return;
       settled = true;
+      if (resForCancel) resForCancel.off("close", onCloseCancel);
       resolve(value);
     };
 
@@ -298,13 +346,14 @@ function runCli(command, payload, cfg, { timeoutMs = 600000 } = {}) {
     timer.unref?.();
 
     child.stdout.on("data", (c) => outChunks.push(c));
-    child.stderr.on("data", (c) => errChunks.push(c));
+    const flushErr = attachStderrProgress(child, onProgress, errChunks);
     child.on("error", (error) => {
       clearTimeout(timer);
       finish({ ok: false, error: "Python 进程出错：" + error.message, code: "spawn-failed" });
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      flushErr();
       const stdout = Buffer.concat(outChunks).toString("utf8").trim();
       const stderr = Buffer.concat(errChunks).toString("utf8").trim();
       if (!stdout) {
@@ -424,7 +473,7 @@ async function betaState(config = {}, enabled) {
   return result;
 }
 
-function runBetaPython(script, payload, cfg) {
+function runBetaPython(script, payload, cfg, { onProgress = null, resForCancel = null } = {}) {
   // 带 AI 研判时要逐批走模型，几十项能跑几分钟；120s 会把好结果掐断。
   // 改成异步 spawn：不再受 spawnSync 默认 1 MiB maxBuffer（ENOBUFS）限制，也不阻塞事件循环。
   const timeout = payload && payload.useAi ? 600000 : 120000;
@@ -443,9 +492,16 @@ function runBetaPython(script, payload, cfg) {
     const outChunks = [];
     const errChunks = [];
     let settled = false;
+    const onCloseCancel = () => {
+      if (resForCancel && !resForCancel.writableEnded) {
+        try { child.kill("SIGTERM"); } catch {}
+      }
+    };
+    if (resForCancel) resForCancel.once("close", onCloseCancel);
     const finish = (value) => {
       if (settled) return;
       settled = true;
+      if (resForCancel) resForCancel.off("close", onCloseCancel);
       clearTimeout(timer);
       resolve(value);
     };
@@ -455,9 +511,10 @@ function runBetaPython(script, payload, cfg) {
     }, timeout);
     timer.unref?.();
     child.stdout.on("data", (c) => outChunks.push(c));
-    child.stderr.on("data", (c) => errChunks.push(c));
+    const flushErr = attachStderrProgress(child, onProgress, errChunks);
     child.on("error", (error) => finish({ ok: false, error: String(error?.message || error), code: "spawn-failed" }));
     child.on("close", () => {
+      flushErr();
       const out = Buffer.concat(outChunks).toString("utf8").trim();
       const err = Buffer.concat(errChunks).toString("utf8").trim();
       if (!out) {
@@ -483,13 +540,15 @@ function runBetaPython(script, payload, cfg) {
  * 流式解析：把已经读到的帧头字节写进 Python 的 stdin，剩下的请求体直接 pipe 过去。
  * Node 侧不做缓冲，包再大也不占内存；不落盘，临时文件里不会出现客户安装包的副本。
  */
-function runBetaStream(prefix, req, cfg, declared) {
+function runBetaStream(prefix, req, cfg, declared, { onProgress = null, resForCancel = null } = {}) {
   return new Promise((resolve) => {
     let child;
     try {
+      const env = { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" };
+      if (onProgress) env.PRIVACY_STREAM_PROGRESS = "1";
       child = spawn(cfg.python || detectPython(), ["-c", BETA_STREAM_SCRIPT], {
         cwd: cfg.projectRoot,
-        env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
+        env,
         stdio: ["pipe", "pipe", "pipe"],
       });
     } catch (error) {
@@ -501,9 +560,16 @@ function runBetaStream(prefix, req, cfg, declared) {
     let settled = false;
     // 大包解压 + dex 扫描可能到分钟级；带 AI 研判时逐批走模型，留足时间。
     const timeout = 600000;
+    const onCloseCancel = () => {
+      if (resForCancel && !resForCancel.writableEnded) {
+        try { child.kill("SIGTERM"); } catch {}
+      }
+    };
+    if (resForCancel) resForCancel.once("close", onCloseCancel);
     const finish = (value) => {
       if (settled) return;
       settled = true;
+      if (resForCancel) resForCancel.off("close", onCloseCancel);
       clearTimeout(timer);
       resolve(value);
     };
@@ -512,7 +578,7 @@ function runBetaStream(prefix, req, cfg, declared) {
       finish({ ok: false, code: "timeout", error: "解析超时（超过 " + Math.round(timeout / 1000) + " 秒）" });
     }, timeout);
     child.stdout.on("data", (chunk) => out.push(chunk));
-    child.stderr.on("data", (chunk) => err.push(chunk));
+    const flushErr = attachStderrProgress(child, onProgress, err);
     child.on("error", (error) => finish({ ok: false, error: error.message, code: "spawn-failed" }));
     // 记账：声明长度与实际转发字节不一致 = 中途丢了块。宁可报错，也不能拿残包去解析。
     let forwarded = prefix.length;
@@ -523,6 +589,7 @@ function runBetaStream(prefix, req, cfg, declared) {
     child.on("close", () => {
       req.off("data", onBodyData);
       req.off("error", onBodyError);
+      flushErr();
       if (declared > 0 && forwarded !== declared) {
         finish({
           ok: false,
@@ -568,11 +635,13 @@ except Exception as e:
  * 与 cmd_artifact_ai 一一对应，payload 里带整个 artifact，所以沿用大包上限。
  */
 const BETA_AI_SCRIPT = `import json,sys
-from scripts.privacy_cli import cmd_artifact_ai
+from scripts.privacy_cli import cmd_artifact_ai, _emit_stderr_progress
 p=json.load(sys.stdin)
+sp=bool(p.pop('_streamProgress', False))
 req={k:v for k,v in p.items() if k not in ('projectRoot','python')}
 try:
-  print(json.dumps(cmd_artifact_ai(req), ensure_ascii=False))
+  res=cmd_artifact_ai(req, progress_cb=_emit_stderr_progress if sp else None)
+  print(json.dumps(res, ensure_ascii=False))
 except Exception as e:
   print(json.dumps({'ok':False,'error':str(e),'code':'ai-failed'}, ensure_ascii=False))`;
 
@@ -664,8 +733,8 @@ function readFramedPrefix(req, maxOptionsBytes, declared = 0) {
 
 // 流式通路的解析入口：帧头里是选项 JSON，其后是安装包原始字节。
 // 与 BETA_PARSE_SCRIPT 走同一个 cmd_artifact_parse，只是把字节直接递进去。
-const BETA_STREAM_SCRIPT = `import json,struct,sys
-from scripts.privacy_cli import cmd_artifact_parse
+const BETA_STREAM_SCRIPT = `import json,os,struct,sys
+from scripts.privacy_cli import cmd_artifact_parse, _emit_stderr_progress
 MAX_RAW=200*1024*1024
 buf=sys.stdin.buffer
 head=buf.read(4)
@@ -683,12 +752,13 @@ except Exception as e:
   print(json.dumps({'ok':False,'code':'bad-request','error':'选项不是合法 JSON：%s'%e},ensure_ascii=False)); sys.exit(0)
 if not isinstance(req,dict):
   print(json.dumps({'ok':False,'code':'bad-request','error':'选项必须是 JSON 对象'},ensure_ascii=False)); sys.exit(0)
+sp=bool(req.pop('_streamProgress', False)) or os.environ.get('PRIVACY_STREAM_PROGRESS')=='1'
 req={k:v for k,v in req.items() if k not in ('projectRoot','python')}
 raw=buf.read(MAX_RAW+1)
 if len(raw)>MAX_RAW:
   print(json.dumps({'ok':False,'code':'too-large','error':'安装包超过 200MB 上限，已拒绝解析'},ensure_ascii=False)); sys.exit(0)
 try:
-  print(json.dumps(cmd_artifact_parse(req,raw=raw),ensure_ascii=False))
+  print(json.dumps(cmd_artifact_parse(req,raw=raw,progress_cb=_emit_stderr_progress if sp else None),ensure_ascii=False))
 except Exception as e:
   print(json.dumps({'ok':False,'error':str(e),'code':'parse-failed'},ensure_ascii=False))`;
 
@@ -744,6 +814,28 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
       delete payload.fileBase64;
     }
     try {
+      if (wantsNdjson(req)) {
+        payload._streamProgress = true;
+        res.writeHead(200, {
+          "content-type": "application/x-ndjson; charset=utf-8",
+          "cache-control": "no-store",
+          "x-accel-buffering": "no",
+        });
+        const onProgress = (evt) => {
+          if (!res.writableEnded) {
+            try { res.write(JSON.stringify({ type: "progress", ...evt }) + "\n"); } catch {}
+          }
+        };
+        const result = await runCli("analyze", payload, cfg, {
+          timeoutMs: 900000,
+          onProgress,
+          resForCancel: res,
+        });
+        if (!res.writableEnded) {
+          res.end(JSON.stringify({ type: "result", data: result }) + "\n");
+        }
+        return;
+      }
       const result = await runCli("analyze", payload, cfg, { timeoutMs: 900000 });
       writeJson(res, 200, result);
     } finally {
@@ -988,6 +1080,26 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
       writeJson(res, 400, { ok: false, code: "bad-request", error: String(error?.message ?? error) });
       return;
     }
+    if (wantsNdjson(req)) {
+      res.writeHead(200, {
+        "content-type": "application/x-ndjson; charset=utf-8",
+        "cache-control": "no-store",
+        "x-accel-buffering": "no",
+      });
+      const onProgress = (evt) => {
+        if (!res.writableEnded) {
+          try { res.write(JSON.stringify({ type: "progress", ...evt }) + "\n"); } catch {}
+        }
+      };
+      const result = await runBetaStream(prefix, req, cfg, declared, {
+        onProgress,
+        resForCancel: res,
+      });
+      if (!res.writableEnded) {
+        res.end(JSON.stringify({ type: "result", data: result }) + "\n");
+      }
+      return;
+    }
     const result = await runBetaStream(prefix, req, cfg, declared);
     const status = result && result.code === "too-large"
       ? 413
@@ -1033,6 +1145,28 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
     }
     // 这条路由必然要跑模型，借 useAi 标记拿到 runBetaPython 的长超时（600s）；
     // cmd_artifact_ai 本身不看这个字段。
+    if (wantsNdjson(req)) {
+      res.writeHead(200, {
+        "content-type": "application/x-ndjson; charset=utf-8",
+        "cache-control": "no-store",
+        "x-accel-buffering": "no",
+      });
+      const onProgress = (evt) => {
+        if (!res.writableEnded) {
+          try { res.write(JSON.stringify({ type: "progress", ...evt }) + "\n"); } catch {}
+        }
+      };
+      const result = await runBetaPython(
+        BETA_AI_SCRIPT,
+        { ...body, useAi: true, _streamProgress: true },
+        cfg,
+        { onProgress, resForCancel: res },
+      );
+      if (!res.writableEnded) {
+        res.end(JSON.stringify({ type: "result", data: result }) + "\n");
+      }
+      return;
+    }
     writeJson(res, 200, await runBetaPython(BETA_AI_SCRIPT, { ...body, useAi: true }, cfg));
   });
 

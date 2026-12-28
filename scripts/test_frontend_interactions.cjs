@@ -19,7 +19,7 @@ function element() { return { value: '', textContent: '', style:{}, children:[],
 const document = { addEventListener(){}, createElement:element, getElementById(id){if(!ids.has(id)) ids.set(id,element()); return ids.get(id)} };
 const window = {addEventListener(){}}; window.parent=window;
 let reply, bodies=[];
-const ctx = {document, window, setTimeout(){}, clearTimeout(){}, fetch:async (_,q)=>{bodies.push(JSON.parse(q.body)); return {json:async()=>await reply}}};
+const ctx = {document, window, setTimeout(){}, clearTimeout(){}, fetch:async (u,q)=>{if(String(u).endsWith('/export')) bodies.push(JSON.parse(q.body)); return {json:async()=>await reply}}};
 vm.runInNewContext(s.replace('document.addEventListener("DOMContentLoaded", boot);','globalThis.api={state,doExport,setOverride,pasteScreenshots};'),ctx);
 (async()=>{
  const {state,doExport,setOverride,pasteScreenshots}=ctx.api, $=id=>document.getElementById(id);

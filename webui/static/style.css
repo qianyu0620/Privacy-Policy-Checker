@@ -725,6 +725,47 @@ details.beta-raw-wrap > summary { cursor: pointer; user-select: none; width: fit
   }
 }
 
+/* ── 实时进度条 ───────────────────────────────────────────────── */
+.prog-wrap {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+.prog-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.prog-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+.prog-pct {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.prog-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--rule);
+  overflow: hidden;
+}
+.prog-bar {
+  height: 100%;
+  width: 0%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, var(--brand), var(--brand-strong));
+  transition: width .22s ease;
+}
+
 /* ── 链接核验结果 ─────────────────────────────────────────────── */
 .link-report { margin: 12px 0; }
 .link-row { padding: 10px 0; border-top: 1px solid var(--rule); }

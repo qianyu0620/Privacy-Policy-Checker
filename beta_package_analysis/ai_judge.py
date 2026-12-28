@@ -34,9 +34,10 @@ import json
 import os
 import re
 import threading
+import time
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Optional, Tuple
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import judge as judge_mod
 
@@ -72,8 +73,12 @@ SYSTEM_PROMPT = """你是一名移动应用个人信息保护合规检测工程�
 
 
 def _client(api_key: str, base_url: str = "https://api.deepseek.com",
-            model: str = "", timeout: int = 120):
+            model: str = "", timeout: int = 120,
+            cancel_event: Optional[threading.Event] = None):
     from privacy_compliance.ai import DeepSeekClient
+    if cancel_event is not None:
+        return DeepSeekClient(api_key=api_key, base_url=base_url,
+                              model=model, timeout=timeout, cancel_event=cancel_event)
     return DeepSeekClient(api_key=api_key, base_url=base_url,
                           model=model, timeout=timeout)
 
@@ -585,6 +590,11 @@ def last_failed_batches() -> List[str]:
     return list(_failed_store())
 
 
+def last_usage_summary() -> Dict[str, Any]:
+    u = getattr(_TLS, "usage", None)
+    return dict(u) if isinstance(u, dict) else {}
+
+
 def _judge_batch(client, pkg, platform, batch, policy_brief="",
                  policy_text="", links_brief="") -> Dict[str, Dict]:
     from privacy_compliance.ai import (AiError, _extract_json, _normalize_conclusion,
@@ -650,7 +660,9 @@ def adjudicate(pkg: Dict[str, Any], platform: str,
                links_brief: str = "",
                batch_size: int = BATCH_SIZE,
                max_workers: int = MAX_WORKERS,
-               max_findings: Optional[int] = None) -> List[Dict[str, Any]]:
+               max_findings: Optional[int] = None,
+               progress: Optional[Callable[[int, int, str], None]] = None,
+               cancel_event: Optional[threading.Event] = None) -> List[Dict[str, Any]]:
     """对 findigs（judge 的产出）逐项做 AI 研判，把建议写回每条。
 
     每个 finding 会被补上：
@@ -658,11 +670,13 @@ def adjudicate(pkg: Dict[str, Any], platform: str,
     以及顶层 aiConclusion / aiReason，方便前端直接取用。
     AI 失败时保留原样并打 aiNote，绝不静默假装成功。
     """
+    t0 = time.monotonic()
     _failed_store().clear()
+    _TLS.usage = {}
 
     # 模型名留空 → 按 baseUrl 退回该服务商的快速档。必须在算缓存键之前定下来，
     # 否则空串进键，换个默认模型后又吃到旧结论。
-    from privacy_compliance.ai import resolve_model
+    from privacy_compliance.ai import AiCancelledError, is_reasoning_model, resolve_model
     from privacy_compliance.providers import is_keyless_base_url
     model = resolve_model(base_url, model)
 
@@ -713,10 +727,18 @@ def adjudicate(pkg: Dict[str, Any], platform: str,
             continue
         batches.append(chunk)
 
-    client = _client(api_key, base_url, model)
+    effective_workers = min(max_workers, 4) if is_reasoning_model(model) else max_workers
+    client = (_client(api_key, base_url, model, cancel_event=cancel_event)
+              if cancel_event is not None else _client(api_key, base_url, model))
     results: Dict[str, Dict] = {}
+    total_steps = len(batches) + (1 if cached and not batches else 0)
+    done = 0
+    if progress:
+        progress(0, max(1, total_steps), "已命中缓存" if cached and not batches else "准备包侧 AI 研判…")
 
     def work(chunk):
+        if cancel_event is not None and cancel_event.is_set():
+            raise AiCancelledError("已取消 AI 研判")
         return _judge_batch(client, pkg, platform, chunk, policy_brief, policy_text, links_brief)
 
     failed: List[str] = []
@@ -726,35 +748,63 @@ def adjudicate(pkg: Dict[str, Any], platform: str,
     _OUTPUT_SIDE = ("解析 JSON", "空内容", "items 数组", "漏答", "可解析的 items")
 
     def _run(chunks: List[List[Dict[str, Any]]]) -> List[str]:
+        nonlocal done
         retry: List[str] = []
         if not chunks:
             return retry
-        with ThreadPoolExecutor(max_workers=max(1, max_workers)) as pool:
-            for chunk, fut in [(b, pool.submit(work, b)) for b in chunks]:
+        with ThreadPoolExecutor(max_workers=max(1, min(effective_workers, len(chunks)))) as pool:
+            fut_map = {pool.submit(work, b): b for b in chunks}
+            for fut in as_completed(fut_map):
+                chunk = fut_map[fut]
+                if cancel_event is not None and cancel_event.is_set():
+                    for f in fut_map:
+                        f.cancel()
+                    raise AiCancelledError("已取消 AI 研判")
                 try:
                     got, missing = fut.result()
+                except AiCancelledError:
+                    for f in fut_map:
+                        f.cancel()
+                    raise
                 except Exception as exc:  # noqa: BLE001
                     msg = str(exc)[:160]
                     failed.append("批次 %s：%s"
                                   % (",".join(f["no"] for f in chunk), msg))
                     if any(k in msg for k in _OUTPUT_SIDE):
                         retry.extend(f["no"] for f in chunk)
+                    done += 1
+                    if progress:
+                        progress(done, max(1, total_steps), "第 %d 批失败，已降级" % done)
                     continue
                 results.update(got)
+                done += 1
                 if missing:
                     failed.append("模型漏答：%s" % "、".join(missing))
                     retry.extend(missing)
+                    if progress:
+                        progress(done, max(1, total_steps), "已完成 %d/%d 批，%d 项待补漏" % (done, total_steps, len(missing)))
+                elif progress:
+                    progress(done, max(1, total_steps), "已完成 %d/%d 批" % (done, total_steps))
         return retry
 
-    retry_nos = _run(batches)
-    if retry_nos:
-        small = max(1, batch_size // 4)
-        pending_nos = [no for no in dict.fromkeys(retry_nos) if no not in results]
-        retry_chunks = [[by_no[no] for no in pending_nos[i:i + small]]
-                        for i in range(0, len(pending_nos), small)]
-        still = _run(retry_chunks)
-        if still:
-            failed.append("补漏后仍未取得结论：%s" % "、".join(dict.fromkeys(still)))
+    try:
+        retry_nos = _run(batches)
+        if retry_nos:
+            small = max(1, batch_size // 4)
+            pending_nos = [no for no in dict.fromkeys(retry_nos) if no not in results]
+            retry_chunks = [[by_no[no] for no in pending_nos[i:i + small]]
+                            for i in range(0, len(pending_nos), small)]
+            total_steps += len(retry_chunks)
+            if progress and retry_chunks:
+                progress(done, max(1, total_steps), "补漏重试 %d 项…" % len(pending_nos))
+            still = _run(retry_chunks)
+            if still:
+                failed.append("补漏后仍未取得结论：%s" % "、".join(dict.fromkeys(still)))
+    finally:
+        if hasattr(client, "usage_summary"):
+            u = client.usage_summary()
+            u["elapsedMs"] = int((time.monotonic() - t0) * 1000)
+            _TLS.usage = u
 
     _failed_store().extend(failed)
     allres = dict(cached)
@@ -786,6 +836,7 @@ def summarize(findings: List[Dict[str, Any]]) -> Dict[str, Any]:
         if c:
             by[c] = by.get(c, 0) + 1
     failed = last_failed_batches()
+    usage = last_usage_summary()
     out = {
         "total": len(findings),
         "aiJudged": n_ai,
@@ -794,6 +845,8 @@ def summarize(findings: List[Dict[str, Any]]) -> Dict[str, Any]:
         "failedBatches": failed,
         "note": "AI 结论为建议，须由检测人确认后写入报告",
     }
+    if usage and usage.get("requests"):
+        out["usage"] = usage
     # 全部失败时必须给 reason。否则前端只能拿到 used=false 和一堆批次报错，
     # 界面上写「AI 未生效（未知原因）」——把 401/超时这种本可以自助解决的
     # 信息，变成了一句让人不知所措的「未知」。部分失败不给 reason：

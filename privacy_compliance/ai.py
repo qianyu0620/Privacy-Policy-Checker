@@ -23,15 +23,20 @@
 Python 运行时里原地跑起来，不让用户装依赖。
 """
 import hashlib
+import http.client
 import json
+import random
 import re
+import socket
+import ssl
 import sys
 import threading
+import time
 from collections import OrderedDict
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, Dict, Iterable, List, Optional
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from .dates import date_finding, is_date_rule
 from .model import (Check, Finding, Rule, CONFORM, NONCONFORM, PENDING,
@@ -119,6 +124,39 @@ class AiError(Exception):
     """AI 调用失败（网络 / 鉴权 / 返回不可解析）。调用方负责降级。"""
 
 
+class AiCancelledError(AiError):
+    """用户主动取消 AI 研判或外链核验。"""
+
+
+_REASONING_MODEL_RE = re.compile(
+    r"(?:reasoner|(?<![a-z0-9])r1(?![a-z0-9])|(?<![a-z0-9])qwq(?![a-z0-9])"
+    r"|(?<![a-z0-9])o[134](?:-[a-z0-9]+)?$|thinking)",
+    re.I,
+)
+_THINK_BLOCK_RE = re.compile(r"<think\b[^>]*>.*?</think>", re.I | re.S)
+_THINK_OPEN_RE = re.compile(r"<think\b[^>]*>", re.I)
+
+
+def is_reasoning_model(model: str) -> bool:
+    """识别常见推理模型（deepseek-reasoner / R1 / QwQ / o1 / o3 / o4 / thinking）。"""
+    return bool(_REASONING_MODEL_RE.search((model or "").strip()))
+
+
+def _strip_think_blocks(text: str) -> Tuple[str, bool]:
+    """剥离模型正文中的 <think>...</think>（及未闭合的 <think>...）块，防止草稿 JSON 污染解析。"""
+    if not text:
+        return "", False
+    had_think = False
+    cleaned, n_sub = _THINK_BLOCK_RE.subn("", text)
+    if n_sub:
+        had_think = True
+    m = _THINK_OPEN_RE.search(cleaned)
+    if m:
+        cleaned = cleaned[:m.start()]
+        had_think = True
+    return cleaned.strip(), had_think
+
+
 # ---------------------------------------------------------------------------
 # 客户端
 # ---------------------------------------------------------------------------
@@ -127,7 +165,9 @@ class DeepSeekClient:
     """极简 OpenAI 兼容客户端。只实现这一个用例需要的部分。"""
 
     def __init__(self, api_key: str, base_url: str = DEFAULT_BASE_URL,
-                 model: str = "", timeout: int = 120):
+                 model: str = "", timeout: int = 120,
+                 max_retries: int = 3,
+                 cancel_event: Optional[threading.Event] = None):
         self.base_url = (base_url or DEFAULT_BASE_URL).rstrip("/")
         self.api_key = (api_key or "").strip()
         if not self.api_key and not is_keyless_base_url(self.base_url):
@@ -137,11 +177,38 @@ class DeepSeekClient:
             raise AiError("该接口地址没有预置默认模型，请在「AI 语义研判」里手填模型名"
                           "（或先点「拉取列表」选一个）")
         self.timeout = timeout
+        self.max_retries = max(0, int(max_retries))
+        self.cancel_event = cancel_event
         self.last_usage = {}
+        self._usage_lock = threading.Lock()
+        self._cooldown_until = 0.0
+        self.total_usage = {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "requests": 0,
+            "retries": 0,
+        }
         # 上一次调用的收尾原因与「是否只回了推理内容」。批次层靠它们决定
         # 是拆半重试还是直接降级——空 content 有两种完全不同的成因。
         self.last_finish = ""
         self.last_reasoning = False
+
+    def _check_cancel(self) -> None:
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            raise AiCancelledError("已取消 AI 研判")
+
+    def _sleep_cancelable(self, seconds: float) -> None:
+        delay = max(0.0, float(seconds))
+        if self.cancel_event is not None:
+            if self.cancel_event.wait(delay):
+                raise AiCancelledError("已取消 AI 研判")
+        elif delay > 0:
+            time.sleep(delay)
+
+    def usage_summary(self) -> Dict:
+        with self._usage_lock:
+            return dict(self.total_usage)
 
     # 推理模型（deepseek-reasoner、o1/o3 系、QwQ 等）常用「不支持某参数」直接 400。
     # 这些参数只是锦上添花（response_format 降低加废话的概率、temperature 求稳定），
@@ -157,7 +224,8 @@ class DeepSeekClient:
         """一次对话补全，返回 message.content 文本。
 
         对推理模型自适应：上游若因某个可选参数报 400，摘掉该参数重试，
-        最多降级两轮（response_format → temperature），仍失败才抛出。
+        最多降级两轮（response_format → temperature），仍失败才抛出；
+        若上游要求使用 max_completion_tokens 代替 max_tokens，自动切换重试。
 
         输出被截断（finish_reason=length）或正文为空时，把 max_tokens 翻倍
         再试一次；仍不行就把**半截内容原样返回**，由批次层从半截 JSON 里
@@ -166,10 +234,14 @@ class DeepSeekClient:
         """
         url = self.base_url + "/chat/completions"
         droppable = list(self._DROPPABLE)
+        token_key = "max_tokens"
         last_error = None
         budget = max(256, int(max_tokens or 4096))
+        if json_mode and is_reasoning_model(self.model):
+            budget = min(max(budget, 12288), self.MAX_TOKENS_CAP)
         retried = False
         while True:
+            self._check_cancel()
             # 每次调用前清空：_post_chat 可能被替换/短路，不能让上一轮的
             # finish_reason 残留下来误触发这一轮的重试。
             self.last_finish = ""
@@ -177,7 +249,7 @@ class DeepSeekClient:
             payload = {
                 "model": self.model,
                 "messages": messages,
-                "max_tokens": budget,
+                token_key: budget,
                 "stream": False,
             }
             if "temperature" in droppable:
@@ -187,8 +259,18 @@ class DeepSeekClient:
                 payload["response_format"] = {"type": "json_object"}
             try:
                 content = self._post_chat(url, payload)
+            except AiCancelledError:
+                raise
             except AiError as exc:
-                hit = self._rejected_param(str(exc), droppable)
+                err_s = str(exc)
+                err_low = err_s.lower()
+                if (token_key == "max_tokens" and "max_tokens" in err_low
+                        and ("max_completion_tokens" in err_low
+                             or self._rejected_param(err_s, ["max_tokens"]) == "max_tokens")):
+                    token_key = "max_completion_tokens"
+                    last_error = exc
+                    continue
+                hit = self._rejected_param(err_s, droppable)
                 # hit 为 None 说明不是「参数不被支持」，而是真错误（模型名错、
                 # 上下文超长、鉴权失败…），必须原样抛出，不能一路摘参数掩埋掉。
                 if not hit:
@@ -240,6 +322,38 @@ class DeepSeekClient:
                 return name
         return None
 
+    _RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524})
+
+    @staticmethod
+    def _parse_retry_after(headers, attempt: int) -> float:
+        raw_ra = None
+        if headers is not None:
+            try:
+                raw_ra = headers.get("Retry-After")
+            except Exception:
+                raw_ra = None
+        if raw_ra is not None:
+            try:
+                return max(0.1, min(15.0, float(str(raw_ra).strip())))
+            except Exception:
+                pass
+        return min(12.0, 0.8 * (2 ** attempt) + random.uniform(0.05, 0.35))
+
+    @staticmethod
+    def _is_retryable_network_error(exc: Exception) -> bool:
+        if isinstance(exc, (TimeoutError, socket.timeout, http.client.IncompleteRead,
+                            http.client.RemoteDisconnected, ConnectionResetError)):
+            return True
+        if isinstance(exc, urllib.error.URLError):
+            reason = exc.reason
+            if isinstance(reason, (ConnectionRefusedError, socket.gaierror, ssl.SSLError)):
+                return False
+            rs = str(reason or "")
+            if any(k in rs for k in ("Connection refused", "nodename nor servname", "Name or service not known")):
+                return False
+            return True
+        return False
+
     def _post_chat(self, url: str, payload: Dict) -> str:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers = {
@@ -248,24 +362,49 @@ class DeepSeekClient:
         }
         if self.api_key:
             headers["Authorization"] = "Bearer " + self.api_key
-        req = urllib.request.Request(
-            url, data=body, method="POST",
-            headers=headers,
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                raw = resp.read().decode("utf-8", "replace")
-        except urllib.error.HTTPError as exc:
-            detail = ""
+        raw = ""
+        for attempt in range(self.max_retries + 1):
+            self._check_cancel()
+            with self._usage_lock:
+                wait = self._cooldown_until - time.monotonic()
+            if wait > 0:
+                self._sleep_cancelable(wait)
+            req = urllib.request.Request(url, data=body, method="POST", headers=headers)
+            with self._usage_lock:
+                self.total_usage["requests"] += 1
             try:
-                detail = exc.read().decode("utf-8", "replace")
-            except Exception:
-                pass
-            raise AiError("HTTP %s：%s" % (exc.code, (detail or str(exc))[:500]))
-        except urllib.error.URLError as exc:
-            raise AiError("网络错误：%s" % (str(exc.reason)[:300],))
-        except Exception as exc:
-            raise AiError("请求失败：%s" % (str(exc)[:300],))
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    raw = resp.read().decode("utf-8", "replace")
+                break
+            except urllib.error.HTTPError as exc:
+                detail = ""
+                try:
+                    detail = exc.read().decode("utf-8", "replace")
+                except Exception:
+                    pass
+                if exc.code in self._RETRYABLE_STATUS and attempt < self.max_retries:
+                    delay = self._parse_retry_after(exc.headers, attempt)
+                    with self._usage_lock:
+                        self.total_usage["retries"] += 1
+                        if exc.code == 429:
+                            self._cooldown_until = max(
+                                self._cooldown_until, time.monotonic() + min(delay, 5.0)
+                            )
+                    self._sleep_cancelable(delay)
+                    continue
+                raise AiError("HTTP %s：%s" % (exc.code, (detail or str(exc))[:500]))
+            except Exception as exc:
+                if isinstance(exc, AiCancelledError):
+                    raise
+                if self._is_retryable_network_error(exc) and attempt < self.max_retries:
+                    delay = min(8.0, 0.6 * (2 ** attempt) + random.uniform(0.05, 0.25))
+                    with self._usage_lock:
+                        self.total_usage["retries"] += 1
+                    self._sleep_cancelable(delay)
+                    continue
+                if isinstance(exc, urllib.error.URLError):
+                    raise AiError("网络错误：%s" % (str(exc.reason)[:300],))
+                raise AiError("请求失败：%s" % (str(exc)[:300],))
 
         try:
             data = json.loads(raw)
@@ -284,13 +423,22 @@ class DeepSeekClient:
         # max_tokens 截断（多半是半截 JSON），reasoning_content 有值而 content
         # 为空则是推理模型把额度花在思考上——两者的正确补救完全不同。
         self.last_finish = str(choice.get("finish_reason") or "")
+        cleaned_content, had_think = _strip_think_blocks(message.get("content") or "")
         self.last_reasoning = bool(message.get("reasoning_content")
-                                   or message.get("reasoning"))
-        content = message.get("content")
+                                   or message.get("reasoning")
+                                   or had_think)
 
         usage = data.get("usage") or {}
         self.last_usage = usage
-        return content or ""
+        if isinstance(usage, dict):
+            with self._usage_lock:
+                self.total_usage["prompt_tokens"] += int(usage.get("prompt_tokens") or 0)
+                self.total_usage["completion_tokens"] += int(usage.get("completion_tokens") or 0)
+                tt = int(usage.get("total_tokens") or 0)
+                if not tt:
+                    tt = int(usage.get("prompt_tokens") or 0) + int(usage.get("completion_tokens") or 0)
+                self.total_usage["total_tokens"] += tt
+        return cleaned_content
 
 
 # ---------------------------------------------------------------------------
@@ -449,10 +597,10 @@ _FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
 def _extract_json(text: str) -> Dict:
     """从模型输出里抠出 JSON。
 
-    json_mode 已经要求纯 JSON，但仍会遇到 ```json 围栏或前后带一句客套话，
-    所以做两层兜底：先剥围栏，再取第一个 { 到最后一个 }。
+    json_mode 已经要求纯 JSON，但仍会遇到 <think> 思考块、```json 围栏或前后带一句客套话，
+    所以先剥思考块，再剥围栏，最后取第一个 { 到最后一个 }。
     """
-    text = (text or "").strip()
+    text, _ = _strip_think_blocks((text or "").strip())
     if not text:
         raise AiError("模型返回空内容")
     try:
@@ -610,7 +758,7 @@ def _salvage_items(text: str) -> List[Dict]:
     只因最后一条被截断而全部作废）。这里按括号配对扫描 items 数组，
     把每个闭合的 {...} 单独 json.loads，写了一半的那个自然被丢掉。
     """
-    text = text or ""
+    text, _ = _strip_think_blocks(text or "")
     lo = text.find('"items"')
     if lo < 0:
         return []
@@ -757,6 +905,11 @@ def last_failed_batches() -> List[str]:
     return list(_failed_store())
 
 
+def last_usage_summary() -> Dict:
+    u = getattr(_TLS, "usage", None)
+    return dict(u) if isinstance(u, dict) else {}
+
+
 def _cache_key(policy, rule: Rule, model: str, standard: str = "strict",
                sdk_brief: str = "", package_brief: str = "",
                links_brief: str = "") -> str:
@@ -781,7 +934,8 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
                progress: Optional[Callable[[int, int, str], None]] = None,
                only_pending: bool = False, standard: str = "strict",
                sdk_brief: str = "", package_brief: str = "",
-               links_brief: str = "") -> List[Finding]:
+               links_brief: str = "",
+               cancel_event: Optional[threading.Event] = None) -> List[Finding]:
     """对 97 项做 AI 研判，返回与 rules 顺序一致的 Finding 列表。
 
     base_findings：规则引擎初判。AI 判成功的项用 AI 结论，失败的项原样沿用初判，
@@ -789,6 +943,8 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
     standard：strict / lenient。宽松档换用 LENIENT_PROMPT，并把档位编进缓存键——
     否则同一份政策先跑严格档、再跑宽松档会直接命中严格档的旧缓存，两档结果一样。
     """
+    t0 = time.monotonic()
+    _TLS.usage = {}
     if not (api_key or "").strip() and not is_keyless_base_url(base_url):
         raise AiError("未提供 API Key")
     standard = "lenient" if str(standard or "").strip().lower() in (
@@ -797,7 +953,9 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
     # 先定下真正要用的模型名再算缓存键：留空时若把空串写进键，之后显式指定
     # 同一个模型也会被当成另一轮，白跑一遍；反之切服务商也不会吃到旧缓存。
     model = resolve_model(base_url, model)
-    client = DeepSeekClient(api_key or "", base_url=base_url, model=model, timeout=timeout)
+    effective_workers = min(max_workers, 4) if is_reasoning_model(model) else max_workers
+    client = DeepSeekClient(api_key or "", base_url=base_url, model=model,
+                            timeout=timeout, cancel_event=cancel_event)
     rules = list(rules)
     base = list(base_findings or [])
     base_by_no = {f.no: f for f in base}
@@ -840,10 +998,14 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
     _failed_store().clear()
 
     def run_one(batch: List[Rule]):
+        if cancel_event is not None and cancel_event.is_set():
+            raise AiCancelledError("已取消 AI 研判")
         try:
             got, missing = _judge_batch(client, policy, batch, standard, sdk_brief,
                                         package_brief, links_brief)
             return batch, got, missing, None
+        except AiCancelledError:
+            raise
         except AiError as exc:
             return batch, None, [], exc
         except Exception as exc:  # 任何意外都不能炸掉整次分析
@@ -869,10 +1031,19 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
         nonlocal done, total_steps
         if not batches_to_run:
             return
-        with ThreadPoolExecutor(max_workers=max(1, min(max_workers, len(batches_to_run)))) as pool:
-            futures = [pool.submit(run_one, b) for b in batches_to_run]
-            for fut in futures:
-                batch, result, missing, err = fut.result()
+        with ThreadPoolExecutor(max_workers=max(1, min(effective_workers, len(batches_to_run)))) as pool:
+            fut_map = {pool.submit(run_one, b): b for b in batches_to_run}
+            for fut in as_completed(fut_map):
+                if cancel_event is not None and cancel_event.is_set():
+                    for f in fut_map:
+                        f.cancel()
+                    raise AiCancelledError("已取消 AI 研判")
+                try:
+                    batch, result, missing, err = fut.result()
+                except AiCancelledError:
+                    for f in fut_map:
+                        f.cancel()
+                    raise
                 done += 1
                 if result:
                     _put(result)
@@ -889,26 +1060,32 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
                 if progress:
                     progress(done, total_steps, label)
 
-    _run(batches, "首轮")
+    try:
+        _run(batches, "首轮")
 
-    # 补漏：只重试输出侧失败的那几项，批次缩到 1/4，且只补一次。
-    # 再多就变成无底洞——真答不出来的项本来就该落回规则引擎初判。
-    if retry_nos:
-        by_no = {r.no: r for r in rules}
-        pending_retry = [by_no[n] for n in dict.fromkeys(retry_nos)
-                         if n in by_no and n not in judged]
-        if pending_retry:
-            small = max(1, batch_size // 4)
-            retry_batches = [pending_retry[i:i + small]
-                             for i in range(0, len(pending_retry), small)]
-            total_steps += len(retry_batches)
-            if progress:
-                progress(done, total_steps, "补漏重试 %d 项（批次缩到 %d）"
-                         % (len(pending_retry), small))
-            _run(retry_batches, "补漏")
-            still = [n for n in retry_nos if n not in judged]
-            if still:
-                failed_batches.append("补漏后仍未取得结论：%s" % "、".join(dict.fromkeys(still)))
+        # 补漏：只重试输出侧失败的那几项，批次缩到 1/4，且只补一次。
+        # 再多就变成无底洞——真答不出来的项本来就该落回规则引擎初判。
+        if retry_nos:
+            by_no = {r.no: r for r in rules}
+            pending_retry = [by_no[n] for n in dict.fromkeys(retry_nos)
+                             if n in by_no and n not in judged]
+            if pending_retry:
+                small = max(1, batch_size // 4)
+                retry_batches = [pending_retry[i:i + small]
+                                 for i in range(0, len(pending_retry), small)]
+                total_steps += len(retry_batches)
+                if progress:
+                    progress(done, total_steps, "补漏重试 %d 项（批次缩到 %d）"
+                             % (len(pending_retry), small))
+                _run(retry_batches, "补漏")
+                still = [n for n in retry_nos if n not in judged]
+                if still:
+                    failed_batches.append("补漏后仍未取得结论：%s" % "、".join(dict.fromkeys(still)))
+    finally:
+        if hasattr(client, "usage_summary"):
+            u = client.usage_summary()
+            u["elapsedMs"] = int((time.monotonic() - t0) * 1000)
+            _TLS.usage = u
 
     # 装配最终结果
     out: List[Finding] = []
