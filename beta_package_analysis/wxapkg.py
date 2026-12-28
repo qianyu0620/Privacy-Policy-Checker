@@ -193,10 +193,19 @@ def _printable_ratio(blob: bytes) -> float:
     if not blob:
         return 0.0
     sample = blob[:4096]
+    # 优先严格 UTF-8 解码：含大量中文提示文案的正常 JS 文件不应被误判为加密包
+    for trim in (0, 1, 2, 3):
+        cut = sample[:len(sample) - trim] if trim else sample
+        if not cut:
+            break
+        try:
+            txt = cut.decode("utf-8")
+            ok_chars = sum(1 for ch in txt if ch.isprintable() or ch in "\t\n\r")
+            return ok_chars / max(1, len(txt))
+        except UnicodeDecodeError:
+            continue
     ok = sum(1 for b in sample if b in _PRINTABLE or b in (0x09, 0x0A, 0x0D))
-    # UTF-8 中文按多字节算，非 ASCII 计入「疑似文本」但打折
-    nonascii = sum(1 for b in sample if b >= 0x80)
-    return (ok + nonascii * 0.5) / len(sample)
+    return ok / len(sample)
 
 
 def _parse_one(raw: bytes, variant: str) -> Optional[WxPackage]:

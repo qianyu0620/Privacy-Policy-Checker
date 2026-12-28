@@ -242,24 +242,38 @@ class _StringPool:
 
     def _read_utf8(self, pos: int) -> str:
         buf = self._buf
+        if pos >= self.end:
+            raise AxmlError("string overruns pool")
         # UTF-8 池：先是 1~2 字节的「字符数」，再是 1~2 字节的「字节数」
         n = buf[pos]
         pos += 2 if n & 0x80 else 1
+        if pos >= self.end:
+            raise AxmlError("string overruns pool")
         ln = buf[pos]
         if ln & 0x80:
+            if pos + 2 > self.end:
+                raise AxmlError("string overruns pool")
             ln = ((ln & 0x7F) << 8) | buf[pos + 1]
             pos += 2
         else:
             pos += 1
+        if pos + ln > self.end:
+            raise AxmlError("string overruns pool")
         return buf[pos:pos + ln].decode("utf-8", "replace")
 
     def _read_utf16(self, pos: int) -> str:
         buf = self._buf
+        if pos + 2 > self.end:
+            raise AxmlError("string overruns pool")
         ln = _u16(buf, pos)
         pos += 2
         if ln & 0x8000:
+            if pos + 2 > self.end:
+                raise AxmlError("string overruns pool")
             ln = ((ln & 0x7FFF) << 16) | _u16(buf, pos)
             pos += 2
+        if pos + ln * 2 > self.end:
+            raise AxmlError("string overruns pool")
         return buf[pos:pos + ln * 2].decode("utf-16-le", "replace")
 
 
@@ -297,7 +311,7 @@ def parse(buf: bytes) -> AxmlNode:
         elif ctype == RES_XML_START_ELEMENT:
             if pool is None:
                 raise AxmlError("element before string pool")
-            node = _read_start_element(buf, off, hsize, pool, res_map)
+            node = _read_start_element(buf, off, hsize, csize, pool, res_map)
             stack[-1].children.append(node)
             node.parent = stack[-1]
             stack.append(node)
@@ -310,11 +324,14 @@ def parse(buf: bytes) -> AxmlNode:
     return root
 
 
-def _read_start_element(buf: bytes, off: int, hsize: int,
+def _read_start_element(buf: bytes, off: int, hsize: int, csize: int,
                         pool: _StringPool, res_map: List[int]) -> AxmlNode:
     # ResXMLTree_attrExt 紧跟在 chunk header 之后：
     #   ns(4) name(4) attributeStart(2) attributeSize(2) attributeCount(2) ...
+    chunk_end = off + csize
     ext = off + hsize
+    if ext + 14 > chunk_end:
+        raise AxmlError("truncated start element")
     ns_idx = _u32(buf, ext)
     name_idx = _u32(buf, ext + 4)
     attr_start = _u16(buf, ext + 8)
@@ -324,18 +341,21 @@ def _read_start_element(buf: bytes, off: int, hsize: int,
     tag = pool.get(name_idx)
     node = AxmlNode(tag=tag, ns=pool.get(ns_idx))
 
-    if attr_size < 20:
-        # 属性项最小 20 字节（ns, name, rawValue, typedValue(8)）；更小说明流已坏
+    if attr_count == 0:
         return node
+    if attr_size < 20:
+        raise AxmlError("bad attribute size %d" % attr_size)
 
     base = ext + attr_start
+    if attr_start < 14 or base + attr_count * attr_size > chunk_end:
+        raise AxmlError("attributes overrun start element chunk")
     for i in range(attr_count):
         a = base + i * attr_size
         a_ns = pool.get(_u32(buf, a))
         a_name_idx = _u32(buf, a + 4)
         a_name = pool.get(a_name_idx)
         a_raw = _u32(buf, a + 8)
-        vtype = buf[a + 15] if a + 15 < len(buf) else TYPE_NULL
+        vtype = buf[a + 15]
         vdata = _u32(buf, a + 16)
 
         # 属性名优先用资源映射表翻译：混淆过的名单靠池里的空字符串

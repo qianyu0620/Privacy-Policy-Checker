@@ -170,6 +170,20 @@ def _time_str(tag: int, content: bytes) -> str:
     return s
 
 
+def _name_pairs(buf: bytes, node: Tlv) -> List[Tuple[str, str]]:
+    """Name → DER 顺序（C 在前、CN 在后）的 (属性名, 值) 列表。"""
+    pairs: List[Tuple[str, str]] = []
+    for rdn in children(buf, node):           # SEQUENCE OF RelativeDistinguishedName
+        for atv in children(buf, rdn):        # SET OF AttributeTypeAndValue
+            kids = children(buf, atv)
+            if len(kids) < 2:
+                continue
+            oid = oid_str(buf[kids[0].cstart:kids[0].cend])
+            val = decode_string(kids[1].tag, buf[kids[1].cstart:kids[1].cend])
+            pairs.append((_OID_NAME.get(oid, oid), val))
+    return pairs
+
+
 def _name_dn(buf: bytes, node: Tlv) -> str:
     """Name → 'CN=xx, OU=yy, ..., C=China'。
 
@@ -179,15 +193,7 @@ def _name_dn(buf: bytes, node: Tlv) -> str:
     'C=China, ST=Liaoning, ..., CN=lsy'，报告里要求
     'CN=lsy, OU=eucp, O=mibd, L=Dalian, ST=Liaoning, C=China'。
     """
-    parts: List[str] = []
-    for rdn in children(buf, node):           # SEQUENCE OF RelativeDistinguishedName
-        for atv in children(buf, rdn):        # SET OF AttributeTypeAndValue
-            kids = children(buf, atv)
-            if len(kids) < 2:
-                continue
-            oid = oid_str(buf[kids[0].cstart:kids[0].cend])
-            val = decode_string(kids[1].tag, buf[kids[1].cstart:kids[1].cend])
-            parts.append("%s=%s" % (_OID_NAME.get(oid, oid), val))
+    parts = ["%s=%s" % (k, v) for k, v in _name_pairs(buf, node)]
     parts.reverse()
     return ", ".join(parts)
 
@@ -234,11 +240,13 @@ def parse_certificate(der: bytes) -> dict:
     if len(tk) < i + 6:
         raise DerError("TBSCertificate 字段不足：%d" % len(tk))
 
+    subject_pairs = _name_pairs(der, tk[i + 4])
     out = {
         # INTEGER 的原始字节，按惯例大写十六进制
         "serial": der[tk[i].cstart:tk[i].cend].hex().upper(),
         "issuer": _name_dn(der, tk[i + 2]),
-        "subject": _name_dn(der, tk[i + 4]),
+        "subject": ", ".join("%s=%s" % (k, v) for k, v in reversed(subject_pairs)),
+        "subjectPairs": subject_pairs,
     }
 
     val = children(der, tk[i + 3])          # Validity
@@ -260,10 +268,6 @@ def parse_certificate(der: bytes) -> dict:
     except ValueError:
         out["md5"] = ""
 
-    # subject 里可能有多个 CN，取第一个当「证书名」
-    out["commonName"] = ""
-    for part in out["subject"].split(", "):
-        if part.startswith("CN="):
-            out["commonName"] = part[3:]
-            break
+    # subject 里可能有多个 CN，优先从结构化 subjectPairs 取最后一个（RFC 2253 顺序最前）
+    out["commonName"] = next((v for k, v in reversed(subject_pairs) if k == "CN"), "")
     return out

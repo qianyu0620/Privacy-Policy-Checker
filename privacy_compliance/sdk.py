@@ -135,22 +135,42 @@ def parse(text: str) -> List[Dict]:
     return out[:120]
 
 
+_ALIAS_STOPWORDS = frozenset({
+    "sdk", "app", "api", "ios", "android", "web", "h5", "mini", "miniapp",
+    "core", "base", "common", "client", "service", "services", "plugin",
+    "kit", "open", "opensdk", "cloud", "mobile", "push", "analytics", "stat",
+    "stats", "track", "tracking", "ad", "ads", "map", "location", "pay",
+    "login", "share", "auth", "im", "rtc", "vod", "live", "ocr", "tts", "ai",
+    "iot", "apm", "log",
+    "安全", "服务", "统计", "推送", "定位", "地图", "支付", "分享", "登录",
+    "广告", "风控", "客服", "认证", "语音", "视频", "直播", "存储", "云服务",
+    "移动", "组件", "插件", "框架", "引擎", "平台", "工具", "中心", "系统",
+    "技术", "科技", "网络", "信息",
+})
+_SPLIT_VENDOR_STOPWORDS = frozenset({
+    "阿里云", "腾讯云", "华为云", "百度云", "华为", "腾讯", "阿里", "百度",
+    "字节", "字节跳动", "网易", "小米", "京东",
+})
+
+
 def _aliases(name: str) -> List[str]:
-    """一个 SDK 在政策里的写法可能和清单不一样：带不带「SDK」、中英文、带不带公司名。"""
+    """一个 SDK 在政策里的写法可能和清单不一样：带不带「SDK」、中英文、带不带公司名。
+
+    过滤通用功能词与拆分出的大厂母品牌词，避免「安全 SDK」「Acme-App-SDK」
+    或「阿里云 OSS」被普通正文误判为已披露。
+    """
     n = (name or "").strip()
     out = [n]
     base = re.sub(r"(?i)([-_ ]?sdk|[-_ ]?SDK|SDK)$", "", n).strip("-_ ")
-    if len(base) >= 2:
+    if len(base) >= 2 and base.lower() not in _ALIAS_STOPWORDS and not base.isdigit():
         out.append(base)
     for sep in (".", "-", "_", " "):
         if sep in base:
-            tail = base.split(sep)[-1]
-            if len(tail) >= 3:
-                out.append(tail)
-            head = base.split(sep)[0]
-            if len(head) >= 3:
-                out.append(head)
-    # 驼峰：JPush → J Push 不常见，但「JPush 推送」里 JPush 本身可命中，不拆
+            for tok in (base.split(sep)[-1], base.split(sep)[0]):
+                if (len(tok) >= 3 and tok.lower() not in _ALIAS_STOPWORDS
+                        and tok.lower() not in _SPLIT_VENDOR_STOPWORDS
+                        and not tok.isdigit()):
+                    out.append(tok)
     return list(dict.fromkeys(x for x in out if len(x) >= 2))
 
 
@@ -165,11 +185,19 @@ def brief(sdks: List[Dict]) -> str:
 
 def compare(policy, sdks: List[Dict]) -> Dict:
     """逐个 SDK 核对隐私政策有没有提到它。"""
+    full_text = getattr(policy, "full_text", "") or ""
     items = []
     for s in sdks:
         hit = None
         for a in _aliases(s["name"]):
-            if policy.count(a) > 0:
+            if a.isascii():
+                matched = bool(re.search(
+                    r"(?<![A-Za-z0-9_])" + re.escape(a) + r"(?![A-Za-z0-9_])",
+                    full_text, re.I,
+                ))
+            else:
+                matched = policy.count(a) > 0
+            if matched:
                 hit = a
                 break
         items.append({"name": s["name"], "desc": s.get("desc", ""),

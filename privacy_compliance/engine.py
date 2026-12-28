@@ -456,7 +456,8 @@ def apply_pair_rules(findings: List[Finding], service_type: str = SVC_AUTO,
         if fa.conclusion == NA and fb.conclusion == NA:
             continue
         if svc == SVC_STANDARD:
-            why = "检测对象属于 39 种常见服务类型（%s）。" % (app_type or "").strip() or \
+            t = (app_type or "").strip()
+            why = ("检测对象属于 39 种常见服务类型（%s）。" % t) if t else \
                   "检测对象属于 39 种常见服务类型。"
             _na(fb, std_no, why)
             continue

@@ -162,14 +162,30 @@ def _decode_body(raw: bytes, headers) -> Tuple[str, str]:
     if m:
         enc = m.group(1).lower()
     else:
-        head_latin = data[:4096].decode("latin-1", errors="ignore")
+        head_latin = data[:16384].decode("latin-1", errors="ignore")
         m2 = re.search(r"<meta[^>]+charset\s*=\s*['\"]?\s*([\w-]+)", head_latin, re.I)
         if m2:
             enc = m2.group(1).lower()
     if enc in ("gb2312", "gbk", "gb-2312"):
         enc = "gb18030"
     if not enc:
-        enc = "utf-8"
+        if data.startswith(b"\xef\xbb\xbf"):
+            enc = "utf-8-sig"
+        elif data.startswith((b"\xff\xfe", b"\xfe\xff")):
+            enc = "utf-16"
+        else:
+            is_utf8 = False
+            for trim in (0, 1, 2, 3):
+                if len(data) < trim:
+                    continue
+                sample = data[:len(data) - trim] if trim else data
+                try:
+                    sample.decode("utf-8")
+                    is_utf8 = True
+                    break
+                except UnicodeDecodeError:
+                    continue
+            enc = "utf-8" if is_utf8 else "gb18030"
     try:
         decoded = data.decode(enc, errors="replace")
     except LookupError:

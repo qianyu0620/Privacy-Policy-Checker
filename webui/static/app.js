@@ -968,6 +968,26 @@ const state = {
 
   /* ── 导入政策 ──────────────────────────────────────── */
 
+  function decodeTextBytes(bytes) {
+    if (!bytes || !bytes.length) return "";
+    if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+      return new TextDecoder("utf-16le").decode(bytes.subarray(2));
+    }
+    if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+      return new TextDecoder("utf-16be").decode(bytes.subarray(2));
+    }
+    try {
+      const s = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      return s.charCodeAt(0) === 0xfeff ? s.slice(1) : s;
+    } catch (e) {
+      try {
+        return new TextDecoder("gb18030").decode(bytes);
+      } catch (e2) {
+        return new TextDecoder("utf-8").decode(bytes);
+      }
+    }
+  }
+
   function readFile(file) {
     if (!file) return;
     const generation = viewGeneration;
@@ -982,7 +1002,7 @@ const state = {
       if (/\.(txt|md)$/i.test(file.name)) {
         try {
           const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
-          const decoded = new TextDecoder("utf-8").decode(bytes);
+          const decoded = decodeTextBytes(bytes);
           $("policyText").value = decoded;
           // 文本要一并存进 state.policy：Beta 包解析靠它做政策交叉核对，
           // 只填文本框会让「政策 + 安装包一起分析」拿不到政策。

@@ -491,9 +491,10 @@ def cmd_export(req):
         raise ValueError("缺少检测对象名称（productName）")
     app_name = (req.get("appName") or "").strip() or product
     info = req.get("info") or {}
-    stamp = req.get("stamp") or ""
+    stamp_raw = str(req.get("stamp") or "").strip()
+    stamp_safe = _safe(stamp_raw) if stamp_raw else "result"
 
-    base = "%s_%s" % (_safe(product), stamp or "result")
+    base = "%s_%s" % (_safe(product), stamp_safe)
     # 宽松档属于「先摸硬伤」的试算口径，不能和正式交付的严格档产物混名，
     # 否则同一目录下两份同名文件会互相覆盖，正式报告被悄悄顶掉。
     if engine_mod.normalize_standard(req.get("standard")) == "lenient":
@@ -505,6 +506,10 @@ def cmd_export(req):
         base += "_" + ("Android" if platform == "android" else "iOS")
     docx_path = os.path.join(out_dir, base + "_隐私合规检测报告.docx")
     xlsx_path = os.path.join(out_dir, base + "_检测结果汇总表.xlsx")
+    out_real = os.path.realpath(out_dir)
+    if (not os.path.realpath(docx_path).startswith(out_real + os.sep)
+            or not os.path.realpath(xlsx_path).startswith(out_real + os.sep)):
+        raise ValueError("非法的导出文件名")
 
     ReportBuilder(platform).build(docx_path, findings, rules_by_no, info, product)
     # info 必须传：「版本」列取自 info.version、2.1 表也靠它，
@@ -523,9 +528,12 @@ def cmd_export(req):
 
 
 def _safe(name):
-    """文件名里不能出现路径分隔符与空白。"""
+    """文件名里不能出现路径分隔符与空白，也不允许纯点号穿越段。"""
     bad = '/\\:*?"<>|\r\n\t '
-    return "".join("_" if c in bad else c for c in name).strip("_") or "report"
+    res = "".join("_" if c in bad else c for c in str(name or "")).strip("_")
+    if not res or set(res) <= {"."}:
+        return "report"
+    return res
 
 
 # ---------------------------------------------------------------------------

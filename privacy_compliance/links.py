@@ -88,6 +88,9 @@ _KNOWN_SDK_VENDORS = (
 _SDK_FUNC_WORDS = (
     "推送", "统计", "定位", "地图", "崩溃", "风控", "埋点", "广告",
 )
+_FIRST_PARTY_POLICY_RE = re.compile(
+    r"(?:本应用|本软件|本平台|本服务|本小程序|本公众号|本服务号|本生活号|我们|本行|本公司)[^|。；\n]{0,14}《?(?:隐私政策|隐私权政策|个人信息保护政策|隐私协议)"
+)
 _FIRST_PARTY_AGREEMENT_MARKERS = (
     "用户服务协议", "用户协议", "服务协议", "服务条款",
     "儿童隐私", "儿童个人信息", "未成年人",
@@ -254,6 +257,16 @@ def _classify_role(url: str, anchor: str, context: str, heading: str, source: st
     anc_ctx = low_anchor + " " + low_ctx
     has_direct_sdk = ("sdk" in anc_url) or any(v in anc_url for v in _KNOWN_SDK_VENDORS)
     if any(m in anc_ctx for m in _FIRST_PARTY_AGREEMENT_MARKERS) and not has_direct_sdk:
+        return "app_policy"
+
+    # 若文本明确指向本应用/本平台主隐私政策且非 URL 正文不含任何 SDK/第三方标记，
+    # 不得仅因 URL 路径碰巧含 "sdk" 子串就归类为 sdk_policy。
+    text_without_url = ((anchor or "") + " " + (context or "").replace(url or "", "")).lower()
+    if (not any(m in low_head for m in _THIRD_PARTY_CONTEXT_MARKERS)
+            and _FIRST_PARTY_POLICY_RE.search((anchor or "") + " " + (context or ""))
+            and not ("sdk" in text_without_url
+                     or any(v in text_without_url for v in _KNOWN_SDK_VENDORS)
+                     or any(m in text_without_url for m in _THIRD_PARTY_CONTEXT_MARKERS))):
         return "app_policy"
 
     # 区分「厂商营销官网」：避免每行同时给官网+隐私政策时，首页挤占 max_links 探测配额

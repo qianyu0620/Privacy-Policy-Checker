@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import plistlib
+import re
 import zipfile
 from typing import Any, Dict, List, Optional
 
@@ -53,13 +54,18 @@ def _find_mobileprovision(names: List[str]) -> str:
 def _dn_no_space(cert: Dict[str, Any]) -> str:
     """iOS 报告口径：DER 顺序（C 在前）、逗号后不留空格。
 
-    asn1.parse_certificate 返回的是 RFC 2253 顺序（CN 在前、带空格），
-    这里反转回来并去掉空格，正好对上真实报告那一格。
+    优先使用 asn1.parse_certificate 提供的结构化 subjectPairs，
+    避免组织名含逗号（如 O=Example, Inc.）被拆散颠倒。
     """
+    pairs = cert.get("subjectPairs")
+    if isinstance(pairs, list) and pairs:
+        return ",".join("%s=%s" % (k, v) for k, v in pairs)
     subject = cert.get("subject") or ""
     if not subject:
         return ""
-    parts = [p.strip() for p in subject.split(",") if p.strip()]
+    parts = [p.strip() for p in re.split(
+        r",\s*(?=[A-Za-z][A-Za-z0-9.]*=|\d+(?:\.\d+)+=)", subject
+    ) if p.strip()]
     parts.reverse()
     return ",".join(parts)
 

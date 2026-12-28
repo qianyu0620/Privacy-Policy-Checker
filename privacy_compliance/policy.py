@@ -112,11 +112,31 @@ class Policy:
             paragraph = text[lo:hi if hi >= 0 else None].strip()
             quote = paragraph
             if prefer_section:
+                matched_sec = None
+                search_pos = 0
+                spans = []
                 for sec in self.sections:
                     body = sec.text.strip()
-                    if paragraph in body and len(body) <= max_chars and sec.heading in self.headings:
-                        quote = body if body.startswith(sec.heading) else sec.heading + "\n" + body
+                    anchor = (sec.heading or "").strip() or (body.splitlines()[0].strip() if body else "")
+                    sec_start = text.find(anchor, search_pos) if anchor else -1
+                    if sec_start >= 0:
+                        spans.append((sec_start, sec))
+                        search_pos = sec_start + len(anchor)
+                for idx_s, (s_start, sec) in enumerate(spans):
+                    s_end = spans[idx_s + 1][0] if idx_s + 1 < len(spans) else len(text)
+                    if s_start <= lo < s_end:
+                        matched_sec = sec
                         break
+                if matched_sec is not None:
+                    body = matched_sec.text.strip()
+                    if len(body) <= max_chars and matched_sec.heading in self.headings:
+                        quote = body if body.startswith(matched_sec.heading) else matched_sec.heading + "\n" + body
+                else:
+                    for sec in self.sections:
+                        body = sec.text.strip()
+                        if paragraph in body and len(body) <= max_chars and sec.heading in self.headings:
+                            quote = body if body.startswith(sec.heading) else sec.heading + "\n" + body
+                            break
             if quote and quote not in found: found.append(quote)
             if len(found) >= max_items: break
         return found
@@ -126,8 +146,12 @@ class Policy:
         return sum(n.count(_norm(k)) for k in kws if k)
 
     def has_section_about(self, kws: List[str]) -> bool:
+        norm_kws = [nk for nk in (_norm(k) for k in kws) if nk]
+        if not norm_kws:
+            return False
         for h in self.headings:
-            if any(k in h for k in kws):
+            nh = _norm(h)
+            if any(nk in nh for nk in norm_kws):
                 return True
         return False
 
@@ -153,14 +177,32 @@ def _norm(s: str) -> str:
 # 读取各种格式
 # ---------------------------------------------------------------------------
 
+def _decode_text_bytes(raw: bytes) -> str:
+    """兼容 UTF-8 / UTF-8-BOM / UTF-16-BOM / GB18030(GBK) 的纯文本解码。"""
+    if raw.startswith(b"\xef\xbb\xbf"):
+        try:
+            return raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            pass
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="replace")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        try:
+            return raw.decode("gb18030")
+        except UnicodeDecodeError:
+            return raw.decode("utf-8", errors="replace")
+
+
 def load_policy(path: str) -> Policy:
     ext = os.path.splitext(path)[1].lower()
     hyperlinks: List[Dict] = []
     if ext == ".docx":
         text, styles, headings, hyperlinks = _read_docx(path)
     elif ext in (".txt", ".md"):
-        with open(path, "r", encoding="utf-8", errors="ignore") as f:
-            text = f.read()
+        with open(path, "rb") as f:
+            text = _decode_text_bytes(f.read())
         styles, headings = [], []
     elif ext == ".pdf":
         text, hyperlinks = _read_pdf_with_links(path)
