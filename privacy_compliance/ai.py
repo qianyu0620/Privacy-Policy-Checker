@@ -41,7 +41,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Tuple
 from .dates import date_finding, is_date_rule
 from .model import (Check, Finding, Rule, CONFORM, NONCONFORM, PENDING,
                     PRIO_ISSUE, PRIO_SUGGEST)
-from .providers import is_keyless_base_url
+from .providers import is_keyless_base_url, normalize_base_url, provider_for_base_url
 
 DEFAULT_BASE_URL = "https://api.deepseek.com"
 DEFAULT_MODEL = "deepseek-chat"
@@ -62,7 +62,7 @@ def resolve_model(base_url: str = "", model: str = "") -> str:
         return name
     try:
         from .providers import default_model_for
-        return default_model_for(base_url) or ""
+        return default_model_for(normalize_base_url(base_url)) or ""
     except Exception:
         return ""
 
@@ -133,8 +133,9 @@ _REASONING_MODEL_RE = re.compile(
     r"|(?<![a-z0-9])o[134](?:-[a-z0-9]+)?$|thinking)",
     re.I,
 )
-_THINK_BLOCK_RE = re.compile(r"<think\b[^>]*>.*?</think>", re.I | re.S)
-_THINK_OPEN_RE = re.compile(r"<think\b[^>]*>", re.I)
+_THINK_BLOCK_RE = re.compile(r"<think(?:ing)?\b[^>]*>.*?</think(?:ing)?>", re.I | re.S)
+_THINK_OPEN_RE = re.compile(r"<think(?:ing)?\b[^>]*>", re.I)
+_THINK_CLOSE_RE = re.compile(r"</think(?:ing)?>", re.I)
 
 
 def is_reasoning_model(model: str) -> bool:
@@ -143,17 +144,31 @@ def is_reasoning_model(model: str) -> bool:
 
 
 def _strip_think_blocks(text: str) -> Tuple[str, bool]:
-    """剥离模型正文中的 <think>...</think>（及未闭合的 <think>...）块，防止草稿 JSON 污染解析。"""
-    if not text:
+    """剥离模型正文中的 <think>/<thinking> 思考块（含 vLLM 孤立 </think> 与未闭合 <think>），
+    同时对合法顶层 JSON 做快路径保护，避免误伤证据字符串里的字面量标签。"""
+    raw = (text or "").strip()
+    if not raw:
         return "", False
+    if raw.startswith("{") and raw.endswith("}"):
+        try:
+            if isinstance(json.loads(raw), dict):
+                return raw, False
+        except Exception:
+            pass
     had_think = False
     cleaned, n_sub = _THINK_BLOCK_RE.subn("", text)
     if n_sub:
         had_think = True
-    m = _THINK_OPEN_RE.search(cleaned)
-    if m:
-        cleaned = cleaned[:m.start()]
-        had_think = True
+    if not cleaned.lstrip().startswith("{"):
+        closes = list(_THINK_CLOSE_RE.finditer(cleaned))
+        if closes:
+            cleaned = cleaned[closes[-1].end():]
+            had_think = True
+    if not cleaned.lstrip().startswith("{"):
+        m = _THINK_OPEN_RE.search(cleaned)
+        if m:
+            cleaned = cleaned[:m.start()]
+            had_think = True
     return cleaned.strip(), had_think
 
 
@@ -168,7 +183,7 @@ class DeepSeekClient:
                  model: str = "", timeout: int = 120,
                  max_retries: int = 3,
                  cancel_event: Optional[threading.Event] = None):
-        self.base_url = (base_url or DEFAULT_BASE_URL).rstrip("/")
+        self.base_url = normalize_base_url(base_url) or DEFAULT_BASE_URL
         self.api_key = (api_key or "").strip()
         if not self.api_key and not is_keyless_base_url(self.base_url):
             raise AiError("未提供 API Key")
@@ -237,8 +252,9 @@ class DeepSeekClient:
         token_key = "max_tokens"
         last_error = None
         budget = max(256, int(max_tokens or 4096))
-        if json_mode and is_reasoning_model(self.model):
-            budget = min(max(budget, 12288), self.MAX_TOKENS_CAP)
+        if is_reasoning_model(self.model):
+            min_reasoning_budget = 12288 if json_mode else 2048
+            budget = min(max(budget, min_reasoning_budget), self.MAX_TOKENS_CAP)
         retried = False
         while True:
             self._check_cancel()
@@ -868,20 +884,24 @@ def _judge_batch(client: DeepSeekClient, policy, batch: List[Rule],
 # 同一份政策重跑时才体现——留最近的足够，旧的靠 LRU 淘汰。
 _CACHE_MAX = 4000
 _CACHE: "OrderedDict[str, Dict]" = OrderedDict()
+_CACHE_LOCK = threading.Lock()
 
 
 def _cache_get(key: str) -> Optional[Dict]:
-    hit = _CACHE.get(key)
-    if hit is not None:
-        _CACHE.move_to_end(key)
-    return hit
+    with _CACHE_LOCK:
+        hit = _CACHE.get(key)
+        if hit is not None:
+            _CACHE.move_to_end(key)
+            return dict(hit)
+        return None
 
 
 def _cache_put(key: str, value: Dict) -> None:
-    _CACHE[key] = value
-    _CACHE.move_to_end(key)
-    while len(_CACHE) > _CACHE_MAX:
-        _CACHE.popitem(last=False)
+    with _CACHE_LOCK:
+        _CACHE[key] = dict(value)
+        _CACHE.move_to_end(key)
+        while len(_CACHE) > _CACHE_MAX:
+            _CACHE.popitem(last=False)
 
 
 # 上一次 adjudicate 里失败的批次说明。上层用它判断「AI 到底有没有生效」——
@@ -992,7 +1012,7 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
     total_steps = len(batches) + (1 if judged else 0)
     done = 0
     if progress:
-        progress(0, total_steps, "已命中缓存 %d 项" % len(judged) if judged else "准备中")
+        progress(0, max(1, total_steps), "已命中缓存 %d 项" % len(judged) if judged else "准备中")
 
     failed_batches: List[str] = []
     _failed_store().clear()
@@ -1236,13 +1256,18 @@ def list_models(api_key: str, base_url: str = DEFAULT_BASE_URL,
       preset  —— 服务商没给 / 给不出，退回 providers.py 里预置的
       empty   —— 两边都没有（自定义网关常见）
     """
-    base = (base_url or DEFAULT_BASE_URL).rstrip("/")
+    base = normalize_base_url(base_url or DEFAULT_BASE_URL)
     key = (api_key or "").strip()
     if not base:
         return {"ok": False, "models": [], "source": "empty",
                 "error": "未提供 baseUrl"}
 
-    # 少数服务商（如 ollama）不需要 Key；其余没 Key 必定 401，不必白跑一趟。
+    # 少数服务商（如 ollama）不需要 Key；其余已知需鉴权的服务商没 Key 必定 401，不必白跑一趟。
+    known_prov = provider_for_base_url(base)
+    if (not key and not is_keyless_base_url(base)
+            and known_prov is not None and known_prov.get("requiresKey", True) is not False):
+        return {"ok": False, "models": [], "source": "empty",
+                "error": "未提供 API Key"}
     url = base + "/models"
     req = urllib.request.Request(url, method="GET", headers={"Accept": "application/json"})
     if key:

@@ -17,6 +17,7 @@ import { dirname, extname, join, resolve as resolvePath, basename, sep } from "n
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
+import { StringDecoder } from "node:string_decoder";
 
 /**
  * 插件包所在目录。这个包里 index.js 与后端（privacy_compliance/ + scripts/ + data/ + templates/）
@@ -256,33 +257,30 @@ function wantsNdjson(req) {
 }
 
 function attachStderrProgress(child, onProgress, errChunks) {
+  const decoder = new StringDecoder("utf8");
   let rem = "";
+  const emitLine = (line) => {
+    if (line.startsWith("@@PROGRESS@@")) {
+      if (onProgress) {
+        try {
+          const evt = JSON.parse(line.slice(12));
+          onProgress(evt);
+        } catch {}
+      }
+    } else if (line) {
+      errChunks.push(Buffer.from(line + "\n", "utf8"));
+    }
+  };
   child.stderr.on("data", (chunk) => {
-    const s = rem + chunk.toString("utf8");
+    const s = rem + decoder.write(chunk);
     const lines = s.split("\n");
     rem = lines.pop() || "";
-    for (const line of lines) {
-      if (line.startsWith("@@PROGRESS@@")) {
-        if (onProgress) {
-          try {
-            const evt = JSON.parse(line.slice(12));
-            onProgress(evt);
-          } catch {}
-        }
-      } else if (line) {
-        errChunks.push(Buffer.from(line + "\n", "utf8"));
-      }
-    }
+    for (const line of lines) emitLine(line);
   });
   return () => {
+    rem += decoder.end();
     if (rem) {
-      if (rem.startsWith("@@PROGRESS@@")) {
-        if (onProgress) {
-          try { onProgress(JSON.parse(rem.slice(12))); } catch {}
-        }
-      } else {
-        errChunks.push(Buffer.from(rem, "utf8"));
-      }
+      emitLine(rem);
       rem = "";
     }
   };
@@ -317,15 +315,23 @@ function runCli(command, payload, cfg, { timeoutMs = 600000, onProgress = null, 
     const outChunks = [];
     const errChunks = [];
     let settled = false;
+    let cancelledByClient = false;
+    let killTimer = null;
     const onCloseCancel = () => {
       if (resForCancel && !resForCancel.writableEnded) {
+        cancelledByClient = true;
         try { child.kill("SIGTERM"); } catch {}
+        killTimer = setTimeout(() => {
+          try { child.kill("SIGKILL"); } catch {}
+        }, 1500);
+        killTimer.unref?.();
       }
     };
     if (resForCancel) resForCancel.once("close", onCloseCancel);
     const finish = (value) => {
       if (settled) return;
       settled = true;
+      if (killTimer) clearTimeout(killTimer);
       if (resForCancel) resForCancel.off("close", onCloseCancel);
       resolve(value);
     };
@@ -354,6 +360,10 @@ function runCli(command, payload, cfg, { timeoutMs = 600000, onProgress = null, 
     child.on("close", (code) => {
       clearTimeout(timer);
       flushErr();
+      if (cancelledByClient) {
+        finish({ ok: false, code: "cancelled", cancelled: true, error: "已取消" });
+        return;
+      }
       const stdout = Buffer.concat(outChunks).toString("utf8").trim();
       const stderr = Buffer.concat(errChunks).toString("utf8").trim();
       if (!stdout) {
@@ -492,15 +502,23 @@ function runBetaPython(script, payload, cfg, { onProgress = null, resForCancel =
     const outChunks = [];
     const errChunks = [];
     let settled = false;
+    let cancelledByClient = false;
+    let killTimer = null;
     const onCloseCancel = () => {
       if (resForCancel && !resForCancel.writableEnded) {
+        cancelledByClient = true;
         try { child.kill("SIGTERM"); } catch {}
+        killTimer = setTimeout(() => {
+          try { child.kill("SIGKILL"); } catch {}
+        }, 1500);
+        killTimer.unref?.();
       }
     };
     if (resForCancel) resForCancel.once("close", onCloseCancel);
     const finish = (value) => {
       if (settled) return;
       settled = true;
+      if (killTimer) clearTimeout(killTimer);
       if (resForCancel) resForCancel.off("close", onCloseCancel);
       clearTimeout(timer);
       resolve(value);
@@ -515,6 +533,10 @@ function runBetaPython(script, payload, cfg, { onProgress = null, resForCancel =
     child.on("error", (error) => finish({ ok: false, error: String(error?.message || error), code: "spawn-failed" }));
     child.on("close", () => {
       flushErr();
+      if (cancelledByClient) {
+        finish({ ok: false, code: "cancelled", cancelled: true, error: "已取消" });
+        return;
+      }
       const out = Buffer.concat(outChunks).toString("utf8").trim();
       const err = Buffer.concat(errChunks).toString("utf8").trim();
       if (!out) {
@@ -558,17 +580,25 @@ function runBetaStream(prefix, req, cfg, declared, { onProgress = null, resForCa
     const out = [];
     const err = [];
     let settled = false;
+    let cancelledByClient = false;
+    let killTimer = null;
     // 大包解压 + dex 扫描可能到分钟级；带 AI 研判时逐批走模型，留足时间。
     const timeout = 600000;
     const onCloseCancel = () => {
       if (resForCancel && !resForCancel.writableEnded) {
+        cancelledByClient = true;
         try { child.kill("SIGTERM"); } catch {}
+        killTimer = setTimeout(() => {
+          try { child.kill("SIGKILL"); } catch {}
+        }, 1500);
+        killTimer.unref?.();
       }
     };
     if (resForCancel) resForCancel.once("close", onCloseCancel);
     const finish = (value) => {
       if (settled) return;
       settled = true;
+      if (killTimer) clearTimeout(killTimer);
       if (resForCancel) resForCancel.off("close", onCloseCancel);
       clearTimeout(timer);
       resolve(value);
@@ -577,6 +607,7 @@ function runBetaStream(prefix, req, cfg, declared, { onProgress = null, resForCa
       try { child.kill("SIGKILL"); } catch {}
       finish({ ok: false, code: "timeout", error: "解析超时（超过 " + Math.round(timeout / 1000) + " 秒）" });
     }, timeout);
+    timer.unref?.();
     child.stdout.on("data", (chunk) => out.push(chunk));
     const flushErr = attachStderrProgress(child, onProgress, err);
     child.on("error", (error) => finish({ ok: false, error: error.message, code: "spawn-failed" }));
@@ -590,6 +621,19 @@ function runBetaStream(prefix, req, cfg, declared, { onProgress = null, resForCa
       req.off("data", onBodyData);
       req.off("error", onBodyError);
       flushErr();
+      if (cancelledByClient) {
+        finish({ ok: false, code: "cancelled", cancelled: true, error: "已取消" });
+        return;
+      }
+      const text = Buffer.concat(out).toString("utf8").trim();
+      let parsed = null;
+      if (text) {
+        try { parsed = JSON.parse(text); } catch {}
+      }
+      if (parsed && (parsed.code === "too-large" || parsed.code === "bad-request")) {
+        finish(parsed);
+        return;
+      }
       if (declared > 0 && forwarded !== declared) {
         finish({
           ok: false,
@@ -598,7 +642,6 @@ function runBetaStream(prefix, req, cfg, declared, { onProgress = null, resForCa
         });
         return;
       }
-      const text = Buffer.concat(out).toString("utf8").trim();
       if (!text) {
         finish({
           ok: false,
@@ -607,10 +650,10 @@ function runBetaStream(prefix, req, cfg, declared, { onProgress = null, resForCa
         });
         return;
       }
-      try {
-        finish(JSON.parse(text));
-      } catch (error) {
-        finish({ ok: false, error: "解析器输出不是合法 JSON：" + error.message, code: "bad-output" });
+      if (parsed !== null) {
+        finish(parsed);
+      } else {
+        finish({ ok: false, error: "解析器输出不是合法 JSON", code: "bad-output" });
       }
     });
     child.stdin.on("error", () => {});
@@ -647,6 +690,7 @@ except Exception as e:
 
 /** 把请求体读完扔掉（回错之前必须先做完，否则浏览器拿到的是网络错误）。 */
 function drainRequest(req, { maxBytes = ARTIFACT_MAX_BYTES * 2, maxMs = 120000 } = {}) {
+  if (!req || req.readableEnded || req.destroyed) return Promise.resolve();
   return new Promise((done) => {
     let seen = 0;
     let finished = false;
@@ -1078,6 +1122,14 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
     } catch (error) {
       await drainRequest(req);
       writeJson(res, 400, { ok: false, code: "bad-request", error: String(error?.message ?? error) });
+      return;
+    }
+    if (declared > 0 && declared - prefix.length > ARTIFACT_MAX_BYTES) {
+      await drainRequest(req);
+      writeJson(res, 413, {
+        ok: false, code: "too-large",
+        error: "安装包超过 " + Math.round(ARTIFACT_MAX_BYTES / 1048576) + "MB 上限，已拒绝解析",
+      });
       return;
     }
     if (wantsNdjson(req)) {

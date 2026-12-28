@@ -84,43 +84,62 @@ def scan_text(text, label, hits):
             hits.append((label, name))
 
 
-def main():
-    root = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else ".")
-    hits = []
-    for path in iter_files(root):
-        rel = os.path.relpath(path, root).replace(os.sep, "/")
-        if rel in EXEMPT_FILES:
-            continue
-        if path.lower().endswith((".docx", ".xlsx", ".pptx")):
-            try:
-                with zipfile.ZipFile(path) as zf:
-                    for member in zf.namelist():
-                        if not (member.endswith(".xml") or member.endswith(".rels")):
-                            continue
-                        try:
-                            data = zf.read(member).decode("utf-8", "ignore")
-                        except Exception:
-                            continue
-                        scan_text(data, "%s!%s" % (rel, member), hits)
-            except zipfile.BadZipFile:
-                print("[SKIP] 不是合法 zip：%s" % rel)
-            continue
-        ext = os.path.splitext(path)[1].lower()
-        if ext not in TEXT_EXT:
-            continue
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def scan_file(path, base_root, hits):
+    rel = os.path.relpath(path, base_root).replace(os.sep, "/")
+    rel_repo = os.path.relpath(path, REPO_ROOT).replace(os.sep, "/")
+    if rel in EXEMPT_FILES or rel_repo in EXEMPT_FILES:
+        return
+    if path.lower().endswith((".docx", ".xlsx", ".pptx")):
         try:
-            data = open(path, encoding="utf-8").read()
-        except Exception:
-            continue
-        scan_text(data, rel, hits)
+            with zipfile.ZipFile(path) as zf:
+                for member in zf.namelist():
+                    if not (member.endswith(".xml") or member.endswith(".rels")):
+                        continue
+                    try:
+                        data = zf.read(member).decode("utf-8", "ignore")
+                    except Exception:
+                        continue
+                    scan_text(data, "%s!%s" % (rel, member), hits)
+        except zipfile.BadZipFile:
+            print("[SKIP] 不是合法 zip：%s" % rel)
+        return
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in TEXT_EXT:
+        return
+    try:
+        data = open(path, encoding="utf-8").read()
+    except Exception:
+        return
+    scan_text(data, rel, hits)
+
+
+def main():
+    raw_targets = sys.argv[1:] or ["."]
+    hits = []
+    scanned = 0
+    for raw_t in raw_targets:
+        target = os.path.abspath(raw_t)
+        if not os.path.exists(target):
+            print("[FAIL] 扫描路径不存在：%s" % target)
+            return 2
+        if os.path.isfile(target):
+            scan_file(target, REPO_ROOT, hits)
+            scanned += 1
+        else:
+            for path in iter_files(target):
+                scan_file(path, target, hits)
+                scanned += 1
 
     if hits:
         print("[FAIL] 发现 %d 处敏感串：" % len(hits))
         for label, pat in hits:
             print("  %-40s  %s" % (label, pat))
         return 1
-    print("[PASS] 敏感串 0 命中（%d 个模式，覆盖 %s 下的全部文本文件与 Office 内部 XML）"
-          % (len(PATTERNS), root))
+    print("[PASS] 敏感串 0 命中（%d 个模式，扫描 %d 个文件/目标）"
+          % (len(PATTERNS), scanned))
     return 0
 
 

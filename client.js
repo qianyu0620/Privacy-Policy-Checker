@@ -198,9 +198,17 @@ window.__ModuleLoader__.load({
           const lum = 0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255);
           return lum < 128;
         }
-        const rgb = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i.exec(raw);
+        const m3 = /^#([0-9a-f]{3})$/i.exec(raw);
+        if (m3) {
+          const r = parseInt(m3[1][0] + m3[1][0], 16);
+          const g = parseInt(m3[1][1] + m3[1][1], 16);
+          const b = parseInt(m3[1][2] + m3[1][2], 16);
+          const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          return lum < 128;
+        }
+        const rgb = /^rgba?\(\s*(\d+(?:\.\d+)?)[,\s]+(\d+(?:\.\d+)?)[,\s]+(\d+(?:\.\d+)?)/i.exec(raw);
         if (rgb) {
-          const lum = 0.2126 * +rgb[1] + 0.7152 * +rgb[2] + 0.0722 * +rgb[3];
+          const lum = 0.2126 * Number(rgb[1]) + 0.7152 * Number(rgb[2]) + 0.0722 * Number(rgb[3]);
           return lum < 128;
         }
       } catch (err) { /* 读不到就按浅色 */ }
@@ -215,7 +223,10 @@ window.__ModuleLoader__.load({
         const win = frameRef.current && frameRef.current.contentWindow;
         if (!win || dark === null) return;
         try {
-          win.postMessage({ type: "pc-theme", dark }, "*");
+          const targetOrigin = (typeof window !== "undefined" && window.location && window.location.origin && window.location.origin !== "null")
+            ? window.location.origin
+            : "*";
+          win.postMessage({ type: "pc-theme", dark }, targetOrigin);
         } catch (err) { /* 跨域或未加载，忽略 */ }
       };
 

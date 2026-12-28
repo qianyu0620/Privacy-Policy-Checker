@@ -20,6 +20,7 @@
 import json
 import os
 import re
+import threading
 import time
 import uuid
 from typing import Dict, List, Optional
@@ -28,6 +29,7 @@ DIR = os.environ.get("PRIVACY_PROJECT_DIR") or os.path.join(
     os.path.expanduser("~"), ".privacy-compliance", "projects")
 MAX_PROJECTS = 200
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,40}$")
+_STORE_LOCK = threading.RLock()
 
 # 项目里允许持久化的字段（白名单，防止将来误把 apiKey 之类写进去）
 FIELDS = ("id", "name", "platform", "standard", "productName", "info",
@@ -55,60 +57,69 @@ def new_id() -> str:
 
 
 def _write_atomic(path: str, payload: str):
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(payload)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    tmp = "%s.%d.%s.tmp" % (path, os.getpid(), uuid.uuid4().hex[:8])
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 def save(project: Dict) -> Dict:
     """整存一个项目，返回补好 id/时间戳的副本。"""
-    _ensure_dir()
-    rec = {k: project.get(k) for k in FIELDS if k in project}
-    from .images import validate_images
-    validate_images(list((rec.get('overrides') or {}).values()))
-    pid = rec.get("id") or new_id()
-    if not _ID_RE.match(pid):
-        raise ValueError("非法项目 id")
-    rec["id"] = pid
-    now = _now()
-    rec["createdAt"] = rec.get("createdAt") or now
-    rec["updatedAt"] = now
-    _write_atomic(_path(pid), json.dumps(rec, ensure_ascii=False))
-    _prune()
-    return rec
+    with _STORE_LOCK:
+        _ensure_dir()
+        rec = {k: project.get(k) for k in FIELDS if k in project}
+        from .images import validate_images
+        validate_images(list((rec.get('overrides') or {}).values()))
+        pid = rec.get("id") or new_id()
+        if not _ID_RE.match(pid):
+            raise ValueError("非法项目 id")
+        rec["id"] = pid
+        now = _now()
+        rec["createdAt"] = rec.get("createdAt") or now
+        rec["updatedAt"] = now
+        _write_atomic(_path(pid), json.dumps(rec, ensure_ascii=False))
+        _prune()
+        return rec
 
 
 def patch(pid: str, changes: Dict) -> Dict:
     """局部更新（自动保存走这条，前端每次只发改动的字段）。"""
-    rec = load(pid)
-    if rec is None:
-        rec = {"id": pid}
-        rec["createdAt"] = _now()
-    changes = changes or {}
-    plat_changed = bool(
-        "platform" in changes and rec.get("platform") and changes["platform"] != rec.get("platform")
-    )
-    replace_overrides = bool(changes.get("replaceOverrides"))
-    if plat_changed and "overrides" not in changes:
-        rec["overrides"] = {}
-    for k, v in changes.items():
-        if k not in FIELDS or k in ("id", "createdAt"):
-            continue
-        # overrides：切换平台 / 传空对象 / 显式 replaceOverrides 时整表替换，防止旧平台覆盖项僵尸复活；
-        # 同平台下的局部更新仍按编号合并。
-        if k == "overrides" and isinstance(v, dict):
-            if plat_changed or len(v) == 0 or replace_overrides:
-                rec[k] = dict(v)
+    with _STORE_LOCK:
+        rec = load(pid)
+        if rec is None:
+            rec = {"id": pid}
+            rec["createdAt"] = _now()
+        changes = changes or {}
+        plat_changed = bool(
+            "platform" in changes and rec.get("platform") and changes["platform"] != rec.get("platform")
+        )
+        replace_overrides = bool(changes.get("replaceOverrides"))
+        if plat_changed and "overrides" not in changes:
+            rec["overrides"] = {}
+        for k, v in changes.items():
+            if k not in FIELDS or k in ("id", "createdAt"):
+                continue
+            # overrides：切换平台 / 传空对象 / 显式 replaceOverrides 时整表替换，防止旧平台覆盖项僵尸复活；
+            # 同平台下的局部更新仍按编号合并。
+            if k == "overrides" and isinstance(v, dict):
+                if plat_changed or len(v) == 0 or replace_overrides:
+                    rec[k] = dict(v)
+                else:
+                    merged = dict(rec.get("overrides") or {})
+                    merged.update(v)
+                    rec[k] = merged
             else:
-                merged = dict(rec.get("overrides") or {})
-                merged.update(v)
-                rec[k] = merged
-        else:
-            rec[k] = v
-    return save(rec)
+                rec[k] = v
+        return save(rec)
 
 
 def load(pid: str) -> Optional[Dict]:
@@ -126,14 +137,15 @@ def load(pid: str) -> Optional[Dict]:
 
 
 def delete(pid: str) -> bool:
-    try:
-        p = _path(pid)
-    except ValueError:
+    with _STORE_LOCK:
+        try:
+            p = _path(pid)
+        except ValueError:
+            return False
+        if os.path.exists(p):
+            os.remove(p)
+            return True
         return False
-    if os.path.exists(p):
-        os.remove(p)
-        return True
-    return False
 
 
 def list_projects(limit: int = 100) -> List[Dict]:
@@ -170,19 +182,20 @@ def list_projects(limit: int = 100) -> List[Dict]:
 
 def _prune():
     """超出上限时按 updatedAt 淘汰最旧的。"""
-    files = [fn for fn in os.listdir(DIR) if fn.endswith(".json")]
-    if len(files) <= MAX_PROJECTS:
-        return
-    scored = []
-    for fn in files:
-        p = os.path.join(DIR, fn)
-        try:
-            scored.append((os.path.getmtime(p), p))
-        except OSError:
-            pass
-    scored.sort()
-    for _mt, p in scored[: max(0, len(scored) - MAX_PROJECTS)]:
-        try:
-            os.remove(p)
-        except OSError:
-            pass
+    with _STORE_LOCK:
+        files = [fn for fn in os.listdir(DIR) if fn.endswith(".json")]
+        if len(files) <= MAX_PROJECTS:
+            return
+        scored = []
+        for fn in files:
+            p = os.path.join(DIR, fn)
+            try:
+                scored.append((os.path.getmtime(p), p))
+            except OSError:
+                pass
+        scored.sort()
+        for _mt, p in scored[: max(0, len(scored) - MAX_PROJECTS)]:
+            try:
+                os.remove(p)
+            except OSError:
+                pass

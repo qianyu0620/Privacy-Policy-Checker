@@ -153,6 +153,22 @@ def _policy_summary(p):
     return d
 
 
+def _policy_sig(text):
+    import hashlib
+    s = (text or "").strip()
+    return hashlib.sha1(s.encode("utf-8")).hexdigest()[:16] if s else ""
+
+
+def _artifact_has_raw_facts(art):
+    return isinstance(art, dict) and any(
+        bool(art.get(k))
+        for k in ("manifest", "permissions", "packages", "usage",
+                  "capabilities", "thirdPartyFrameworks", "assets", "nativeLibs",
+                  "apiRefs", "policyPages", "appConfig", "privacyCollected",
+                  "requiredReasonAPIs", "trackingDomains")
+    )
+
+
 # ---------------------------------------------------------------------------
 # analyze
 # ---------------------------------------------------------------------------
@@ -225,15 +241,26 @@ def cmd_analyze(req, progress_cb=None, cancel_event=None):
             # 旧 findings 的编号当成本次编号：97 项与 184 项里同一个 5.2.7.1
             # 指向的是不同检测项。包格式与当前口径相容就按当前口径重算一次
             # 静态判定（纯本地、毫秒级），这样行关联和政策交叉核对都是对的。
-            if str(pkg_platform) != str(platform):
-                if not _judge_mod.platform_mismatch(artifact, platform):
-                    # judge.evaluate 的 policy 是**纯文本**（内部直接 .lower()），
-                    # 而这里的 policy 是 Policy 对象——传对象进去会整段装配失败。
-                    policy_text = getattr(policy, "full_text", "") or ""
-                    artifact = dict(artifact)
-                    artifact["findings"] = _judge_mod.evaluate(
-                        artifact, platform, policy=policy_text or None)
-                    pkg_platform = platform
+            policy_text = getattr(policy, "full_text", "") or ""
+            cur_sig = _policy_sig(policy_text)
+            need_reeval = False
+            if not _judge_mod.platform_mismatch(artifact, platform):
+                if str(pkg_platform) != str(platform):
+                    need_reeval = True
+                elif policy_text and _artifact_has_raw_facts(artifact) and (
+                    not artifact.get("crossChecked")
+                    or (artifact.get("crossPolicySig") or "") != cur_sig
+                ):
+                    need_reeval = True
+            if need_reeval:
+                # judge.evaluate 的 policy 是**纯文本**（内部直接 .lower()），
+                # 而这里的 policy 是 Policy 对象——传对象进去会整段装配失败。
+                artifact = dict(artifact)
+                artifact["findings"] = _judge_mod.evaluate(
+                    artifact, platform, policy=policy_text or None)
+                artifact["crossChecked"] = bool(policy_text)
+                artifact["crossPolicySig"] = cur_sig
+                pkg_platform = platform
             facts = _aj._facts_block(artifact, pkg_platform)
             lines = []
             for pf in (artifact.get("findings") or [])[:60]:
@@ -382,6 +409,8 @@ def cmd_analyze(req, progress_cb=None, cancel_event=None):
                 continue
             if ov.get("conclusion"):
                 f.conclusion = ov["conclusion"]
+                if f.conclusion in (CONFORM, engine_mod.NA) and ov.get("advice") is None:
+                    f.advice = "无"
             if ov.get("process") is not None:
                 f.process = ov["process"]
             if ov.get("advice") is not None:
@@ -686,6 +715,7 @@ def cmd_artifact_parse(req, raw=None, progress_cb=None, cancel_event=None):
         result["findings"] = judge.evaluate(result, platform, policy=policy or None)
         result["judgeStats"] = judge.summarize(result["findings"])
         result["crossChecked"] = bool(policy)
+        result["crossPolicySig"] = _policy_sig(policy)
     except Exception as exc:
         _log("[artifact] judge failed:", exc)
         result["findings"] = []
@@ -713,6 +743,7 @@ def cmd_artifact_parse(req, raw=None, progress_cb=None, cancel_event=None):
         # 没开 AI 但给了政策：登记一下，后面「分析」那一步补跑 AI 时要用它
         result["policyForAi"] = policy
 
+    result["aiCrossChecked"] = bool(policy and (result.get("ai") or {}).get("used"))
     return {"ok": True, **result}
 
 
@@ -851,19 +882,18 @@ def cmd_artifact_ai(req, progress_cb=None, cancel_event=None):
             policy_error = str(exc)[:200]
             _log("[artifact/ai] 政策文件解析失败：", exc)
     result = dict(artifact)
-    if policy and (not artifact.get("crossChecked")
-                   or str(artifact.get("platform") or "") != str(platform)):
+    cur_sig = _policy_sig(policy)
+    if policy and _artifact_has_raw_facts(result) and (
+        not artifact.get("crossChecked")
+        or str(artifact.get("platform") or "") != str(platform)
+        or (artifact.get("crossPolicySig") or "") != cur_sig
+    ):
         try:
             from beta_package_analysis import judge as judge_mod
-            has_raw_facts = any(
-                bool(result.get(k))
-                for k in ("manifest", "permissions", "packages", "usage",
-                          "capabilities", "thirdPartyFrameworks", "assets", "nativeLibs")
-            )
-            if has_raw_facts:
-                re_evaluated = judge_mod.evaluate(result, platform, policy=policy)
-                if re_evaluated:
-                    result["findings"] = re_evaluated
+            re_evaluated = judge_mod.evaluate(result, platform, policy=policy)
+            if re_evaluated is not None:
+                result["findings"] = re_evaluated
+                result["crossPolicySig"] = cur_sig
         except Exception as exc:  # noqa: BLE001
             _log("[artifact/ai] 重新执行静态交叉核对失败：", exc)
     try:
@@ -877,6 +907,7 @@ def cmd_artifact_ai(req, progress_cb=None, cancel_event=None):
         ai["policyError"] = policy_error
     if policy:
         result["crossChecked"] = True
+        result["crossPolicySig"] = cur_sig
     try:
         stats = judge_stats(result.get("findings") or [])
     except Exception as exc:  # noqa: BLE001 - 统计失败不能丢掉 AI 研判结果
@@ -884,7 +915,9 @@ def cmd_artifact_ai(req, progress_cb=None, cancel_event=None):
         stats = artifact.get("judgeStats") or {}
     return {"ok": True, "platform": platform, "findings": result.get("findings") or [],
             "judgeStats": stats, "ai": ai,
-            "crossChecked": bool(result.get("crossChecked"))}
+            "crossChecked": bool(result.get("crossChecked")),
+            "crossPolicySig": result.get("crossPolicySig") or "",
+            "aiCrossChecked": bool(policy and ai.get("used"))}
 
 
 def judge_stats(findings):
@@ -1044,7 +1077,8 @@ def cmd_test_model(req):
     模型名可以留空：这时按 baseUrl 用该服务商的快速档去试，省得用户为了
     测个 Key 还得先记住某个具体模型名。
     """
-    base_url = (req.get("baseUrl") or "").strip().rstrip("/")
+    from privacy_compliance.providers import normalize_base_url
+    base_url = normalize_base_url(req.get("baseUrl") or "")
     api_key = (req.get("apiKey") or "").strip()
     if not base_url:
         return _err("请先填 baseUrl（例如 https://api.deepseek.com）")
@@ -1072,10 +1106,10 @@ def cmd_list_models(req):
       2. 服务商没给（无此接口/无权限/网络不通）→ 退回 providers.py 预置 → source="preset"
       3. 两边都没有（自定义网关）  → 空列表 + 明确提示手填 → source="empty"
     """
-    from privacy_compliance.providers import PROVIDERS, provider_for_base_url
+    from privacy_compliance.providers import PROVIDERS, normalize_base_url, provider_for_base_url
     from privacy_compliance.ai import list_models
 
-    base_url = (req.get("baseUrl") or "").strip().rstrip("/")
+    base_url = normalize_base_url(req.get("baseUrl") or "")
     api_key = (req.get("apiKey") or "").strip()
     provider = (req.get("provider") or "").strip()
     preset = PROVIDERS.get(provider) or {}

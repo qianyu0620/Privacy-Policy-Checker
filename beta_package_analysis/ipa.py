@@ -430,6 +430,7 @@ def parse_ipa(data: bytes, name: str = "artifact") -> Dict[str, Any]:
             out["error"] = str(exc)
             return out
 
+        infos = [i for i in infos if safe_name(i.filename)]
         names = [i.filename for i in infos]
         out["entries"] = names
         root = _find_app_root(names)

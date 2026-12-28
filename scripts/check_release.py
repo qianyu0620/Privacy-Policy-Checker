@@ -161,6 +161,9 @@ def _scan_history(root):
             for pat in ss.PATTERNS:
                 if pat in text:
                     found.setdefault((path, pat), set()).add(oid)
+            for rx, name in ss.SECRET_REGEXES:
+                if rx.search(text):
+                    found.setdefault((path, name), set()).add(oid)
 
     out = []
     for (path, pat), oids in sorted(found.items()):

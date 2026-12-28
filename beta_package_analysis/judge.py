@@ -659,9 +659,10 @@ def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
     so_names = [str(s).rsplit("/", 1)[-1].lower() for s in (pkg.get("nativeLibs") or [])]
     fw_names = [str(f).lower() for f in (pkg.get("thirdPartyFrameworks") or [])]
 
+    eff_plat = "android" if platform == "app" else ("miniapp" if platform == "harmony" else platform)
     for key, sdk, kind in rows:
         plats = sdk.get("platforms") or []
-        if plats and platform not in plats:
+        if plats and eff_plat not in plats:
             continue
         hit = False
         if kind == "pkg":
@@ -798,7 +799,7 @@ def _sdk_mentioned(sdk: Dict[str, Any], policy: str) -> bool:
 # 就有了方向性依据。这是**唯一**能做静态交叉核对的强判据，所以要做得准。
 # 检索词一律取政策里真实会写的说法，不收「信息」「数据」这类泛词。
 _INFO_TERMS: Dict[str, List[str]] = {
-    "位置信息": ["位置信息", "定位", "行踪轨迹", "地理位置", "常去地点", "经纬度"],
+    "位置信息": ["位置信息", "定位", "行踪轨迹", "地理位置", "精确位置", "粗略位置", "常去地点", "经纬度"],
     "通讯录": ["通讯录", "联系人", "手机通讯录"],
     "短信": ["短信", "验证码", "短信息"],
     "通话记录": ["通话记录", "通信记录", "通话信息"],
@@ -900,6 +901,18 @@ def _collect_info_kinds(pkg: Dict[str, Any], platform: str) -> Dict[str, List[st
         k = _canonical_kind(ref.get("info") or "")
         if k:
             add(k, "API " + str(ref.get("marker")))
+    for cap in (pkg.get("capabilities") or []):
+        api = str(cap.get("api") or "")
+        if not api or api in _MINIAPP_INFRA_APIS:
+            continue
+        k = _canonical_kind(str(cap.get("infoType") or "") + " " + str(cap.get("desc") or ""))
+        if k:
+            add(k, "小程序接口 " + api)
+    for pc in (pkg.get("privacyCollected") or []):
+        for cat in (pc.get("categories") or []):
+            k = _canonical_kind(str(cat))
+            if k:
+                add(k, "iOS 隐私清单 " + str(cat))
     return kinds
 
 
@@ -932,6 +945,23 @@ def _cross_check(findings: List[Dict[str, Any]], pkg: Dict[str, Any],
     """政策文本与包内 SDK 事实比对：没提 = 5.1.3.3 基本成立。就地改 suggested。"""
     sdks = _detect_sdks(pkg, platform)
     if not sdks:
+        tps = [t for t in (pkg.get("thirdParty") or []) if isinstance(t, dict)]
+        if not tps:
+            return
+        for tp in tps:
+            sig = str(tp.get("signature") or "")
+            name = str(tp.get("name") or "")
+            mentioned = _sdk_mentioned({"name": name, "id": sig}, policy)
+            for f in findings:
+                if f["no"] == "5.1.3.3" and f["kind"] == "sdk" and f["source"] == sig:
+                    if mentioned:
+                        f["suggested"] = "倾向符合"
+                        f["evidence"] += "｜政策中已提及该第三方服务商"
+                    else:
+                        f["suggested"] = "倾向不符合"
+                        f["confidence"] = "high"
+                        f["evidence"] += "｜政策全文未出现该第三方服务商"
+                        f["ask"] = "在政策「第三方SDK」章节补充该服务商的名称、收集的信息类型与使用目的"
         return
     missing = [s for s in sdks if not _sdk_mentioned(s, policy)]
     present = [s for s in sdks if _sdk_mentioned(s, policy)]

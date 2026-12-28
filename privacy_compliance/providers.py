@@ -76,17 +76,35 @@ PROVIDERS = {
 }
 
 
+def normalize_base_url(base_url: str) -> str:
+    """清理 baseUrl 尾部斜杠及误粘的 /chat/completions、/completions、/models 端点后缀。"""
+    u = (base_url or "").strip().rstrip("/")
+    if not u:
+        return ""
+    low = u.lower()
+    for suffix in ("/chat/completions", "/completions", "/models"):
+        if low.endswith(suffix):
+            u = u[:len(u) - len(suffix)].rstrip("/")
+            break
+    return u
+
+
 def provider_for_base_url(base_url):
-    """按 baseUrl 找回服务商预设（去尾斜杠、忽略大小写）。
+    """按 baseUrl 找回服务商预设（去尾斜杠、归一化端点后缀、忽略大小写）。
 
     前端允许手改 baseUrl，所以不能只靠 provider 下拉的名字判断——
     用户切了服务商又手动改回地址时，以地址为准才不会拿错默认模型。
     """
-    url = (base_url or "").strip().rstrip("/").lower()
+    url = normalize_base_url(base_url).lower()
     if not url:
         return None
     for p in PROVIDERS.values():
-        if (p.get("baseUrl") or "").rstrip("/").lower() == url:
+        p_url = normalize_base_url(p.get("baseUrl") or "").lower()
+        if not p_url:
+            continue
+        if p_url == url:
+            return p
+        if p_url == "https://api.deepseek.com" and url == "https://api.deepseek.com/v1":
             return p
     return None
 
@@ -107,7 +125,7 @@ def is_keyless_base_url(base_url: str) -> bool:
     p = provider_for_base_url(base_url)
     if p and p.get("requiresKey") is False:
         return True
-    raw = (base_url or "").strip()
+    raw = normalize_base_url(base_url)
     if not raw:
         return False
     try:

@@ -561,21 +561,35 @@ def _cache_key(pkg: Dict[str, Any], platform: str, model: str, standard: str,
 
 _CACHE_MAX = 1000
 _CACHE: "OrderedDict[str, Dict]" = OrderedDict()
+_CACHE_LOCK = threading.Lock()
 _TLS = threading.local()
 
 
 def _cache_get(key: str) -> Optional[Dict]:
-    hit = _CACHE.get(key)
-    if hit is not None:
-        _CACHE.move_to_end(key)
-    return hit
+    with _CACHE_LOCK:
+        hit = _CACHE.get(key)
+        if hit is not None:
+            _CACHE.move_to_end(key)
+            return dict(hit)
+        return None
 
 
 def _cache_put(key: str, value: Dict) -> None:
-    _CACHE[key] = value
-    _CACHE.move_to_end(key)
-    while len(_CACHE) > _CACHE_MAX:
-        _CACHE.popitem(last=False)
+    with _CACHE_LOCK:
+        _CACHE[key] = dict(value)
+        _CACHE.move_to_end(key)
+        while len(_CACHE) > _CACHE_MAX:
+            _CACHE.popitem(last=False)
+
+
+def _cache_merge(key: str, updates: Dict) -> None:
+    with _CACHE_LOCK:
+        merged = dict(_CACHE.get(key) or {})
+        merged.update(updates)
+        _CACHE[key] = merged
+        _CACHE.move_to_end(key)
+        while len(_CACHE) > _CACHE_MAX:
+            _CACHE.popitem(last=False)
 
 
 def _failed_store() -> List[str]:
@@ -720,12 +734,10 @@ def adjudicate(pkg: Dict[str, Any], platform: str,
     key = _cache_key(pkg, platform, model, standard, policy_brief, policy_text, links_brief)
     cached = _cache_get(key) or {}
 
-    batches: List[List[Dict[str, Any]]] = []
-    for i in range(0, len(enriched), batch_size):
-        chunk = enriched[i:i + batch_size]
-        if all(f["no"] in cached for f in chunk):
-            continue
-        batches.append(chunk)
+    uncached = [f for f in enriched if f["no"] not in cached]
+    batches: List[List[Dict[str, Any]]] = [
+        uncached[i:i + batch_size] for i in range(0, len(uncached), batch_size)
+    ]
 
     effective_workers = min(max_workers, 4) if is_reasoning_model(model) else max_workers
     client = (_client(api_key, base_url, model, cancel_event=cancel_event)
@@ -810,7 +822,7 @@ def adjudicate(pkg: Dict[str, Any], platform: str,
     allres = dict(cached)
     allres.update(results)
     if results:
-        _cache_put(key, allres)
+        _cache_merge(key, results)
 
     for f in findings:
         no = f.get("no")

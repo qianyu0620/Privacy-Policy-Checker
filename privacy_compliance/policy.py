@@ -17,6 +17,7 @@ _H_NUM = re.compile(
     r"|\d{1,3}[、.．]\s*\S"
     r"|[（(]\d{1,3}[)）])"
 )
+_HAS_HTTP_URL_RE = re.compile(r"https?://", re.I)
 _SENT_SPLIT = re.compile(r"[。；;\n]")
 
 
@@ -565,7 +566,14 @@ def _read_docx_full(path: str):
             st = _para_style_name(child)
             is_style_h = _is_heading_style(st)
             t_joined = " ".join(lines)
-            is_num_h = (not is_style_h) and len(lines) == 1 and len(lines[0]) <= 60 and bool(_H_NUM.match(lines[0])) and not lines[0].endswith("。")
+            is_num_h = (
+                (not is_style_h)
+                and len(lines) == 1
+                and len(lines[0]) <= 60
+                and bool(_H_NUM.match(lines[0]))
+                and not lines[0].endswith("。")
+                and not _HAS_HTTP_URL_RE.search(lines[0])
+            )
             for ln in lines:
                 idx = len(parts)
                 parts.append(ln)
@@ -657,7 +665,12 @@ def _split_sections(paragraphs: List[str], has_styles: bool, style_headings: Lis
         if has_styles:
             is_h = (idx in style_heading_idxs) if style_heading_idxs is not None else (t in style_headings)
         else:
-            is_h = len(t) <= 60 and bool(_H_NUM.match(t)) and not t.endswith("。")
+            is_h = (
+                len(t) <= 60
+                and bool(_H_NUM.match(t))
+                and not t.endswith("。")
+                and not _HAS_HTTP_URL_RE.search(t)
+            )
         # 长段也可能以 "三、" 开头但其实是正文，加长度与句号限制
         if is_h:
             if buf:

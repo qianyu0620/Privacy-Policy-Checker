@@ -89,20 +89,30 @@ def run_check():
         say("缺少  %s" % ", ".join(pkg for pkg, _ in miss))
         return False
     say("依赖    齐全（python-docx / openpyxl / lxml）")
+    platforms = ("weixin", "gzghao", "zhifubao", "miniapp", "harmony", "android", "ios")
     try:
         sys.path.insert(0, HERE)
         from privacy_compliance import engine
-        for plat in ("weixin", "zhifubao"):
+        from privacy_compliance.docx_writer import template_paths
+        for plat in platforms:
             rules = engine.load_rules(plat)
             say("规则库  %s：%d 项（%d 项带判定逻辑）"
                 % (plat, len(rules), sum(1 for r in rules if r.checks)))
     except Exception as exc:
         say("规则库  加载失败：%s" % exc)
         return False
-    for name in ("report_template.docx", "summary_template.xlsx"):
-        p = os.path.join(HERE, "templates", name)
-        say("模板    %s  %s" % ("OK  " if os.path.exists(p) else "缺失", name))
-    return True
+    seen_tpl = []
+    for plat in platforms:
+        for p in template_paths(plat):
+            if p not in seen_tpl:
+                seen_tpl.append(p)
+    all_ok = True
+    for p in seen_tpl:
+        exists = os.path.exists(p)
+        if not exists:
+            all_ok = False
+        say("模板    %s  %s" % ("OK  " if exists else "缺失", os.path.basename(p)))
+    return all_ok
 
 
 def main(argv=None):

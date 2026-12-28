@@ -25,6 +25,7 @@ import ipaddress
 import json
 import mimetypes
 import os
+import select
 import socket
 import struct
 import sys
@@ -335,10 +336,12 @@ class Handler(BaseHTTPRequestHandler):
         return "application/x-ndjson" in (self.headers.get("Accept") or "").lower()
 
     def _run_ndjson_stream(self, fn):
-        """以 HTTP/1.1 chunked NDJSON 推送实时进度，客户端断开时置位 cancel_event。"""
+        """以 HTTP/1.1 chunked NDJSON 推送实时进度，客户端断开时立即置位 cancel_event。"""
         cancel_event = threading.Event()
+        stream_done = threading.Event()
         write_lock = threading.Lock()
         closed = False
+        eof_closed = False
 
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
@@ -347,11 +350,39 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
+        if self.command == "HEAD":
+            return
+
+        conn_sock = getattr(self, "connection", None)
+
+        def _watch_disconnect():
+            nonlocal eof_closed
+            if conn_sock is None:
+                return
+            while not stream_done.is_set() and not cancel_event.is_set():
+                try:
+                    rlist, _, _ = select.select([conn_sock], [], [], 0.15)
+                    if not rlist or stream_done.is_set():
+                        continue
+                    peek = conn_sock.recv(1, socket.MSG_PEEK)
+                    if peek == b"":
+                        eof_closed = True
+                        cancel_event.set()
+                        return
+                except BlockingIOError:
+                    continue
+                except (ConnectionResetError, BrokenPipeError, OSError):
+                    eof_closed = True
+                    cancel_event.set()
+                    return
+
+        watcher = threading.Thread(target=_watch_disconnect, daemon=True)
+        watcher.start()
 
         def _send_event(obj):
             nonlocal closed
             with write_lock:
-                if closed:
+                if closed or eof_closed:
                     return
                 try:
                     line = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
@@ -376,14 +407,15 @@ class Handler(BaseHTTPRequestHandler):
                          "detail": traceback.format_exc()[-1000:]},
             })
         finally:
+            stream_done.set()
             with write_lock:
-                if not closed:
+                if not closed and not eof_closed:
                     try:
                         self.wfile.write(b"0\r\n\r\n")
                         self.wfile.flush()
                     except (BrokenPipeError, ConnectionResetError, OSError):
                         closed = True
-                if closed:
+                if closed or eof_closed:
                     self.close_connection = True
 
     def _handle_command(self, command, req):
@@ -562,6 +594,11 @@ class Handler(BaseHTTPRequestHandler):
                 "error": "选项必须是 JSON 对象",
             }, 400)
         data = self._read_exact(rem)
+        if len(data) < rem:
+            return self._json({
+                "ok": False, "code": "truncated",
+                "error": "上传不完整：声明 %d 字节，实际收到 %d 字节，请重新选择安装包再解析" % (rem, len(data)),
+            }, 400)
         if len(data) > ARTIFACT_MAX_BYTES:
             return self._json({
                 "ok": False, "code": "too-large",

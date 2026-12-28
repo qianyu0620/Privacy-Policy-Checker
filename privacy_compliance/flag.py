@@ -20,11 +20,14 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import uuid
 
 STATE_DIR = os.environ.get("PRIVACY_STATE_DIR") or os.path.join(
     os.path.expanduser("~"), ".privacy-compliance")
 STATE_FILE = os.path.join(STATE_DIR, "beta.json")
 ENV_VAR = "BETA_PACKAGE_ANALYSIS_ENABLED"
+_FLAG_LOCK = threading.Lock()
 
 _TRUE = {"1", "true", "yes", "on", "启用", "开"}
 
@@ -87,14 +90,22 @@ def set_enabled(value) -> dict:
         value = value.strip().lower() in _TRUE
     else:
         value = bool(value)
-    os.makedirs(STATE_DIR, exist_ok=True)
-    tmp = STATE_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"enabled": value, "envVar": ENV_VAR,
-                   "note": "由隐私合规检测工作台写入，勿手改结构"},
-                  f, ensure_ascii=False, indent=1)
-    os.replace(tmp, STATE_FILE)
-    return is_enabled()
+    with _FLAG_LOCK:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        tmp = "%s.%d.%s.tmp" % (STATE_FILE, os.getpid(), uuid.uuid4().hex[:8])
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"enabled": value, "envVar": ENV_VAR,
+                           "note": "由隐私合规检测工作台写入，勿手改结构"},
+                          f, ensure_ascii=False, indent=1)
+            os.replace(tmp, STATE_FILE)
+        finally:
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+        return is_enabled()
 
 
 def _mtime(path: str):

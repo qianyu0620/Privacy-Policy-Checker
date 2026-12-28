@@ -112,7 +112,11 @@ const state = {
 
   async function getJson(path) {
     const res = await fetch(API + path, { headers: { Accept: "application/json" } });
-    return res.json();
+    try {
+      return await res.json();
+    } catch (err) {
+      throw new Error("服务端返回非 JSON（HTTP " + res.status + "）");
+    }
   }
 
   // timeoutMs 省略 = 不设超时（本地解析都是秒级）。
@@ -183,7 +187,14 @@ const state = {
         return finalData || { ok: false, error: "流式响应未返回结果" };
       }
     }
-    return await res.json();
+    try {
+      return await res.json();
+    } catch (parseErr) {
+      const e = new Error("non-json");
+      e.isNonJson = true;
+      e.httpStatus = res ? res.status : 0;
+      throw e;
+    }
   }
 
   async function postJsonStream(path, body, { timeoutMs = 900000, onProgress = null, externalCtrl = null } = {}) {
@@ -211,8 +222,8 @@ const state = {
       if (err && err.name === "AbortError") {
         throw new Error("请求超时（已等待 " + Math.round(timeoutMs / 1000) + " 秒）。AI 研判项多时会较慢，可减少检测项或稍后重试。");
       }
-      if (err && err.message && err.message.includes("JSON")) {
-        throw new Error("服务端返回非 JSON（HTTP " + (res ? res.status : "?") + "）");
+      if (err && err.isNonJson) {
+        throw new Error("服务端返回非 JSON（HTTP " + (err.httpStatus || (res ? res.status : "?")) + "）");
       }
       throw err;
     } finally {
@@ -300,13 +311,14 @@ const state = {
       if (err && err.name === "AbortError") {
         throw new Error("解析超时（已等待 " + Math.round(timeoutMs / 1000) + " 秒）。大包解压与 AI 研判都较慢，可稍后重试。");
       }
-      if (err && err.message && err.message.includes("JSON")) {
-        const hint = res && res.status === 413
+      if (err && err.isNonJson) {
+        const st = err.httpStatus || (res ? res.status : "?");
+        const hint = st === 413
           ? "安装包超过服务端上限，已拒绝解析。"
-          : res && res.status === 400
+          : st === 400
             ? "上传不完整或请求格式不对，请重新选择安装包再解析。"
             : "服务端返回了无法识别的内容。";
-        throw new Error(hint + "（HTTP " + (res ? res.status : "?") + "）");
+        throw new Error(hint + "（HTTP " + st + "）");
       }
       throw new Error("上传失败：" + (err && err.message ? err.message : "网络错误") +
         "。请确认 DSH 面板服务在线后重试。");
@@ -416,8 +428,17 @@ const state = {
     return f;
   }
 
+  function abortActiveRequest() {
+    if (state.activeCtrl) {
+      state.activeCtrl._userCancelled = true;
+      try { state.activeCtrl.abort(); } catch (err) {}
+      state.activeCtrl = null;
+    }
+  }
+
   let viewGeneration = 0, reviewRevision = 0, overridePlatform = "";
   function applyProject(p) {
+    abortActiveRequest();
     cancelPendingSave();
     ++viewGeneration; ++state.saveSeq; invalidateReview(); overridePlatform = p.platform || "weixin";
     state.project = { id: p.id, name: p.name || "" };
@@ -453,6 +474,7 @@ const state = {
   }
 
   function newProject() {
+    abortActiveRequest();
     cancelPendingSave();
     ++viewGeneration; ++state.saveSeq; invalidateReview(); overridePlatform = "";
     state.project = { id: "", name: "" };
@@ -753,6 +775,10 @@ const state = {
   }
 
   async function betaParse() {
+    if (state.busy) {
+      toast(state.busy === "analyze" ? "正在执行合规检测，请稍候或先取消检测" : "当前有任务正在执行，请稍候", true);
+      return;
+    }
     const out = $("betaOut");
     const hint = $("betaResult");
     const file = $("betaFile").files && $("betaFile").files[0];
@@ -767,9 +793,13 @@ const state = {
       hint.textContent = "文件超过 200MiB 上限，已拒绝解析";
       return;
     }
+    state.busy = "beta";
+    const generation = viewGeneration;
+    const project = state.project;
     $("btnBetaParse").disabled = true;
     hint.textContent = "正在上传并解析…";
     const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    state.activeCtrl = ctrl;
     const prog = createProgressUi("beta", ctrl);
     try {
       // 带上当前平台口径与政策正文：口径一致才能对上规则库，
@@ -803,6 +833,7 @@ const state = {
         externalCtrl: ctrl,
         onProgress: (evt) => prog.update(evt.percent, evt.text),
       });
+      if (generation !== viewGeneration || project !== state.project) return;
       if (res && (res.cancelled || res.code === "cancelled")) {
         hint.className = "mini";
         hint.textContent = "已取消解析";
@@ -847,6 +878,7 @@ const state = {
       paintBetaResult(res);
       // 解析结果留着给「开始检测」用：政策侧研判要拿包内事实做交叉核对，
       // 并把逐项证据挂到结果行上（只作证据，不改结论）。
+      res.aiCrossChecked = Boolean(res.crossChecked && res.ai && res.ai.used);
       state.artifact = res;
       if (res.policyError) {
         hint.textContent += " · 政策文件解析失败（" + res.policyError + "），未做政策交叉核对";
@@ -856,6 +888,7 @@ const state = {
         hint.textContent += " · 未提供隐私政策，仅输出包内证据（先导入隐私政策再解析，AI 才能做政策×包内交叉核对）";
       }
     } catch (err) {
+      if (generation !== viewGeneration || project !== state.project) return;
       if (err && err.cancelled) {
         hint.className = "mini";
         hint.textContent = "已取消解析";
@@ -864,7 +897,9 @@ const state = {
       hint.className = "mini bad";
       hint.textContent = "解析失败：" + err.message;
     } finally {
+      if (state.activeCtrl === ctrl) state.activeCtrl = null;
       prog.finish();
+      if (state.busy === "beta") state.busy = "";
       $("btnBetaParse").disabled = false;
     }
   }
@@ -1152,8 +1187,19 @@ const state = {
     }
   }
 
+  function markArtifactPolicyDirty() {
+    if (state.artifact) {
+      state.artifact.crossChecked = false;
+      state.artifact.aiCrossChecked = false;
+    }
+  }
+
   function readFile(file) {
     if (!file) return;
+    if (!/\.(docx|pdf|txt|md)$/i.test(file.name || "")) {
+      toast("不支持的文件格式，请上传 .docx / .pdf / .txt / .md", true);
+      return;
+    }
     const generation = viewGeneration;
     const reader = new FileReader();
     reader.onload = () => {
@@ -1162,6 +1208,7 @@ const state = {
       const base64 = text.includes(",") ? text.slice(text.indexOf(",") + 1) : text;
       const curPolicy = { fileName: file.name, fileBase64: base64, text: "", hyperlinks: [] };
       state.policy = curPolicy;
+      markArtifactPolicyDirty();
       $("fileName").textContent = file.name + " · " + Math.round(file.size / 1024) + " KB";
       if (/\.(txt|md)$/i.test(file.name)) {
         try {
@@ -1172,22 +1219,34 @@ const state = {
           // 只填文本框会让「政策 + 安装包一起分析」拿不到政策。
           curPolicy.text = decoded;
         } catch (e) { /* 保留空文本即可 */ }
+        $("analyzeNote").textContent = "";
+        scheduleSave("file");
       } else {
         // docx/pdf 不在前端解，清空文本框并异步预解析，确保未点击检测就离开也能保存全文与超链接
         $("policyText").value = "";
+        $("analyzeNote").textContent = "";
         postJson("/policy", { fileName: file.name, fileBase64: base64 }, 60000)
           .then((res) => {
             if (generation !== viewGeneration || state.policy !== curPolicy) return;
+            if (res && res.ok === false) {
+              state.policy = null;
+              if ($("fileName")) $("fileName").textContent = "";
+              toast("政策文件解析失败：" + (res.error || "无法读取文件"), true);
+              return;
+            }
             if (res && res.ok && res.policy) {
               curPolicy.text = res.policy.fullText || "";
               curPolicy.hyperlinks = res.policy.hyperlinks || [];
               scheduleSave("file");
             }
           })
-          .catch(() => {});
+          .catch((err) => {
+            if (generation !== viewGeneration || state.policy !== curPolicy) return;
+            state.policy = null;
+            if ($("fileName")) $("fileName").textContent = "";
+            toast("政策文件解析失败：" + ((err && err.message) || "网络错误"), true);
+          });
       }
-      $("analyzeNote").textContent = "";
-      scheduleSave("file");
     };
     reader.readAsDataURL(file);
   }
@@ -1250,8 +1309,11 @@ const state = {
     // 政策与安装包的先后顺序不该影响交叉核对：先解析包、后导入政策时，包侧 AI
     // 当时没有政策可对照，这里用现有政策补跑一次（不必重新上传安装包）。
     const analyzeCtrl = typeof AbortController === "function" ? new AbortController() : null;
+    state.activeCtrl = analyzeCtrl;
     const prog = createProgressUi("analyze", analyzeCtrl);
-    const needCrossRefresh = Boolean(state.artifact && payload.useAi && !state.artifact.crossChecked);
+    const needCrossRefresh = Boolean(
+      state.artifact && payload.useAi && (!state.artifact.crossChecked || state.artifact.aiCrossChecked === false)
+    );
     if (needCrossRefresh) {
       try {
         $("analyzeNote").textContent = "正在用隐私政策补跑包侧 AI 研判…";
@@ -1280,17 +1342,27 @@ const state = {
         if (refreshed && (refreshed.cancelled || refreshed.code === "cancelled")) {
           $("analyzeNote").textContent = "已取消本次检测";
           toast("已取消检测");
+          if (state.activeCtrl === analyzeCtrl) state.activeCtrl = null;
           prog.finish();
           state.busy = "";
           $("btnAnalyze").disabled = false;
           return;
         }
-        if (refreshed && refreshed.ok !== false && refreshed.findings) {
+        if (generation !== viewGeneration || project !== state.project) {
+          if (state.activeCtrl === analyzeCtrl) state.activeCtrl = null;
+          prog.finish();
+          state.busy = "";
+          $("btnAnalyze").disabled = false;
+          return;
+        }
+        if (refreshed && refreshed.ok !== false && Array.isArray(refreshed.findings)) {
           state.artifact = Object.assign({}, state.artifact, {
             findings: refreshed.findings,
             judgeStats: refreshed.judgeStats || state.artifact.judgeStats,
             ai: refreshed.ai || state.artifact.ai,
             crossChecked: Boolean(refreshed.crossChecked),
+            crossPolicySig: refreshed.crossPolicySig || state.artifact.crossPolicySig,
+            aiCrossChecked: Boolean(refreshed.crossChecked && refreshed.ai && refreshed.ai.used),
             platform: refreshed.platform || state.artifact.platform,
           });
           payload.artifact = state.artifact;
@@ -1301,8 +1373,11 @@ const state = {
         }
       } catch (err) {
         if (err && err.cancelled) {
-          $("analyzeNote").textContent = "已取消本次检测";
-          toast("已取消检测");
+          if (generation === viewGeneration && project === state.project) {
+            $("analyzeNote").textContent = "已取消本次检测";
+            toast("已取消检测");
+          }
+          if (state.activeCtrl === analyzeCtrl) state.activeCtrl = null;
           prog.finish();
           state.busy = "";
           $("btnAnalyze").disabled = false;
@@ -1362,6 +1437,7 @@ const state = {
       $("cardExport").classList.remove("hidden");
       $("cardResult").scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (err) {
+      if (generation !== viewGeneration || project !== state.project) return;
       if (err && err.cancelled) {
         $("analyzeNote").textContent = "已取消本次检测";
         toast("已取消检测");
@@ -1369,8 +1445,9 @@ const state = {
       }
       toast("检测失败：" + err.message, true);
     } finally {
+      if (state.activeCtrl === analyzeCtrl) state.activeCtrl = null;
       prog.finish();
-      state.busy = "";
+      if (state.busy === "analyze") state.busy = "";
       $("btnAnalyze").disabled = false;
       if ($("analyzeNote").textContent !== "已取消本次检测") {
         $("analyzeNote").textContent = "";
@@ -1382,7 +1459,13 @@ const state = {
     if (!state.result || !state.result.rows) return [];
     return state.result.rows.map((row) => {
       const ov = state.overrides[row.no];
-      return ov ? Object.assign({}, row, ov, { edited: true }) : row;
+      if (!ov) return row;
+      const merged = Object.assign({}, row, ov, { edited: true });
+      if ((merged.conclusion === "符合" || merged.conclusion === "不适用")
+          && !Object.prototype.hasOwnProperty.call(ov, "advice")) {
+        merged.advice = "无";
+      }
+      return merged;
     });
   }
 
@@ -1988,11 +2071,20 @@ const state = {
 
       const verEl = $("appVersion");
       if (verEl) verEl.textContent = health.version ? "v" + health.version : "";
-      $("env").innerHTML =
-        "环境正常 · Python " + health.python +
-        "<br>导出目录 <b>" + health.outDir + "</b>";
+      const envEl = $("env");
+      if (envEl) {
+        envEl.innerHTML = "";
+        envEl.appendChild(el("span", null, "环境正常 · Python " + (health.python || "")));
+        envEl.appendChild(el("br"));
+        envEl.appendChild(el("span", null, "导出目录 "));
+        envEl.appendChild(el("b", null, String(health.outDir || "")));
+      }
     } catch (err) {
-      $("env").innerHTML = '<span class="bad">服务未就绪：' + err.message + "</span>";
+      const envEl = $("env");
+      if (envEl) {
+        envEl.innerHTML = "";
+        envEl.appendChild(el("span", "bad", "服务未就绪：" + (err && err.message ? err.message : String(err))));
+      }
     }
 
     try {
@@ -2035,6 +2127,7 @@ const state = {
     const ptEl = $("policyText");
     if (ptEl) {
       ptEl.addEventListener("input", () => {
+        markArtifactPolicyDirty();
         const val = ptEl.value.trim();
         if (!state.policy) return;
         if (!val || state.policy.fileBase64) {

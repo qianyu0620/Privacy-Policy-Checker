@@ -486,8 +486,18 @@ def extract_policy_links(policy, sdk_text: str = "", artifact: Optional[Dict] = 
         # 2) 政策正文里的明文 URL（按章节遍历，保留 heading 与多行 SDK 块上下文）
         sections = getattr(policy, "sections", None) or []
         if sections:
+            major_heading = ""
             for sec in sections:
                 heading = getattr(sec, "heading", "") or ""
+                if heading and not _is_item_heading(heading):
+                    major_heading = heading
+                if heading:
+                    h_urls = _extract_urls_from_line(heading)
+                    for raw_url, anchor in h_urls:
+                        _add_candidate(
+                            items, seen, raw_url,
+                            anchor=anchor, context=heading, heading=major_heading or heading, source="policy_text",
+                        )
                 lines = (getattr(sec, "text", "") or "").splitlines()
                 prepend_item_h = _is_item_heading(heading)
                 for idx, line in enumerate(lines):
