@@ -193,7 +193,10 @@ class Handler(BaseHTTPRequestHandler):
     def _read_json(self, limit=None):
         """读并解析请求体。limit 用于需要更大体积的路由（如安装包解析）。"""
         cap = MAX_BODY if limit is None else limit
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise ValueError("非法 Content-Length")
         if length <= 0:
             return {}
         if length > cap:
@@ -208,7 +211,10 @@ class Handler(BaseHTTPRequestHandler):
                 "请换小一点的包或先精简包内容再试。"
                 % (length / 1048576.0, cap / 1048576.0))
         raw = self.rfile.read(length)
-        return json.loads(raw.decode("utf-8"))
+        parsed = json.loads(raw.decode("utf-8"))
+        if not isinstance(parsed, dict):
+            raise ValueError("请求体必须是 JSON 对象")
+        return parsed
 
     # -- 路由 ------------------------------------------------------------
     def do_GET(self):
@@ -314,7 +320,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/projects/delete" or (
             path.startswith("/api/projects/") and path.endswith("/delete")
         ):
-            body = self._read_json() or {}
+            raw_body = self._read_json()
+            body = dict(raw_body)
             if not body.get("id"):
                 body["id"] = path[len("/api/projects/"):-len("/delete")] if path != "/api/projects/delete" else ""
             result = privacy_cli.cmd_project_delete(body)
@@ -414,16 +421,28 @@ class Handler(BaseHTTPRequestHandler):
         峰值上 GB；这里只留一份原始字节。
         """
         from privacy_compliance import flag as flag_mod
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return self._json({
+                "ok": False, "code": "bad-request",
+                "error": "非法 Content-Length",
+            }, 400)
         state = flag_mod.is_enabled()
         if not state.get("enabled"):
-            self._discard(length)
+            self._discard(max(0, length))
             return self._json({
                 "ok": False, "code": "beta-disabled", "enabled": False,
                 "error": "Beta 包解析未开启，请在设置里打开「Beta 包解析」开关",
             }, 404)
         if length <= 0:
             return self._error("空的上传")
+        if length < 4:
+            self._discard(length)
+            return self._json({
+                "ok": False, "code": "bad-request",
+                "error": "缺少 4 字节帧头",
+            }, 400)
         if length > ARTIFACT_MAX_BYTES + ARTIFACT_OPTIONS_MAX + 4:
             # 先把 body 读掉再回错，否则浏览器只看到 Failed to fetch。
             self._discard(length)
@@ -431,23 +450,53 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": False, "code": "too-large",
                 "error": "安装包超过 %dMB 上限，已拒绝解析" % (ARTIFACT_MAX_BYTES // 1048576),
             }, 413)
-        n = struct.unpack(">I", self._read_exact(4))[0]
+        head = self._read_exact(4)
+        if len(head) < 4:
+            return self._json({
+                "ok": False, "code": "bad-request",
+                "error": "缺少 4 字节帧头",
+            }, 400)
+        n = struct.unpack(">I", head)[0]
         if n > ARTIFACT_OPTIONS_MAX:
             self._discard(max(0, length - 4))
             return self._json({
                 "ok": False, "code": "bad-request",
                 "error": "选项区超过 %dMB 上限" % (ARTIFACT_OPTIONS_MAX // 1048576),
             }, 400)
+        if 4 + n > length:
+            self._discard(max(0, length - 4))
+            return self._json({
+                "ok": False, "code": "bad-request",
+                "error": "选项长度超出请求体总长度",
+            }, 400)
+        rem = length - 4 - n
+        if rem > ARTIFACT_MAX_BYTES:
+            self._discard(max(0, length - 4))
+            return self._json({
+                "ok": False, "code": "too-large",
+                "error": "安装包超过 %dMB 上限，已拒绝解析" % (ARTIFACT_MAX_BYTES // 1048576),
+            }, 413)
         raw_opts = self._read_exact(n)
+        if len(raw_opts) < n:
+            return self._json({
+                "ok": False, "code": "bad-request",
+                "error": "选项区不完整",
+            }, 400)
         try:
             req = json.loads(raw_opts.decode("utf-8"))
         except Exception as exc:
-            self._discard(max(0, length - 4 - n))
+            self._discard(rem)
             return self._json({
                 "ok": False, "code": "bad-request",
                 "error": "选项不是合法 JSON：%s" % exc,
             }, 400)
-        data = self._read_exact(max(0, length - 4 - n))
+        if not isinstance(req, dict):
+            self._discard(rem)
+            return self._json({
+                "ok": False, "code": "bad-request",
+                "error": "选项必须是 JSON 对象",
+            }, 400)
+        data = self._read_exact(rem)
         if len(data) > ARTIFACT_MAX_BYTES:
             return self._json({
                 "ok": False, "code": "too-large",

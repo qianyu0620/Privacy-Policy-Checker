@@ -92,6 +92,7 @@ const state = {
   const FILTERS = [
     ["all", "全部"],
     ["nonconform", "不符合"],
+    ["pending", "待核实"],
     ["manual", "需人工操作"],
     ["review", "带复核"],
     ["conform", "符合"],
@@ -1309,12 +1310,37 @@ const state = {
     box.className = "review-standard";
   }
 
+  function effectiveWorkItem(row) {
+    const mode = row.mode || "policy";
+    const source = row.source || "政策文本";
+    const conclusion = row.conclusion;
+    if (conclusion === "不适用") return { needed: false, group: "" };
+    if (mode === "policy" && source === "政策文本" && (conclusion === "符合" || conclusion === "不符合")) {
+      return { needed: false, group: "" };
+    }
+    if (conclusion === "符合" || conclusion === "不符合") {
+      return { needed: true, group: "review" };
+    }
+    if (mode === "manual") {
+      return { needed: true, group: "manual" };
+    }
+    return { needed: true, group: "review" };
+  }
+
   function renderTabs() {
     const c = counts();
+    let manualCount = 0;
+    let reviewCount = 0;
+    effectiveRows().forEach((r) => {
+      const w = effectiveWorkItem(r);
+      if (!w.needed) return;
+      if (w.group === "manual") manualCount += 1;
+      else reviewCount += 1;
+    });
     const map = {
       all: c.total, nonconform: c.nonconform, pending: c.pending,
-      manual: ((state.result.worklistStats || {}).byGroup || {}).manual || 0,
-      review: ((state.result.worklistStats || {}).byGroup || {}).review || 0,
+      manual: manualCount,
+      review: reviewCount,
       conform: c.conform, na: c.na,
     };
     const wrap = $("tabs");
@@ -1341,8 +1367,8 @@ const state = {
     if (state.filter === "conform") return row.conclusion === "符合";
     if (state.filter === "na") return row.conclusion === "不适用";
     if (state.filter === "manual" || state.filter === "review") {
-      const w = (state.result.worklist || []).find((x) => x.no === row.no);
-      return Boolean(w && w.needed && (w.group || "review") === state.filter);
+      const w = effectiveWorkItem(row);
+      return Boolean(w.needed && w.group === state.filter);
     }
     return true;
   }
@@ -1379,10 +1405,11 @@ const state = {
     tags.appendChild(el("span", "tag " + meta.tag, meta.label));
     tags.appendChild(el("span", "tag gray", row.priority || ""));
     const w0 = (state.result.worklist || []).find((x) => x.no === row.no);
+    const ew = effectiveWorkItem(row);
     if (row.mode === "manual") {
       // 默认人工项：要去号内操作/查历史/截图后补结论；标了 capture 的还得抓包
       tags.appendChild(el("span", "tag warn", row.capture ? "人工 · 需抓包" : "人工操作"));
-    } else if (w0 && w0.needed && (w0.group || "review") === "review") {
+    } else if (ew.needed && ew.group === "review") {
       tags.appendChild(el("span", "tag gray", "带复核"));
     }
     tags.appendChild(el("span", "tag standard-tag", state.result.standard === "strict" ? "严格口径" : "宽松口径"));
@@ -1416,15 +1443,15 @@ const state = {
 
     bd.appendChild(kv("本项判定要求", row.requirement));
     const on = row.onsite || w0?.onsite;
-    if (on && w0?.needed) {
+    if (on && ew.needed) {
       const steps = el("section", "field-guide");
-      steps.appendChild(el("h3", null, "现场操作 · " + (on.kind || w0.kind)));
+      steps.appendChild(el("h3", null, "现场操作 · " + (on.kind || w0?.kind || "")));
       if (on.where) steps.appendChild(kv("操作入口", on.where));
       if (on.how?.length) steps.appendChild(kv("操作步骤", on.how));
       if (on.look?.length) steps.appendChild(kv("判定要点", on.look));
       if (on.shot) steps.appendChild(kv("留证位置", on.shot));
       bd.appendChild(steps);
-    } else if (w0?.needed) bd.appendChild(kv("现场操作", w0.hint));
+    } else if (ew.needed && w0?.hint) bd.appendChild(kv("现场操作", w0.hint));
     const source = el("details", "source-record");
     source.appendChild(el("summary", null, "政策原文依据（" + (row.evidence || []).length + " 处）"));
     (row.evidence || []).forEach(text => source.appendChild(el("blockquote", null, text)));
@@ -1681,9 +1708,12 @@ const state = {
         a.addEventListener("click", (ev) => {
           ev.preventDefault();
           toast("正在保存：" + item.name);
+          const targetOrigin = (window.location && window.location.origin && window.location.origin !== "null")
+            ? window.location.origin
+            : "*";
           window.parent.postMessage(
             { type: "pc-download", url: a.href, name: item.name },
-            "*",
+            targetOrigin,
           );
         });
       }
@@ -1695,6 +1725,9 @@ const state = {
 
   /* 外层窗口保存完文件后回话：成功就提示路径，失败就把原因说清楚。 */
   window.addEventListener("message", (ev) => {
+    if (typeof window !== "undefined" && window.location && ev.origin && ev.origin !== window.location.origin) {
+      return;
+    }
     const d = ev.data;
     if (!d || d.type !== "pc-download-done") return;
     if (d.ok) toast("已保存：" + (d.path || d.name));

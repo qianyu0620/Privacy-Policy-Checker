@@ -87,7 +87,30 @@
     if (dark) root.setAttribute("data-theme", "dark");
     else root.setAttribute("data-theme", "light");
   }
+  function parseColorLum(raw) {
+    const s = String(raw || "").trim();
+    const hex6 = /^#?([0-9a-f]{6})$/i.exec(s);
+    if (hex6) {
+      const n = parseInt(hex6[1], 16);
+      return 0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255);
+    }
+    const hex3 = /^#([0-9a-f]{3})$/i.exec(s);
+    if (hex3) {
+      const r = parseInt(hex3[1][0] + hex3[1][0], 16);
+      const g = parseInt(hex3[1][1] + hex3[1][1], 16);
+      const b = parseInt(hex3[1][2] + hex3[1][2], 16);
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+    const rgb = /^rgba?\(\s*(\d+(?:\.\d+)?)[,\s]+(\d+(?:\.\d+)?)[,\s]+(\d+(?:\.\d+)?)/i.exec(s);
+    if (rgb) {
+      return 0.2126 * Number(rgb[1]) + 0.7152 * Number(rgb[2]) + 0.0722 * Number(rgb[3]);
+    }
+    return null;
+  }
   window.addEventListener("message", (ev) => {
+    if (typeof window !== "undefined" && window.location && ev.origin && ev.origin !== window.location.origin) {
+      return;
+    }
     const d = ev.data;
     if (!d || d.type !== "pc-theme") return;
     apply(Boolean(d.dark));
@@ -97,12 +120,8 @@
     if (window.parent && window.parent !== window) {
       const raw = window.parent.getComputedStyle(window.parent.document.documentElement)
         .getPropertyValue("--dsw-alias-bg-base").trim();
-      const m = /^#?([0-9a-f]{6})$/i.exec(raw);
-      if (m) {
-        const n = parseInt(m[1], 16);
-        const lum = 0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255);
-        apply(lum < 128);
-      }
+      const lum = parseColorLum(raw);
+      if (lum !== null) apply(lum < 128);
     }
   } catch (err) { /* 跨域就等消息 */ }
 })();

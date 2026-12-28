@@ -208,6 +208,14 @@ def _printable_ratio(blob: bytes) -> float:
     return ok / len(sample)
 
 
+def _normalize_wx_name(name: str) -> str:
+    """规范化 wxapkg 包内路径：去掉归档根前导 '/'，并继续拦截穿越/盘符/NUL。"""
+    if not name or "\x00" in name:
+        return ""
+    normal = name.replace("\\", "/").lstrip("/")
+    return normal if _safe(normal) else ""
+
+
 def _parse_one(raw: bytes, variant: str) -> Optional[WxPackage]:
     """按指定变体解析，结构不对返回 None。"""
     header_len = {"standard": 14, "no_magic": 13, "extra4": 18}[variant]
@@ -252,11 +260,12 @@ def _parse_one(raw: bytes, variant: str) -> Optional[WxPackage]:
         pos += name_len
         offset, size = struct.unpack_from(">II", raw, pos)
         pos += 8
-        if not _safe(name):
+        clean_name = _normalize_wx_name(name)
+        if not clean_name:
             continue
         if size > MAX_ENTRY or offset + size > len(raw):
             continue
-        pkg.files.append(WxFile(name=name, offset=offset, size=size,
+        pkg.files.append(WxFile(name=clean_name, offset=offset, size=size,
                                 data=raw[offset:offset + size]))
     return pkg
 

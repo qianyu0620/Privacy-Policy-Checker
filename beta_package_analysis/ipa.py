@@ -89,27 +89,27 @@ USAGE_KEYS: Dict[str, Dict[str, str]] = {
     "NSHealthShareUsageDescription": {
         "api": "HealthKit / 健康数据读取",
         "info": "健康与健身数据",
-        "rule": "5.7.13.1",
+        "rule": "5.2.2.1",
     },
     "NSHealthUpdateUsageDescription": {
         "api": "HealthKit / 健康数据写入",
         "info": "健康与健身数据",
-        "rule": "5.7.13.1",
+        "rule": "5.2.2.1",
     },
     "NSBluetoothAlwaysUsageDescription": {
         "api": "CoreBluetooth / 蓝牙",
         "info": "周边蓝牙设备标识与信号",
-        "rule": "5.7.8.1",
+        "rule": "5.7.7.1",
     },
     "NSBluetoothPeripheralUsageDescription": {
         "api": "CoreBluetooth / 蓝牙（旧键）",
         "info": "周边蓝牙设备标识与信号",
-        "rule": "5.7.8.1",
+        "rule": "5.7.7.1",
     },
     "NSMotionUsageDescription": {
         "api": "CoreMotion / 运动与健身",
         "info": "步数、加速度、陀螺仪",
-        "rule": "5.7.12.1",
+        "rule": "5.7.10.1",
     },
     "NSSpeechRecognitionUsageDescription": {
         "api": "Speech / 语音识别",
@@ -119,7 +119,7 @@ USAGE_KEYS: Dict[str, Dict[str, str]] = {
     "NSFaceIDUsageDescription": {
         "api": "LocalAuthentication / Face ID",
         "info": "面容特征（本地校验）",
-        "rule": "5.7.10.1",
+        "rule": "5.7.8.1",
     },
     "NSUserTrackingUsageDescription": {
         "api": "ATT / 广告跟踪",
@@ -129,27 +129,27 @@ USAGE_KEYS: Dict[str, Dict[str, str]] = {
     "NSAppleMusicUsageDescription": {
         "api": "MediaPlayer / 媒体库",
         "info": "媒体库内容",
-        "rule": "5.7.11.1",
+        "rule": "5.7.12.1",
     },
     "NSLocalNetworkUsageDescription": {
         "api": "Bonjour / 本地网络",
         "info": "局域网内的设备与服务",
-        "rule": "5.7.8.1",
+        "rule": "5.7.3.1",
     },
     "NSNearbyInteractionUsageDescription": {
         "api": "NearbyInteraction / 超宽带",
         "info": "UWB 测距（可推断与周边设备的相对位置）",
-        "rule": "5.7.8.1",
+        "rule": "5.7.7.1",
     },
     "NSSensorKitUsageDescription": {
         "api": "SensorKit / 传感器研究",
         "info": "传感器与行为研究数据",
-        "rule": "5.7.12.1",
+        "rule": "5.7.10.1",
     },
     "NFCReaderUsageDescription": {
         "api": "CoreNFC / NFC 读取",
         "info": "NFC 标签与卡片信息",
-        "rule": "5.7.8.1",
+        "rule": "5.7.3.1",
     },
 }
 
@@ -212,12 +212,76 @@ _REQUIRED_REASON_CATEGORIES: Dict[str, str] = {
     "NSPrivacyAccessedAPICategoryUserDefaults": "UserDefaults（跨应用共享时可关联用户）",
 }
 
-# NSPrivacyDataCategories 的代码 → 数据类别名
+# 旧版简写 NSPrivacyDataCategories 的代码 → 数据类别名
 _DATA_CATEGORY_NAMES: Dict[str, str] = {
     "CD1": "联系信息", "CD2": "位置信息", "CD3": "邮件/短信", "CD4": "通讯录",
     "CD5": "健康与健身", "CD6": "用户内容", "CD7": "浏览/搜索历史",
     "CD8": "诊断数据", "CD9": "偏好设置", "CD10": "其他数据",
 }
+
+# Apple Xcode 15+ 官方 NSPrivacyCollectedDataType* 常量 → 中文数据类别名
+_APPLE_COLLECTED_DATA_TYPES: Dict[str, str] = {
+    "Name": "姓名",
+    "EmailAddress": "电子邮箱",
+    "PhoneNumber": "手机号",
+    "PhysicalAddress": "通讯地址",
+    "OtherUserContactInfo": "其他用户联系信息",
+    "Health": "健康数据",
+    "Fitness": "运动与健身数据",
+    "PaymentInfo": "支付信息",
+    "CreditInfo": "征信与信用信息",
+    "OtherFinancialInfo": "其他财务信息",
+    "PreciseLocation": "精确位置",
+    "CoarseLocation": "粗略位置",
+    "SensitiveInfo": "敏感个人信息",
+    "Contacts": "通讯录",
+    "EmailsOrTextMessages": "邮件或短信",
+    "PhotosOrVideos": "照片或视频",
+    "AudioData": "音频数据",
+    "GameplayContent": "游戏内容",
+    "CustomerSupport": "客服支持内容",
+    "OtherUserContent": "其他用户内容",
+    "BrowsingHistory": "浏览历史",
+    "SearchHistory": "搜索历史",
+    "UserID": "用户账号ID",
+    "DeviceID": "设备标识",
+    "PurchaseHistory": "购买记录",
+    "ProductInteraction": "产品交互数据",
+    "AdvertisingData": "广告数据",
+    "OtherUsageData": "其他使用数据",
+    "CrashData": "崩溃数据",
+    "PerformanceData": "性能数据",
+    "OtherDiagnosticData": "其他诊断数据",
+    "EnvironmentScanning": "环境扫描数据",
+    "Hands": "手部追踪数据",
+    "Head": "头部追踪数据",
+    "OtherDataTypes": "其他数据类型",
+}
+
+_APPLE_DATA_PURPOSES: Dict[str, str] = {
+    "ThirdPartyAdvertising": "第三方广告",
+    "DeveloperAdvertising": "开发者广告与营销",
+    "Analytics": "分析统计",
+    "ProductPersonalization": "产品个性化",
+    "AppFunctionality": "应用基础功能",
+    "Other": "其他用途",
+}
+
+
+def _map_apple_data_type(raw: str) -> str:
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    short = s[len("NSPrivacyCollectedDataType"):] if s.startswith("NSPrivacyCollectedDataType") else s
+    return _APPLE_COLLECTED_DATA_TYPES.get(short, short)
+
+
+def _map_apple_purpose(raw: str) -> str:
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    short = s[len("NSPrivacyCollectedDataTypePurpose"):] if s.startswith("NSPrivacyCollectedDataTypePurpose") else s
+    return _APPLE_DATA_PURPOSES.get(short, short)
 
 
 def _privacy_manifest_owner(path: str, root: str) -> str:
@@ -252,13 +316,39 @@ def _parse_privacy_manifest(blob: bytes, owner: str) -> Optional[Dict[str, Any]]
     for item in pl.get("NSPrivacyCollectedDataTypes") or []:
         if not isinstance(item, dict):
             continue
-        cats = [str(c) for c in item.get("NSPrivacyDataCategories") or []]
+        dtype = str(item.get("NSPrivacyCollectedDataType") or "").strip()
+        categories: List[str] = []
+        if dtype:
+            mapped = _map_apple_data_type(dtype)
+            if mapped:
+                categories.append(mapped)
+        for c in item.get("NSPrivacyDataCategories") or []:
+            cs = str(c)
+            mapped_c = _DATA_CATEGORY_NAMES.get(cs.replace("DataTypes.", ""), cs)
+            if mapped_c and mapped_c not in categories:
+                categories.append(mapped_c)
+        purposes = [
+            p for p in (_map_apple_purpose(str(x)) for x in (item.get("NSPrivacyCollectedDataTypePurposes") or []))
+            if p
+        ]
+        tracking = bool(
+            item.get("NSPrivacyCollectedDataTypeTracking")
+            if "NSPrivacyCollectedDataTypeTracking" in item
+            else item.get("NSPrivacyTracking")
+        )
+        linked = bool(
+            item.get("NSPrivacyCollectedDataTypeLinked")
+            if "NSPrivacyCollectedDataTypeLinked" in item
+            else item.get("NSPrivacyLinkedTracking")
+        )
+        name = str(item.get("NSPrivacyDataCollectionName") or (categories[0] if categories else dtype) or "")
         collected.append({
-            "name": str(item.get("NSPrivacyDataCollectionName") or ""),
-            "categories": [_DATA_CATEGORY_NAMES.get(c.replace("DataTypes.", ""), c)
-                           for c in cats],
-            "tracking": bool(item.get("NSPrivacyTracking")),
-            "linked": bool(item.get("NSPrivacyLinkedTracking")),
+            "type": dtype,
+            "name": name,
+            "categories": categories,
+            "purposes": purposes,
+            "tracking": tracking,
+            "linked": linked,
         })
     return {
         "owner": owner,

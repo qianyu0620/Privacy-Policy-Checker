@@ -9,12 +9,13 @@ from typing import List, Dict, Optional
 
 # 中文小标题的常见形态，例如 "三、我们如何对外提供您的个人信息"／"（二）识别风险"
 _H_NUM = re.compile(
-    r"^\s*(?:[一二三四五六七八九十]+[、.．]"
-    r"|（[一二三四五六七八九十]+）"
-    r"|\([一二三四五六七八九十]+\)"
+    r"^\s*(?:[一二三四五六七八九十百]+[、.．]"
+    r"|（[一二三四五六七八九十百]+）"
+    r"|\([一二三四五六七八九十百]+\)"
     r"|第[一二三四五六七八九十百]+[章节条]"
-    r"|\d{1,2}[、.．]\s*\S"
-    r"|[（(]\d{1,2}[)）])"
+    r"|\d{1,3}(?:\.\d{1,3}){1,3}\s*\S"
+    r"|\d{1,3}[、.．]\s*\S"
+    r"|[（(]\d{1,3}[)）])"
 )
 _SENT_SPLIT = re.compile(r"[。；;\n]")
 
@@ -198,15 +199,16 @@ def _decode_text_bytes(raw: bytes) -> str:
 def load_policy(path: str) -> Policy:
     ext = os.path.splitext(path)[1].lower()
     hyperlinks: List[Dict] = []
+    style_heading_idxs: Optional[set] = None
     if ext == ".docx":
-        text, styles, headings, hyperlinks = _read_docx(path)
+        text, styles, headings, hyperlinks, style_heading_idxs = _read_docx_full(path)
     elif ext in (".txt", ".md"):
         with open(path, "rb") as f:
             text = _decode_text_bytes(f.read())
-        styles, headings = [], []
+        styles, headings = False, []
     elif ext == ".pdf":
         text, hyperlinks = _read_pdf_with_links(path)
-        styles, headings = [], []
+        styles, headings = False, []
     else:
         raise ValueError("不支持的格式：%s" % ext)
 
@@ -215,10 +217,12 @@ def load_policy(path: str) -> Policy:
     p = Policy(path=path, name=os.path.splitext(os.path.basename(path))[0])
     p.full_text = text
     p.n_chars = len(_norm(text))
-    p.has_heading_styles = styles
+    p.has_heading_styles = bool(styles)
     p.hyperlinks = hyperlinks
     p.paragraphs = [x.strip() for x in text.split("\n") if x.strip()]
-    p.sections, p.headings = _split_sections(p.paragraphs, styles, headings)
+    p.sections, p.headings = _split_sections(
+        p.paragraphs, bool(styles), headings, style_heading_idxs=style_heading_idxs
+    )
     return p
 
 
@@ -344,68 +348,249 @@ def _para_window_context(recent_paras: List[str], cur_text: str) -> str:
     return " | ".join(collected)[:360]
 
 
-def _read_docx(path: str):
+_DOCX_SKIP_TAGS = frozenset({
+    "{%s}del" % _W_NS,
+    "{%s}moveFrom" % _W_NS,
+    "{%s}pPr" % _W_NS,
+    "{%s}rPr" % _W_NS,
+    "{%s}instrText" % _W_NS,
+    "{%s}delText" % _W_NS,
+})
+_DOCX_WRAPPER_TAGS = frozenset({
+    "{%s}sdt" % _W_NS,
+    "{%s}sdtContent" % _W_NS,
+    "{%s}customXml" % _W_NS,
+    "{%s}ins" % _W_NS,
+    "{%s}moveTo" % _W_NS,
+    "{%s}smartTag" % _W_NS,
+})
+
+
+def _clean_docx_text(s: str) -> str:
+    s = re.sub(r"[\x0b\x0c]", "\n", s or "")
+    return re.sub(r"[\x00-\x08\x0e-\x1f\x7f]", "", s)
+
+
+def _extract_para_text(p_elem) -> str:
+    """递归提取段落 XML 文本，覆盖修订插入(<w:ins>)、移动(<w:moveTo>)、
+    内容控件(<w:sdt>)、超链接与简单/复杂域显示文本，跳过删除(<w:del>)与域指令。"""
+    t_tag = "{%s}t" % _W_NS
+    tab_tag = "{%s}tab" % _W_NS
+    br_tag = "{%s}br" % _W_NS
+    cr_tag = "{%s}cr" % _W_NS
+    r_tag = "{%s}r" % _W_NS
+    fc_tag = "{%s}fldChar" % _W_NS
+    fc_type_attr = "{%s}fldCharType" % _W_NS
+    parts: List[str] = []
+    field_stack: List[str] = []
+
+    def _walk(node) -> None:
+        tag = node.tag
+        if tag in _DOCX_SKIP_TAGS:
+            return
+        if tag == r_tag:
+            fc = node.find(fc_tag)
+            if fc is not None:
+                ftype = (fc.get(fc_type_attr) or "").lower()
+                if ftype == "begin":
+                    field_stack.append("instr")
+                    return
+                if ftype == "separate":
+                    if field_stack:
+                        field_stack[-1] = "display"
+                    return
+                if ftype == "end":
+                    if field_stack:
+                        field_stack.pop()
+                    return
+            if field_stack and field_stack[-1] == "instr":
+                return
+        if tag == t_tag:
+            if not (field_stack and field_stack[-1] == "instr") and node.text:
+                parts.append(node.text)
+            return
+        if tag == tab_tag:
+            if not (field_stack and field_stack[-1] == "instr"):
+                parts.append("\t")
+            return
+        if tag in (br_tag, cr_tag):
+            if not (field_stack and field_stack[-1] == "instr"):
+                parts.append("\n")
+            return
+        for ch in node:
+            _walk(ch)
+
+    _walk(p_elem)
+    return _clean_docx_text("".join(parts))
+
+
+def _iter_block_elements(container):
+    """按文档顺序展开 body/cell 内的 <w:p> 和 <w:tbl>，透传 <w:sdt>/<w:ins> 等包装节点。"""
+    p_tag = "{%s}p" % _W_NS
+    tbl_tag = "{%s}tbl" % _W_NS
+    del_tag = "{%s}del" % _W_NS
+    move_from_tag = "{%s}moveFrom" % _W_NS
+    for child in container:
+        tag = child.tag
+        if tag in (del_tag, move_from_tag):
+            continue
+        if tag in (p_tag, tbl_tag):
+            yield child
+        elif tag in _DOCX_WRAPPER_TAGS:
+            yield from _iter_block_elements(child)
+
+
+def _is_heading_style(st_name: str) -> bool:
+    s = (st_name or "").strip()
+    if not s:
+        return False
+    low = s.lower()
+    if "toc" in low or s.startswith("目录"):
+        return False
+    return (
+        low.startswith("heading")
+        or s.startswith("标题")
+        or bool(re.match(r"^heading\s*\d", s, re.I))
+    )
+
+
+def _read_docx_full(path: str):
     import docx
     d = docx.Document(path)
     rels = getattr(d.part, "rels", {}) or {}
-    parts, styles, headings, hyperlinks = [], [], [], []
-    para_map = {p._element: p for p in d.paragraphs}
-    tbl_map = {t._element: t for t in d.tables}
+    style_map = {}
+    try:
+        for st in d.styles:
+            sid = getattr(st, "style_id", None)
+            if sid:
+                style_map[sid] = str(getattr(st, "name", "") or "")
+    except Exception:
+        style_map = {}
+
+    p_tag = "{%s}p" % _W_NS
+    tbl_tag = "{%s}tbl" % _W_NS
+    tr_tag = "{%s}tr" % _W_NS
+    tc_tag = "{%s}tc" % _W_NS
+    ppr_tag = "{%s}pPr" % _W_NS
+    pstyle_tag = "{%s}pStyle" % _W_NS
+    val_attr = "{%s}val" % _W_NS
+    tcpr_tag = "{%s}tcPr" % _W_NS
+    vmerge_tag = "{%s}vMerge" % _W_NS
+
+    parts: List[str] = []
+    headings: List[str] = []
+    style_heading_idxs: set = set()
+    hyperlinks: List[Dict] = []
     cur_heading = ""
     recent_paras: List[str] = []
 
-    def _walk_table(tbl, heading_now: str) -> None:
+    def _para_style_name(p_elem) -> str:
+        ppr = p_elem.find(ppr_tag)
+        if ppr is None:
+            return ""
+        ps = ppr.find(pstyle_tag)
+        if ps is None:
+            return ""
+        sid = ps.get(val_attr) or ""
+        return style_map.get(sid, sid)
+
+    def _cell_is_vmerge_cont(tc_elem) -> bool:
+        tcpr = tc_elem.find(tcpr_tag)
+        if tcpr is None:
+            return False
+        vm = tcpr.find(vmerge_tag)
+        if vm is None:
+            return False
+        v = (vm.get(val_attr) or "").lower()
+        return v != "restart"
+
+    def _cell_lines_and_subtables(tc_elem):
+        c_lines: List[str] = []
+        c_paras = []
+        c_subtbls = []
+        for blk in _iter_block_elements(tc_elem):
+            if blk.tag == p_tag:
+                c_paras.append(blk)
+                pt = _extract_para_text(blk)
+                for ln in pt.split("\n"):
+                    ln_s = ln.strip()
+                    if ln_s:
+                        c_lines.append(ln_s)
+            elif blk.tag == tbl_tag:
+                c_subtbls.append(blk)
+        return c_lines, c_paras, c_subtbls
+
+    def _walk_table(tbl_elem, heading_now: str) -> None:
         seen_tbl_tc = set()
-        for row in tbl.rows:
+        for tr_elem in tbl_elem.findall(tr_tag):
             seen_row_tc = set()
-            unique_cells = []
-            for cell in row.cells:
-                tc_id = id(cell._tc)
+            unique_tcs = []
+            for tc_elem in tr_elem.findall(tc_tag):
+                tc_id = id(tc_elem)
                 if tc_id in seen_row_tc:
                     continue
                 seen_row_tc.add(tc_id)
-                unique_cells.append(cell)
-            cells = [c.text.strip() for c in unique_cells if c.text.strip()]
+                unique_tcs.append(tc_elem)
+            cells: List[str] = []
+            cell_payloads = []
+            for tc_elem in unique_tcs:
+                c_lines, c_paras, c_subtbls = _cell_lines_and_subtables(tc_elem)
+                c_text = "\n".join(c_lines).strip()
+                if c_text and not _cell_is_vmerge_cont(tc_elem):
+                    cells.append(c_text)
+                cell_payloads.append((tc_elem, c_text, c_paras, c_subtbls))
             row_text = " | ".join(cells)
             if cells:
-                parts.append(row_text)
-            for cell in unique_cells:
-                tc_id = id(cell._tc)
+                for ln in row_text.split("\n"):
+                    ln_s = ln.strip()
+                    if ln_s:
+                        parts.append(ln_s)
+            for tc_elem, _, c_paras, c_subtbls in cell_payloads:
+                tc_id = id(tc_elem)
                 if tc_id in seen_tbl_tc:
                     continue
                 seen_tbl_tc.add(tc_id)
                 if cells:
-                    for para in cell.paragraphs:
-                        hyperlinks.extend(_extract_xml_hyperlinks(para._element, rels, row_text, heading_now))
-                for sub_tbl in cell.tables:
+                    for p_el in c_paras:
+                        hyperlinks.extend(_extract_xml_hyperlinks(p_el, rels, row_text, heading_now))
+                for sub_tbl in c_subtbls:
                     _walk_table(sub_tbl, heading_now)
 
-    for child in d.element.body:
-        if child in para_map:
-            para = para_map[child]
-            t = para.text.strip()
-            st = para.style.name if para.style is not None else ""
-            if not t:
+    for child in _iter_block_elements(d.element.body):
+        if child.tag == p_tag:
+            raw_t = _extract_para_text(child)
+            lines = [ln.strip() for ln in raw_t.split("\n") if ln.strip()]
+            if not lines:
                 continue
-            parts.append(t)
-            is_style_h = st.startswith("Heading") or st in ("标题 1", "标题 2", "标题 3")
-            is_num_h = len(t) <= 60 and bool(_H_NUM.match(t)) and not t.endswith("。")
+            st = _para_style_name(child)
+            is_style_h = _is_heading_style(st)
+            t_joined = " ".join(lines)
+            is_num_h = (not is_style_h) and len(lines) == 1 and len(lines[0]) <= 60 and bool(_H_NUM.match(lines[0])) and not lines[0].endswith("。")
+            for ln in lines:
+                idx = len(parts)
+                parts.append(ln)
+                if is_style_h:
+                    style_heading_idxs.add(idx)
+                    headings.append(ln)
             if is_style_h:
-                styles.append(True)
-                headings.append(t)
-                cur_heading = t
+                cur_heading = t_joined
                 recent_paras = []
             elif is_num_h:
-                cur_heading = t
+                cur_heading = lines[0]
                 recent_paras = []
-            para_ctx = _para_window_context(recent_paras, t)
-            hyperlinks.extend(_extract_xml_hyperlinks(para._element, rels, para_ctx, cur_heading))
+            para_ctx = _para_window_context(recent_paras, t_joined)
+            hyperlinks.extend(_extract_xml_hyperlinks(child, rels, para_ctx, cur_heading))
             if not is_style_h and not is_num_h:
-                recent_paras.append(t)
-        elif child in tbl_map:
-            _walk_table(tbl_map[child], cur_heading)
+                recent_paras.append(t_joined)
+        elif child.tag == tbl_tag:
+            _walk_table(child, cur_heading)
     has_styles = bool(headings)
-    return "\n".join(parts), has_styles, headings, hyperlinks
+    return "\n".join(parts), has_styles, headings, hyperlinks, style_heading_idxs
+
+
+def _read_docx(path: str):
+    text, has_styles, headings, hyperlinks, _ = _read_docx_full(path)
+    return text, has_styles, headings, hyperlinks
 
 
 def _read_pdf_with_links(path: str):
@@ -461,26 +646,33 @@ def _read_pdf(path: str) -> str:
     return text
 
 
-def _split_sections(paragraphs: List[str], has_styles: bool, style_headings: List[str]):
-    """把段落折成小节。有标题样式的直接用；无样式的按编号形态识别。"""
+def _split_sections(paragraphs: List[str], has_styles: bool, style_headings: List[str],
+                    style_heading_idxs: Optional[set] = None):
+    """把段落折成小节。有标题样式的优先按精确索引切分；无样式的按编号形态识别。"""
     sections: List[Section] = []
     headings: List[str] = []
     cur_h = ""
     buf: List[str] = []
-    for t in paragraphs:
-        is_h = t in style_headings if has_styles else (
-            len(t) <= 60 and _H_NUM.match(t) and not t.endswith("。"))
+    for idx, t in enumerate(paragraphs):
+        if has_styles:
+            is_h = (idx in style_heading_idxs) if style_heading_idxs is not None else (t in style_headings)
+        else:
+            is_h = len(t) <= 60 and bool(_H_NUM.match(t)) and not t.endswith("。")
         # 长段也可能以 "三、" 开头但其实是正文，加长度与句号限制
         if is_h:
             if buf:
                 sections.append(Section(cur_h, "\n".join(buf)))
                 buf = []
+            elif cur_h:
+                sections.append(Section(cur_h, ""))
             cur_h = t
             headings.append(t)
         else:
             buf.append(t)
     if buf:
         sections.append(Section(cur_h, "\n".join(buf)))
+    elif cur_h:
+        sections.append(Section(cur_h, ""))
     if not sections and paragraphs:
         sections = [Section("", "\n".join(paragraphs))]
     return sections, headings

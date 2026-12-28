@@ -203,9 +203,19 @@ function readBody(req, cap = BODY_LIMIT) {
       if (!chunks.length) return resolve({});
       try {
         const text = Buffer.concat(chunks).toString("utf8");
-        resolve(text.trim() ? JSON.parse(text) : {});
+        if (!text.trim()) return resolve({});
+        const parsed = JSON.parse(text);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          const err = new Error("请求体必须是 JSON 对象");
+          err.statusCode = 400;
+          reject(err);
+          return;
+        }
+        resolve(parsed);
       } catch (error) {
-        reject(new Error("请求体不是合法 JSON：" + error.message));
+        const err = new Error("请求体不是合法 JSON：" + error.message);
+        err.statusCode = 400;
+        reject(err);
       }
     });
     req.on("error", reject);
@@ -602,7 +612,7 @@ function drainRequest(req, { maxBytes = ARTIFACT_MAX_BYTES * 2, maxMs = 120000 }
  * 读流式请求的帧头：4 字节大端选项长度 + 选项 JSON。
  * 返回已经读到的全部字节（含帧头）；之后的字节交给调用方 pipe。
  */
-function readFramedPrefix(req, maxOptionsBytes) {
+function readFramedPrefix(req, maxOptionsBytes, declared = 0) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
@@ -625,6 +635,11 @@ function readFramedPrefix(req, maxOptionsBytes) {
         if (need - 4 > maxOptionsBytes) {
           cleanup();
           reject(new Error("选项区超过 " + Math.round(maxOptionsBytes / 1048576) + "MB 上限"));
+          return;
+        }
+        if (declared > 0 && need > declared) {
+          cleanup();
+          reject(new Error("选项长度超出请求体总长度"));
           return;
         }
       }
@@ -651,6 +666,7 @@ function readFramedPrefix(req, maxOptionsBytes) {
 // 与 BETA_PARSE_SCRIPT 走同一个 cmd_artifact_parse，只是把字节直接递进去。
 const BETA_STREAM_SCRIPT = `import json,struct,sys
 from scripts.privacy_cli import cmd_artifact_parse
+MAX_RAW=200*1024*1024
 buf=sys.stdin.buffer
 head=buf.read(4)
 if len(head)<4:
@@ -658,12 +674,19 @@ if len(head)<4:
 n=struct.unpack('>I',head)[0]
 if n>8*1024*1024:
   print(json.dumps({'ok':False,'code':'bad-request','error':'选项区超过 8MB 上限'},ensure_ascii=False)); sys.exit(0)
+raw_opts=buf.read(n)
+if len(raw_opts)<n:
+  print(json.dumps({'ok':False,'code':'bad-request','error':'选项区不完整'},ensure_ascii=False)); sys.exit(0)
 try:
-  req=json.loads(buf.read(n).decode('utf-8'))
+  req=json.loads(raw_opts.decode('utf-8'))
 except Exception as e:
   print(json.dumps({'ok':False,'code':'bad-request','error':'选项不是合法 JSON：%s'%e},ensure_ascii=False)); sys.exit(0)
+if not isinstance(req,dict):
+  print(json.dumps({'ok':False,'code':'bad-request','error':'选项必须是 JSON 对象'},ensure_ascii=False)); sys.exit(0)
 req={k:v for k,v in req.items() if k not in ('projectRoot','python')}
-raw=buf.read()
+raw=buf.read(MAX_RAW+1)
+if len(raw)>MAX_RAW:
+  print(json.dumps({'ok':False,'code':'too-large','error':'安装包超过 200MB 上限，已拒绝解析'},ensure_ascii=False)); sys.exit(0)
 try:
   print(json.dumps(cmd_artifact_parse(req,raw=raw),ensure_ascii=False))
 except Exception as e:
@@ -931,6 +954,7 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
     const cfg = runtimeConfig({});
     const state = await betaState(cfg);
     if (!state.enabled) {
+      await drainRequest(req);
       writeJson(res, 404, {
         ok: false, code: "beta-disabled",
         error: "Beta 包解析未开启，请在设置里打开「Beta 包解析」开关",
@@ -938,7 +962,16 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
       });
       return;
     }
-    const declared = Number(req.headers["content-length"] || 0);
+    const hasLen = req.headers["content-length"] !== undefined;
+    const declared = hasLen ? Number(req.headers["content-length"]) : 0;
+    if (hasLen && (!Number.isFinite(declared) || declared < 4)) {
+      await drainRequest(req);
+      writeJson(res, 400, {
+        ok: false, code: "bad-request",
+        error: "缺少帧头或 Content-Length 非法",
+      });
+      return;
+    }
     if (declared > ARTIFACT_MAX_BYTES + ARTIFACT_OPTIONS_MAX + 4) {
       await drainRequest(req);
       writeJson(res, 413, {
@@ -949,13 +982,17 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
     }
     let prefix;
     try {
-      prefix = await readFramedPrefix(req, ARTIFACT_OPTIONS_MAX);
+      prefix = await readFramedPrefix(req, ARTIFACT_OPTIONS_MAX, declared);
     } catch (error) {
       await drainRequest(req);
       writeJson(res, 400, { ok: false, code: "bad-request", error: String(error?.message ?? error) });
       return;
     }
-    writeJson(res, 200, await runBetaStream(prefix, req, cfg, declared));
+    const result = await runBetaStream(prefix, req, cfg, declared);
+    const status = result && result.code === "too-large"
+      ? 413
+      : (result && (result.code === "bad-request" || result.code === "truncated") ? 400 : 200);
+    writeJson(res, status, result);
   });
 
   const betaParse = guard(async (req, res) => {

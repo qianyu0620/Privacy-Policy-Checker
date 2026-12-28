@@ -38,7 +38,10 @@ def _read_stdin_json():
     raw = sys.stdin.buffer.read()
     if not raw:
         return {}
-    return json.loads(raw.decode("utf-8"))
+    parsed = json.loads(raw.decode("utf-8"))
+    if not isinstance(parsed, dict):
+        raise ValueError("stdin JSON 必须是对象")
+    return parsed
 
 
 def _emit(obj):

@@ -33,6 +33,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -233,6 +235,28 @@ def _facts_block(pkg: Dict[str, Any], platform: str) -> str:
     fws = pkg.get("thirdPartyFrameworks") or []
     if fws:
         lines.append("第三方框架：%s" % "、".join(fws[:20]))
+
+    rr_apis = pkg.get("requiredReasonAPIs") or []
+    if rr_apis:
+        lines.append("iOS 隐私清单 Required Reason API：%s" % "、".join(str(x) for x in rr_apis[:15]))
+    p_col = pkg.get("privacyCollected") or []
+    if p_col:
+        col_labels = []
+        for c in p_col[:20]:
+            cats = "、".join(str(x) for x in (c.get("categories") or [])) or str(c.get("name") or c.get("type") or "")
+            if not cats:
+                continue
+            tags = []
+            if c.get("tracking"):
+                tags.append("跟踪")
+            if c.get("linked"):
+                tags.append("关联身份")
+            col_labels.append(cats + ("(%s)" % "/".join(tags) if tags else ""))
+        if col_labels:
+            lines.append("iOS 隐私清单声明收集：%s" % "、".join(col_labels))
+    t_domains = pkg.get("trackingDomains") or []
+    if t_domains:
+        lines.append("iOS 隐私清单跟踪域名：%s" % "、".join(str(x) for x in t_domains[:10]))
 
     entry = pkg.get("policyEntry") or {}
     if entry and not entry.get("error"):
@@ -530,12 +554,35 @@ def _cache_key(pkg: Dict[str, Any], platform: str, model: str, standard: str,
         package_fingerprint(pkg), platform, model, standard, tag)
 
 
-_CACHE: Dict[str, Dict] = {}
-_LAST_FAILED: List[str] = []
+_CACHE_MAX = 1000
+_CACHE: "OrderedDict[str, Dict]" = OrderedDict()
+_TLS = threading.local()
+
+
+def _cache_get(key: str) -> Optional[Dict]:
+    hit = _CACHE.get(key)
+    if hit is not None:
+        _CACHE.move_to_end(key)
+    return hit
+
+
+def _cache_put(key: str, value: Dict) -> None:
+    _CACHE[key] = value
+    _CACHE.move_to_end(key)
+    while len(_CACHE) > _CACHE_MAX:
+        _CACHE.popitem(last=False)
+
+
+def _failed_store() -> List[str]:
+    lst = getattr(_TLS, "failed", None)
+    if lst is None:
+        lst = []
+        _TLS.failed = lst
+    return lst
 
 
 def last_failed_batches() -> List[str]:
-    return list(_LAST_FAILED)
+    return list(_failed_store())
 
 
 def _judge_batch(client, pkg, platform, batch, policy_brief="",
@@ -611,8 +658,7 @@ def adjudicate(pkg: Dict[str, Any], platform: str,
     以及顶层 aiConclusion / aiReason，方便前端直接取用。
     AI 失败时保留原样并打 aiNote，绝不静默假装成功。
     """
-    global _LAST_FAILED
-    _LAST_FAILED = []
+    _failed_store().clear()
 
     # 模型名留空 → 按 baseUrl 退回该服务商的快速档。必须在算缓存键之前定下来，
     # 否则空串进键，换个默认模型后又吃到旧结论。
@@ -658,7 +704,7 @@ def adjudicate(pkg: Dict[str, Any], platform: str,
         policy_brief = default_report_standard(platform)
 
     key = _cache_key(pkg, platform, model, standard, policy_brief, policy_text, links_brief)
-    cached = _CACHE.get(key) or {}
+    cached = _cache_get(key) or {}
 
     batches: List[List[Dict[str, Any]]] = []
     for i in range(0, len(enriched), batch_size):
@@ -710,11 +756,11 @@ def adjudicate(pkg: Dict[str, Any], platform: str,
         if still:
             failed.append("补漏后仍未取得结论：%s" % "、".join(dict.fromkeys(still)))
 
-    _LAST_FAILED = failed
+    _failed_store().extend(failed)
     allres = dict(cached)
     allres.update(results)
     if results:
-        _CACHE[key] = allres
+        _cache_put(key, allres)
 
     for f in findings:
         no = f.get("no")

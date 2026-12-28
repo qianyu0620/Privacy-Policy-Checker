@@ -476,17 +476,42 @@ def _extract_json(text: str) -> Dict:
 
 _VALID = {CONFORM, NONCONFORM, PENDING}
 
+_RE_CONCL_PENDING = re.compile(
+    r"(?<![a-z])(?:pending|pend|unknown|uncertain|unsure|undetermined"
+    r"|verify|needs?[-\s_]?verif\w*|cannot|can't|not\s+sure)(?![a-z])"
+)
+_RE_CONCL_NO_ISSUE = re.compile(
+    r"(?<![a-z])no\s+(?:issue|issues|violation|violations|problem|problems)(?![a-z])"
+)
+_RE_CONCL_NONCONFORM = re.compile(
+    r"(?<![a-z])(?:non[-\s_]?compliant|non[-\s_]?conform\w*|incompliant"
+    r"|fail(?:ed|ure)?|no|false|violation)(?![a-z])"
+)
+_RE_CONCL_CONFORM = re.compile(
+    r"(?<![a-z])(?:compliant|conform\w*|pass(?:ed)?|yes|true|ok)(?![a-z])"
+)
+
 
 def _normalize_conclusion(v) -> str:
     s = str(v or "").strip()
     if s in _VALID:
         return s
-    # 模型偶尔写英文或带前后缀
-    if any(k in s for k in ("不符合", "不合规", "未满足", "no", "fail")):
-        return NONCONFORM
-    if any(k in s for k in ("待核实", "需实测", "待确认", "unknown", "pend")):
+    low = s.lower()
+    # 1) 不确定/待核实优先级最高，避免 "待核实（需实测是否符合）" 或 "unknown" 被误判
+    if (any(k in s for k in ("待核实", "需实测", "待确认", "待人工",
+                             "无法确定", "无法核实", "无法判定", "无法判断", "不确定"))
+            or _RE_CONCL_PENDING.search(low)):
         return PENDING
-    if any(k in s for k in ("符合", "合规", "满足", "yes", "pass")):
+    # 2) 英文双重否定如 "no violation" / "no issues" 属符合
+    if _RE_CONCL_NO_ISSUE.search(low):
+        return CONFORM
+    # 3) 不符合（英文使用词边界，避免误匹配 unknown / cannot / not）
+    if (any(k in s for k in ("不符合", "不合规", "未满足", "违规", "不通过"))
+            or _RE_CONCL_NONCONFORM.search(low)):
+        return NONCONFORM
+    # 4) 符合
+    if (any(k in s for k in ("符合", "合规", "满足", "通过"))
+            or _RE_CONCL_CONFORM.search(low)):
         return CONFORM
     return PENDING
 
