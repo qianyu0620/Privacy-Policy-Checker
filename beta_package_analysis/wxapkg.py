@@ -341,28 +341,49 @@ def _read_app_config(pkg: WxPackage) -> dict:
     return out
 
 
+# 微信 app.json requiredPrivateInfos 官方允许且仅适用于这 8 个位置/地址类接口
+_WX_REQUIRED_PRIVATE_INFOS = frozenset({
+    "getFuzzyLocation", "getLocation", "onLocationChange",
+    "startLocationUpdate", "startLocationUpdateBackground",
+    "chooseLocation", "choosePoi", "chooseAddress",
+})
+
+
 def _scan_apis(pkg: WxPackage) -> List[dict]:
     """扫 js 里用到的隐私相关 API（静态能力清单，不代表运行时一定调用）。"""
     blob = "\n".join(f.text for f in pkg.by_suffix(".js")[:400])
     if not blob:
         return []
+    cfg = _read_app_config(pkg)
     found = []
     for api, info, desc in _API_PATTERNS:
         n = blob.count(api)
-        if n:
+        if api == "getPhoneNumber":
+            # 避免把 wx.getPhoneNumber / my.getPhoneNumber 重复计入裸 getPhoneNumber
+            n -= blob.count("wx.getPhoneNumber") + blob.count("my.getPhoneNumber")
+        if n > 0:
             found.append({"api": api, "infoType": info, "desc": desc,
-                          "count": n, "declared": _declared(api, pkg)})
+                          "count": n, "declared": _declared(api, pkg, cfg)})
     return found
 
 
-def _declared(api: str, pkg: WxPackage) -> Optional[bool]:
-    """app-config.json 的 requiredPrivateInfos 是否声明了该接口。"""
-    cfg = _read_app_config(pkg)
-    req = cfg.get("requiredPrivateInfos") or []
-    if not req:
+def _declared(api: str, pkg: WxPackage, cfg: Optional[dict] = None) -> Optional[bool]:
+    """app-config.json 的 requiredPrivateInfos 是否声明了该接口。
+
+    只有微信官方规定必须写入 requiredPrivateInfos 的 8 个位置/地址接口才做对照，
+    其余接口（如 wx.request / wx.getStorageSync / wx.getPrivacySetting / my.*）返回 None。
+    """
+    if not api.startswith("wx."):
         return None
-    short = api.replace("wx.", "")
-    return short in req or any(short in str(x) for x in req)
+    short = api[3:]
+    if short not in _WX_REQUIRED_PRIVATE_INFOS:
+        return None
+    if cfg is None:
+        cfg = _read_app_config(pkg)
+    if not cfg or cfg.get("_parseError"):
+        return None
+    req = {str(x) for x in (cfg.get("requiredPrivateInfos") or [])}
+    return short in req
 
 
 def _scan_third_party(pkg: WxPackage) -> List[dict]:

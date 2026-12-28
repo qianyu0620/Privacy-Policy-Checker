@@ -677,24 +677,36 @@ def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
     return list(found.values())
 
 
+_MINIAPP_INFRA_APIS = frozenset({
+    "wx.request", "wx.uploadFile", "wx.getStorageSync", "wx.getFileSystemManager",
+    "wx.getNetworkType", "wx.getSetting", "wx.openSetting",
+    "wx.openPrivacyContract", "wx.getPrivacySetting",
+    "wx.onNeedPrivacyAuthorization", "wx.requirePrivacyAuthorize",
+})
+
+
 def _miniapp_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
-    cfg = pkg.get("appConfig") or {}
-    declared = [str(x) for x in (cfg.get("requiredPrivateInfos") or [])]
+    caps = pkg.get("capabilities") or []
+    privacy_hooks = {"wx.getPrivacySetting", "wx.onNeedPrivacyAuthorization",
+                     "wx.requirePrivacyAuthorize"}
+    undeclared_private = False
 
-    for cap in pkg.get("capabilities") or []:
+    for cap in caps:
         api = cap.get("api") or ""
         is_declared = cap.get("declared")
-        out.append(_ev(
-            "capability", "5.1.3.6",
-            "小程序代码引用了 %s（%s，出现 %s 次），requiredPrivateInfos %s"
-            % (api, cap.get("desc") or cap.get("infoType") or "-",
-               cap.get("count"), "已声明" if is_declared else
-               ("未声明" if is_declared is False else "未配置")),
-            "确认该接口的实际调用时机与授权流程，是否在调用前同步告知用户目的",
-            "需实测", "high", source=api,
-        ))
+        if api not in _MINIAPP_INFRA_APIS:
+            out.append(_ev(
+                "capability", "5.1.3.6",
+                "小程序代码引用了 %s（%s，出现 %s 次），requiredPrivateInfos %s"
+                % (api, cap.get("desc") or cap.get("infoType") or "-",
+                   cap.get("count"), "已声明" if is_declared else
+                   ("未声明" if is_declared is False else "不适用/未配置")),
+                "确认该接口的实际调用时机与授权流程，是否在调用前同步告知用户目的",
+                "需实测", "high", source=api,
+            ))
         if is_declared is False:
+            undeclared_private = True
             out.append(_ev(
                 "capability", "5.2.1.7",
                 "%s 实际被引用但 app-config.json 的 requiredPrivateInfos 未声明" % api,
@@ -702,10 +714,10 @@ def _miniapp_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "倾向不符合", "high", source=api + ":undeclared",
             ))
 
-    if not declared and (pkg.get("capabilities") or []):
+    if undeclared_private and not ((pkg.get("appConfig") or {}).get("requiredPrivateInfos") or []):
         out.append(_ev(
             "capability", "5.2.1.7",
-            "app-config.json 未配置 requiredPrivateInfos，但代码中存在隐私相关接口调用",
+            "app-config.json 未配置 requiredPrivateInfos，但代码中存在必须声明的位置/地址类隐私接口调用",
             "确认隐私接口的声明与告知流程是否缺失",
             "倾向不符合", "medium", source="requiredPrivateInfos"))
 
@@ -727,11 +739,8 @@ def _miniapp_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
     # 微信小程序隐私协议接口：2023.9 起，调用隐私类接口前必须弹出
     # 「用户隐私保护提示」并取得同意。只调敏感接口、却完全没接隐私协议
     # 三件套之一，是值得实测的形态（可能走宿主统一弹窗，故不给方向）。
-    apis = {str(c.get("api") or "") for c in pkg.get("capabilities") or []}
-    privacy_hooks = {"wx.getPrivacySetting", "wx.onNeedPrivacyAuthorization",
-                     "wx.requirePrivacyAuthorize"}
-    sensitive = {a for a in apis if a.startswith("wx.")} - privacy_hooks - {
-        "wx.openPrivacyContract", "wx.getSetting", "wx.openSetting"}
+    apis = {str(c.get("api") or "") for c in caps}
+    sensitive = {a for a in apis if a.startswith("wx.")} - _MINIAPP_INFRA_APIS
     if sensitive and not (apis & privacy_hooks):
         out.append(_ev(
             "capability", "5.2.1.7",
@@ -772,7 +781,13 @@ def _sdk_mentioned(sdk: Dict[str, Any], policy: str) -> bool:
         if sid:
             stems.add(sid)
     for stem in stems:
-        if stem and stem.lower() in text:
+        if not stem or stem.isdigit():
+            continue
+        sl = stem.lower()
+        if stem.isascii():
+            if re.search(r"(?<![A-Za-z0-9_])" + re.escape(sl) + r"(?![A-Za-z0-9_])", text):
+                return True
+        elif sl in text:
             return True
     return False
 

@@ -617,11 +617,12 @@ def adjudicate(pkg: Dict[str, Any], platform: str,
     # 模型名留空 → 按 baseUrl 退回该服务商的快速档。必须在算缓存键之前定下来，
     # 否则空串进键，换个默认模型后又吃到旧结论。
     from privacy_compliance.ai import resolve_model
+    from privacy_compliance.providers import is_keyless_base_url
     model = resolve_model(base_url, model)
 
     if not findings:
         return findings
-    if not api_key:
+    if not (api_key or "").strip() and not is_keyless_base_url(base_url):
         for f in findings:
             f["aiNote"] = "未提供 API Key，仅输出静态证据"
         return findings

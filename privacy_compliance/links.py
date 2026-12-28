@@ -835,6 +835,38 @@ def _slim_link(it: Dict) -> Dict:
     }
 
 
+def _is_policy_access_rule(rule) -> bool:
+    """按标题与要求识别「隐私政策无法访问 / 外链有效性」检测项，避免跨口径硬编码编号。"""
+    title = getattr(rule, "title", "") or ""
+    req = getattr(rule, "requirement", "") or ""
+    if any(k in title for k in ("无法正常访问", "无法访问")):
+        return True
+    blob = title + " " + req
+    return any(k in blob for k in ("外部链接", "超链接", "有效链接"))
+
+
+def _is_sdk_broken(item: Dict) -> bool:
+    role = item.get("role") or ""
+    if role in ("sdk_list", "sdk_policy") or item.get("source") == "sdk_text":
+        return True
+    if role == "vendor_home":
+        ctx = ((item.get("heading") or "") + " " + (item.get("context") or "")).lower()
+        return any(k in ctx for k in ("sdk", "第三方", "合作伙伴", "共享"))
+    return False
+
+
+def _format_broken_note(broken_items: List[Dict]) -> str:
+    broken_desc = "、".join(
+        "%s(%s)" % ((x.get("subject") or x.get("url") or "")[:24],
+                    x.get("httpStatus") or x.get("error") or "无法访问")
+        for x in broken_items[:4]
+    )
+    if len(broken_items) > 4:
+        broken_desc += " 等 %d 个" % len(broken_items)
+    return "【链接核验】联网探测发现政策内 %d 个链接无法正常访问：%s，建议人工复核。" % (
+        len(broken_items), broken_desc)
+
+
 def match_links_to_rules(rules, report: Optional[Dict]) -> Dict[str, List[Dict]]:
     """把已核验链接按主题映射到对应检测项，供前端行内展示。"""
     if not isinstance(report, dict):
@@ -860,7 +892,7 @@ def match_links_to_rules(rules, report: Optional[Dict]) -> Dict[str, List[Dict]]
         matched: List[Dict] = []
         if sdk_mod.is_sdk_rule(r) and sdk_items:
             matched = sdk_items[:8]
-        elif no in ("5.1.1.1", "5.1.1.2", "5.1.1.3") or any(k in text for k in ("外部链接", "超链接", "无法访问", "有效链接")):
+        elif _is_policy_access_rule(r):
             matched = (issue_items or all_slim)[:8]
         elif http_items and any(k in text for k in ("加密", "传输", "HTTPS", "明文")):
             matched = http_items[:6]
@@ -883,15 +915,9 @@ def apply_link_notes(findings, rules, report: Optional[Dict], ai_used: bool = Fa
     broken_items = [x for x in items if x.get("status") == "broken"]
     if not broken_items:
         return []
-    broken_desc = "、".join(
-        "%s(%s)" % ((x.get("subject") or x.get("url") or "")[:24],
-                    x.get("httpStatus") or x.get("error") or "无法访问")
-        for x in broken_items[:4]
-    )
-    if len(broken_items) > 4:
-        broken_desc += " 等 %d 个" % len(broken_items)
-    note_text = "【链接核验】联网探测发现政策内 %d 个链接无法正常访问：%s，建议人工复核。" % (
-        len(broken_items), broken_desc)
+    sdk_broken = [x for x in broken_items if _is_sdk_broken(x)]
+    all_note = _format_broken_note(broken_items)
+    sdk_note = _format_broken_note(sdk_broken) if sdk_broken else ""
 
     from .ai import _is_ai_note
 
@@ -908,12 +934,16 @@ def apply_link_notes(findings, rules, report: Optional[Dict], ai_used: bool = Fa
         r = by_rule.get(f.no)
         if r is None:
             continue
-        no = str(getattr(r, "no", "") or "")
-        if sdk_mod.is_sdk_rule(r) or no in ("5.1.1.1", "5.1.1.2", "5.1.1.3"):
-            f.process = (f.process or "").rstrip() + (" " if f.process else "") + note_text
+        if sdk_mod.is_sdk_rule(r):
+            if not sdk_broken:
+                continue
+            f.process = (f.process or "").rstrip() + (" " if f.process else "") + sdk_note
             if sdk_mod.is_sdk_list_rule(r) and f.conclusion == "符合":
                 f.conclusion = "待核实"
                 f.note = (f_note + "+links").strip("+")
+            touched.append(f.no)
+        elif _is_policy_access_rule(r):
+            f.process = (f.process or "").rstrip() + (" " if f.process else "") + all_note
             touched.append(f.no)
     return touched
 
@@ -925,4 +955,5 @@ __all__ = [
     "public_report",
     "match_links_to_rules",
     "apply_link_notes",
+    "_is_policy_access_rule",
 ]

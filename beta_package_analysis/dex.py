@@ -40,6 +40,15 @@ def _is_noise(prefix: str) -> bool:
     return prefix.startswith(_NOISE_PREFIXES)
 
 
+def _record_match(m, counts: Dict[str, int], seg_len: int, keep_noise: bool) -> None:
+    desc = m.group(1).decode("ascii", "replace")
+    parts = desc.split("/")
+    prefix = "/".join(parts[:seg_len])
+    if not keep_noise and _is_noise(prefix):
+        return
+    counts[prefix] = counts.get(prefix, 0) + 1
+
+
 def scan_dex_stream(chunks: Iterable[bytes], seg_len: int = 2,
                     keep_noise: bool = False) -> Dict[str, int]:
     """流式扫描 DEX 字节，返回 {包名前缀: 出现次数}。
@@ -54,16 +63,21 @@ def scan_dex_stream(chunks: Iterable[bytes], seg_len: int = 2,
         if not chunk:
             continue
         buf = carry + chunk if carry else chunk
-        cut = max(0, len(buf) - _OVERLAP)
-        scan = buf[:cut] if cut else buf
-        for m in _TYPE_DESC.finditer(scan):
-            desc = m.group(1).decode("ascii", "replace")
-            parts = desc.split("/")
-            prefix = "/".join(parts[:seg_len])
-            if not keep_noise and _is_noise(prefix):
-                continue
-            counts[prefix] = counts.get(prefix, 0) + 1
+        if len(buf) <= _OVERLAP:
+            carry = buf
+            continue
+        safe_end = len(buf) - _OVERLAP
+        cut = safe_end
+        for m in _TYPE_DESC.finditer(buf):
+            if m.start() >= safe_end:
+                break
+            _record_match(m, counts, seg_len, keep_noise)
+            if m.end() > cut:
+                cut = m.end()
         carry = buf[cut:]
+    if carry:
+        for m in _TYPE_DESC.finditer(carry):
+            _record_match(m, counts, seg_len, keep_noise)
     return counts
 
 

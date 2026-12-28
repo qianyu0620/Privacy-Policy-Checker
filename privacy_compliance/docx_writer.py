@@ -365,7 +365,6 @@ def get_profile(platform: str) -> Dict:
 # python-docx 的 `Paragraph.style` 每次都会去 styles 部件里做一次 xpath + default_for 枚举转换，
 # 一次报告构建里会被调用上万次（实测 0.33s / 总 0.70s）。样式名其实就写在 pPr/pStyle/@w:val 上，
 # 直接读属性即可绕开整条链。查不到 pStyle 时回退到 python-docx（少数继承默认样式的段落）。
-_STYLE_MAP = {}
 _PSTYLE = qn("w:pStyle")
 _VAL = qn("w:val")
 
@@ -377,8 +376,8 @@ def _style_name(el, doc) -> str:
         if ps is not None:
             sid = ps.get(_VAL)
             if sid:
-                # 用 style_id → name 的一次性映射，避免每次 lookup 触发 xpath（也避开弃用告警）
-                m = _STYLE_MAP.get(id(doc))
+                # 缓存挂在 doc 实例上，随文档对象一起释放，避免 id(doc) 复用串模板
+                m = getattr(doc, "_pc_style_map", None)
                 if m is None:
                     m = {}
                     try:
@@ -386,7 +385,7 @@ def _style_name(el, doc) -> str:
                             m[st.style_id] = st.name
                     except Exception:
                         pass
-                    _STYLE_MAP[id(doc)] = m
+                    setattr(doc, "_pc_style_map", m)
                 return m.get(sid) or sid
     try:
         return Paragraph(el, doc).style.name or ""
@@ -721,12 +720,11 @@ class ReportBuilder:
         """
         old = "2.1 应用基本信息"
         new = p["info_heading"]
-        if old == new:
-            return
-        for t in doc.element.body.iter(qn("w:t")):
-            if t.text and old in t.text:
-                t.text = t.text.replace(old, new)
-        # 页码也是缓存值，正文一变就对不上；让 Word 打开时自动刷新域。
+        if old != new:
+            for t in doc.element.body.iter(qn("w:t")):
+                if t.text and old in t.text:
+                    t.text = t.text.replace(old, new)
+        # 页码也是缓存值，正文一变就对不上；所有口径都让 Word 打开时自动刷新域。
         # CT_Settings 是 sequence：updateFields 必须排在 footnotePr/compat/rsids 等
         # **之前**，乱插会被 Word 判定文档损坏。
         settings = doc.settings.element

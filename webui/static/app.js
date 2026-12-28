@@ -444,7 +444,26 @@ const state = {
     }));
   }
 
-  function applyProvider(name) {
+  function canUseKeylessAi() {
+    const prov = $("provider") ? $("provider").value : "";
+    const meta = state.providers && state.providers[prov];
+    if (prov === "ollama" || (meta && meta.requiresKey === false)) return true;
+    const raw = $("baseUrl") ? $("baseUrl").value.trim() : "";
+    if (!raw) return false;
+    try {
+      const u = new URL(raw);
+      const host = (u.hostname || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+      return host === "localhost" || host === "::1" || /^127(?:\.\d{1,3}){3}$/.test(host);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function hasAiAuth() {
+    return Boolean($("apiKey") && $("apiKey").value.trim()) || canUseKeylessAi();
+  }
+
+  function applyProvider(name, skipSave) {
     const p = state.providers[name];
     if (!p) return;
     $("providerNote").textContent = p.note || "";
@@ -457,7 +476,7 @@ const state = {
       if (!cur || !known) $("model").value = p.default || (p.models && p.models[0]) || "";
     }
     fillModelList(p.models || []);
-    saveModelSettings();
+    if (!skipSave) saveModelSettings();
   }
 
   /* 把模型名灌进 datalist。input 本身仍可自由手填——
@@ -607,7 +626,7 @@ const state = {
       // 政策原文能让「包里检出、政策没提」的 SDK 直接给出方向。
       // AI 研判直接用「AI 语义研判」那张卡的 Key/模型，不另设一套凭据——
       // 两处填不同的 Key 是纯粹的自找麻烦。
-      const useAi = $("betaUseAi").checked && Boolean($("apiKey").value.trim());
+      const useAi = $("betaUseAi").checked && hasAiAuth();
       // 政策正文优先用文本框里的；导入的是 docx/pdf 时文本框是空的，
       // 就把文件本身交给后端解成文本 —— 否则「政策 + 安装包一起分析」名存实亡。
       const rawInputText = $("policyText").value.trim();
@@ -1016,7 +1035,7 @@ const state = {
     const payload = {
       platform: $("platform").value,
       standard: $("standard").value,
-      useAi: $("useAi").checked && Boolean($("apiKey").value.trim()),
+      useAi: $("useAi").checked && hasAiAuth(),
       probeLinks: probeLinks,
       apiKey: $("apiKey").value.trim(),
       baseUrl: $("baseUrl").value.trim(),
@@ -1681,10 +1700,12 @@ const state = {
         ? saved.provider
         : "deepseek";
       sel.onchange = () => applyProvider(sel.value);
-      applyProvider(sel.value);
+      applyProvider(sel.value, true);
       if (saved.apiKey) $("apiKey").value = saved.apiKey;
       if (saved.baseUrl) $("baseUrl").value = saved.baseUrl;
+      else if (sel.value === "custom") $("baseUrl").value = "";
       if (saved.model) $("model").value = saved.model;
+      else if (sel.value === "custom") $("model").value = "";
       $("baseUrl").onchange = saveModelSettings;
       $("model").onchange = saveModelSettings;
       $("apiKey").onchange = saveModelSettings;
@@ -1695,6 +1716,7 @@ const state = {
         $("probeLinks").checked = saved.probeLinks !== false;
         $("probeLinks").onchange = saveModelSettings;
       }
+      saveModelSettings();
 
       const verEl = $("appVersion");
       if (verEl) verEl.textContent = health.version ? "v" + health.version : "";

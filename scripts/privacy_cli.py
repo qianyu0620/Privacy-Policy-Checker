@@ -253,14 +253,15 @@ def cmd_analyze(req):
 
     # 2) 可选 AI 语义研判
     if req.get("useAi"):
+        from privacy_compliance.providers import is_keyless_base_url
         api_key = (req.get("apiKey") or "").strip()
-        if not api_key:
+        used_base = (req.get("baseUrl") or "https://api.deepseek.com").strip()
+        if not api_key and not is_keyless_base_url(used_base):
             ai_meta = {"used": False, "reason": "未提供 API Key，已仅使用规则引擎"}
         else:
             try:
                 from privacy_compliance.ai import (adjudicate,
                                                    resolve_model)  # 延迟导入：没装/没配也能跑纯规则
-                used_base = req.get("baseUrl") or "https://api.deepseek.com"
                 # 模型名不再硬绑某个具体模型：用户填什么用什么，没填才按
                 # baseUrl 退回该服务商的快速档（providers.py）。
                 used_model = resolve_model(used_base, req.get("model") or "")
@@ -631,14 +632,15 @@ def _artifact_ai(result, platform, req, policy_text="", policy_obj=None):
     from beta_package_analysis import ai_judge
     from privacy_compliance import engine as engine_mod
     from privacy_compliance.ai import resolve_model
+    from privacy_compliance.providers import is_keyless_base_url
 
     api_key = (req.get("apiKey") or "").strip()
-    if not api_key:
+    base_url = (req.get("baseUrl") or "https://api.deepseek.com").strip()
+    if not api_key and not is_keyless_base_url(base_url):
         return {"used": False, "reason": "未提供 API Key，仅输出静态证据"}
     findings = result.get("findings") or []
     if not findings:
         return {"used": False, "reason": "没有可研判的检测项"}
-    base_url = req.get("baseUrl") or "https://api.deepseek.com"
     model = resolve_model(base_url, req.get("model") or "")
     effective_policy = (policy_text or (req.get("policy") or "")
                         or result.get("policyForAi") or "")
@@ -723,6 +725,21 @@ def cmd_artifact_ai(req):
             policy_error = str(exc)[:200]
             _log("[artifact/ai] 政策文件解析失败：", exc)
     result = dict(artifact)
+    if policy and (not artifact.get("crossChecked")
+                   or str(artifact.get("platform") or "") != str(platform)):
+        try:
+            from beta_package_analysis import judge as judge_mod
+            has_raw_facts = any(
+                bool(result.get(k))
+                for k in ("manifest", "permissions", "packages", "usage",
+                          "capabilities", "thirdPartyFrameworks", "assets", "nativeLibs")
+            )
+            if has_raw_facts:
+                re_evaluated = judge_mod.evaluate(result, platform, policy=policy)
+                if re_evaluated:
+                    result["findings"] = re_evaluated
+        except Exception as exc:  # noqa: BLE001
+            _log("[artifact/ai] 重新执行静态交叉核对失败：", exc)
     ai = _artifact_ai(result, platform, req, policy_text=policy, policy_obj=policy_obj)
     if policy_error:
         ai["policyError"] = policy_error
@@ -734,7 +751,8 @@ def cmd_artifact_ai(req):
         _log("[artifact/ai] 统计失败，沿用解析时的统计：", exc)
         stats = artifact.get("judgeStats") or {}
     return {"ok": True, "platform": platform, "findings": result.get("findings") or [],
-            "judgeStats": stats, "ai": ai}
+            "judgeStats": stats, "ai": ai,
+            "crossChecked": bool(result.get("crossChecked"))}
 
 
 def judge_stats(findings):
@@ -902,8 +920,8 @@ def cmd_test_model(req):
     model = (req.get("model") or "").strip() or resolve_model(base_url, "")
     if not model:
         return _err("该接口地址没预置默认模型，请手填模型名")
-    client = DeepSeekClient(base_url=base_url, api_key=api_key, model=model, timeout=40)
     try:
+        client = DeepSeekClient(base_url=base_url, api_key=api_key, model=model, timeout=40)
         reply = client.chat([{"role": "user", "content": "只回四个字：连接正常"}],
                             max_tokens=64, json_mode=False)
     except AiError as exc:

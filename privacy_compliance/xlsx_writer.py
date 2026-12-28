@@ -6,6 +6,7 @@
 列：序号|检测对象|应用类型|问题类型|检测项|检测要求|检测标准规范|检测结果|整改优先级|问题描述|整改建议
 只录「不符合」项。
 """
+import copy
 import os
 import shutil
 from typing import Dict, List
@@ -74,7 +75,10 @@ class XlsxBuilder:
         p = self.profile
         info = info or {}
         # 标题
-        ws["A1"] = _xml_safe("%s检测结果汇总表" % product_name, allow_newline=False)
+        title_val = _xml_safe("%s检测结果汇总表" % product_name, allow_newline=False)
+        ws["A1"] = title_val
+        if title_val.startswith("="):
+            ws["A1"].data_type = "s"
 
         # 采集不符合项
         rows = []
@@ -90,10 +94,17 @@ class XlsxBuilder:
         # 模板里没见过的表头不写（宁可留空，也不要写错列）。
         width = max([c for c, _ in headers], default=len(HEADERS))
 
-        # 清掉模板占位数据行（第 3 行起）
+        # 保存第 3 行模板边框，并清掉多余占位数据行
+        proto_borders = {
+            c: copy.copy(ws.cell(row=3, column=c).border)
+            for c in range(1, width + 1)
+        }
         for r in range(3, ws.max_row + 1):
             for c in range(1, width + 1):
                 ws.cell(row=r, column=c).value = None
+        keep_end = 2 + len(rows)
+        if ws.max_row > keep_end:
+            ws.delete_rows(keep_end + 1, ws.max_row - keep_end)
 
         data_font = Font(name="宋体", size=12)
         align = Alignment(horizontal="center", vertical="center", wrap_text=True)
@@ -133,8 +144,12 @@ class XlsxBuilder:
                 if isinstance(val, str):
                     val = _xml_safe(val, allow_newline=True)
                 cell = ws.cell(row=r, column=c, value=val)
+                if isinstance(val, str) and val.startswith("="):
+                    cell.data_type = "s"
                 cell.font = data_font
                 cell.alignment = align
+                if proto_borders.get(c) is not None:
+                    cell.border = copy.copy(proto_borders[c])
 
         # 行高：不写死。模板占位行是 100，但参考产出里数据行是 116~212 ——
         # 那是 Excel 按内容自动适配出来的高度。写死 100 会把长单元格裁掉，

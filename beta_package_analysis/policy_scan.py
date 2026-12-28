@@ -65,33 +65,38 @@ class _Acc:
         if not buf:
             return
         data = self.carry + buf if self.carry else buf
-        # 尾部 _OVERLAP 字节留到下一块，防止短语被切在块边界。
-        # 同样必须配 flush()：否则最后一个文件的尾部永远扫不到，
-        # 表现为「政策链接明明在包里却报 hasEntry=false」。
+        # 尾部 _OVERLAP 字节留到下一块作重叠窗口，防止短语/URL 被切在块边界。
         if len(data) <= _OVERLAP:
             self.carry = data
             return
-        cut = len(data) - _OVERLAP
-        self._scan(data[:cut])
-        self.carry = data[cut:]
+        limit = len(data) - _OVERLAP
+        self._scan(data, limit=limit)
+        self.carry = data[limit:]
 
     def flush(self) -> None:
         if self.carry:
-            self._scan(self.carry)
+            self._scan(self.carry, limit=None)
             self.carry = b""
 
-    def _scan(self, scan: bytes) -> None:
+    def _scan(self, data: bytes, limit: Optional[int] = None) -> None:
         for ph in _POLICY_PHRASES:
             b = ph.encode("utf-8")
+            scan = data if limit is None else data[:limit + len(b) - 1]
             n = scan.count(b)
             if n:
                 self.hits[ph] = self.hits.get(ph, 0) + n
 
-        if _EN_POLICY.search(scan):
-            self.hits["privacy policy (en)"] = self.hits.get("privacy policy (en)", 0) + 1
+        en_hits = sum(
+            1 for m in _EN_POLICY.finditer(data)
+            if limit is None or m.start() < limit
+        )
+        if en_hits:
+            self.hits["privacy policy (en)"] = self.hits.get("privacy policy (en)", 0) + en_hits
 
         if len(self.urls) < self.max_urls:
-            for m in _URL.finditer(scan):
+            for m in _URL.finditer(data):
+                if limit is not None and m.start() >= limit:
+                    break
                 u = m.group(0)
                 if not _PRIVACY_IN_URL.search(u):
                     continue
@@ -163,8 +168,22 @@ _SKIP_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".ttf", ".otf",
              ".car", ".metallib", ".p12", ".mobileprovision", ".apk", ".zip")
 
 
+def _is_bundle_executable(name: str) -> bool:
+    """识别 Xcode bundle 主二进制（兼容名称含点号，如 Payload/My.App.app/My.App）。"""
+    norm = name.replace("\\", "/").rstrip("/")
+    parts = norm.rsplit("/", 2)
+    if len(parts) < 2:
+        return False
+    parent, base = parts[-2], parts[-1]
+    parent_low = parent.lower()
+    for sfx in (".app", ".appex", ".framework"):
+        if parent_low.endswith(sfx) and len(parent) > len(sfx) and base == parent[:-len(sfx)]:
+            return True
+    return False
+
+
 def _looks_binary_entry(name: str) -> bool:
-    """没有扩展名的条目是否是值得扫的二进制（IPA 主二进制就是这样）。
+    """没有扩展名的条目或 bundle 主二进制（IPA 主二进制就是这样）。
 
     APK 侧没有扩展名的条目基本只有 MANIFEST/签名块，扫了也无害；
     IPA 侧主二进制（CFBundleExecutable）**就是**政策 URL 与「隐私政策」
@@ -173,6 +192,8 @@ def _looks_binary_entry(name: str) -> bool:
     low = name.lower()
     if low.endswith("/") or low.endswith(_SKIP_EXT):
         return False
+    if _is_bundle_executable(name):
+        return True
     base = low.rsplit("/", 1)[-1]
     return "." not in base
 
@@ -188,8 +209,44 @@ def scan_zip(zf: zipfile.ZipFile, max_bytes: int = 64 * 1024 * 1024) -> Dict[str
     targets = [n for n in names
                if (n.lower().endswith(_TEXTY) or _looks_binary_entry(n))
                and not n.endswith("/")]
-    return dict(scan_chunks(_entry_reader(zf, targets, max_bytes)),
-                scanned=targets[:400], skipped="")
+    acc = _Acc()
+    budget = max_bytes
+    for name in targets:
+        if budget <= 0:
+            break
+        try:
+            info = zf.getinfo(name)
+        except KeyError:
+            continue
+        if info.file_size > budget:
+            continue
+        try:
+            with zf.open(info) as f:
+                while True:
+                    b = f.read(_CHUNK)
+                    if not b:
+                        break
+                    budget -= len(b)
+                    acc.feed(b)
+                    if budget <= 0:
+                        break
+        except (zipfile.BadZipFile, OSError, RuntimeError):
+            pass
+        acc.flush()
+    acc.flush()
+    urls = acc.urls
+    https = [u for u in urls if u.lower().startswith("https://")]
+    http = [u for u in urls if u.lower().startswith("http://")]
+    return {
+        "hasEntry": bool(acc.hits) or bool(urls),
+        "phrases": acc.hits,
+        "urls": urls,
+        "httpsUrls": https,
+        "httpUrls": http,
+        "plaintextEntry": bool(http) and not https,
+        "scanned": targets[:400],
+        "skipped": "",
+    }
 
 
 def scan_bytes(data: bytes, max_bytes: int = 64 * 1024 * 1024) -> Dict[str, object]:

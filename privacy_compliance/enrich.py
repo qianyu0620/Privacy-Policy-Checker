@@ -152,13 +152,15 @@ def _locate(policy: Policy, snippet: str):
             if pos >= 0:
                 break
     if pos < 0 and s:
-        # 原文里有换行/空格：按去空白后的前缀在逐段里找
-        acc = ""
-        for para in policy.paragraphs:
-            acc += para
-            if s[:10] and s[:10] in re.sub(r"\s+", "", para):
-                pos = max(0, len(acc) - len(para))
-                break
+        # 原文里有换行/空格：建立去空白字符到 full_text 原始下标的精确映射
+        idx_map = [i for i, ch in enumerate(text) if not ch.isspace()]
+        compact = "".join(text[i] for i in idx_map)
+        for n in (14, 10, 7):
+            if len(s) >= n:
+                c_pos = compact.find(s[:n])
+                if c_pos >= 0:
+                    pos = idx_map[c_pos]
+                    break
     if pos < 0:
         return None, ""
     # 证据前最近的一个小标题。政策常见「一个段落几千字、小标题藏在段中」的写法，

@@ -422,11 +422,13 @@ def parse_ipa(data: bytes, name: str = "artifact") -> Dict[str, Any]:
         out["frameworks"] = sorted(fw)
         out["thirdPartyFrameworks"] = sorted(x for x in fw if not _is_system(x))
 
-        # 扩展（通知服务、小组件等）也算潜在收集点
+        # 扩展（通知服务、小组件等）也算潜在收集点（不依赖显式 .appex/ 目录项）
         plugins = set()
         for n in names:
-            if n.startswith(root + "PlugIns/") and n.endswith(".appex/"):
-                seg = n[len(root + "PlugIns/"):].split("/", 1)[0]
+            if not n.startswith(root + "PlugIns/"):
+                continue
+            seg = n[len(root + "PlugIns/"):].split("/", 1)[0]
+            if seg.endswith(".appex") and len(seg) > len(".appex"):
                 plugins.add(seg[: -len(".appex")])
         out["plugins"] = sorted(plugins)
 

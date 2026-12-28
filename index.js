@@ -12,7 +12,7 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, resolve as resolvePath, basename, sep } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -416,24 +416,57 @@ async function betaState(config = {}, enabled) {
 
 function runBetaPython(script, payload, cfg) {
   // 带 AI 研判时要逐批走模型，几十项能跑几分钟；120s 会把好结果掐断。
-  // 不给一个很长的默认值：不带 AI 的解析本来就是秒级，超时说明解析器卡住，
-  // 早点失败让用户看到比干等有用。
+  // 改成异步 spawn：不再受 spawnSync 默认 1 MiB maxBuffer（ENOBUFS）限制，也不阻塞事件循环。
   const timeout = payload && payload.useAi ? 600000 : 120000;
-  try {
-    const result = spawnSync(cfg.python || detectPython(), ["-c", script], {
-      cwd: cfg.projectRoot,
-      input: JSON.stringify(payload || {}),
-      encoding: "utf8",
-      timeout,
-      env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(cfg.python || detectPython(), ["-c", script], {
+        cwd: cfg.projectRoot,
+        env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (error) {
+      resolve({ ok: false, error: String(error?.message || error), code: "spawn-failed" });
+      return;
+    }
+    const outChunks = [];
+    const errChunks = [];
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = setTimeout(() => {
+      try { child.kill("SIGKILL"); } catch {}
+      finish({ ok: false, code: "timeout", error: "解析超时（超过 " + Math.round(timeout / 1000) + " 秒）" });
+    }, timeout);
+    timer.unref?.();
+    child.stdout.on("data", (c) => outChunks.push(c));
+    child.stderr.on("data", (c) => errChunks.push(c));
+    child.on("error", (error) => finish({ ok: false, error: String(error?.message || error), code: "spawn-failed" }));
+    child.on("close", () => {
+      const out = Buffer.concat(outChunks).toString("utf8").trim();
+      const err = Buffer.concat(errChunks).toString("utf8").trim();
+      if (!out) {
+        finish({ ok: false, error: err || "beta parser returned no output", code: "empty-output" });
+        return;
+      }
+      try {
+        finish(JSON.parse(out));
+      } catch (error) {
+        finish({ ok: false, error: String(error?.message || error), code: "beta-failed" });
+      }
     });
-    if (result.error) return { ok: false, error: result.error.message, code: "spawn-failed" };
-    const out = String(result.stdout || "").trim();
-    if (!out) return { ok: false, error: String(result.stderr || "beta parser returned no output").trim(), code: "empty-output" };
-    return JSON.parse(out);
-  } catch (error) {
-    return { ok: false, error: String(error?.message || error), code: "beta-failed" };
-  }
+    try {
+      child.stdin.on("error", () => {});
+      child.stdin.end(JSON.stringify(payload || {}), "utf8");
+    } catch (error) {
+      finish({ ok: false, error: String(error?.message || error), code: "stdin-failed" });
+    }
+  });
 }
 
 /**
@@ -711,19 +744,41 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
       writeJson(res, 400, { ok: false, error: "缺少 path 参数" });
       return;
     }
-    const target = resolvePath(raw);
-    // 只允许下载本插件产出目录里的文件，避免这个接口变成任意文件读取
+    const candidate = resolvePath(raw);
+    if (!existsSync(candidate)) {
+      writeJson(res, 404, { ok: false, error: "文件不存在：" + candidate });
+      return;
+    }
+    let target;
+    try {
+      target = realpathSync(candidate);
+    } catch {
+      writeJson(res, 404, { ok: false, error: "文件不存在：" + candidate });
+      return;
+    }
+    // 只允许下载本插件产出目录里的真实普通文件，防御软链逃逸与目录 EISDIR
     const cfg = runtimeConfig({});
-    const allowed = [resolvePath(cfg.outDir), resolvePath(join(cfg.projectRoot, "out"))];
-    const inAllowed = allowed.some(
-      (dir) => target === dir || target.startsWith(dir + sep),
-    );
+    const allowed = [resolvePath(cfg.outDir), resolvePath(join(cfg.projectRoot, "out"))].map((dir) => {
+      try {
+        return existsSync(dir) ? realpathSync(dir) : dir;
+      } catch {
+        return dir;
+      }
+    });
+    const inAllowed = allowed.some((dir) => target.startsWith(dir + sep));
     if (!inAllowed) {
       writeJson(res, 403, { ok: false, error: "只允许下载导出目录内的文件" });
       return;
     }
-    if (!existsSync(target)) {
+    let st;
+    try {
+      st = statSync(target);
+    } catch {
       writeJson(res, 404, { ok: false, error: "文件不存在：" + target });
+      return;
+    }
+    if (!st.isFile()) {
+      writeJson(res, 404, { ok: false, error: "目标不是普通文件：" + target });
       return;
     }
     const buf = readFileSync(target);
@@ -920,7 +975,7 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
       writeJson(res, 400, { ok: false, error: "path or dataBase64 is required" });
       return;
     }
-    writeJson(res, 200, runBetaPython(BETA_PARSE_SCRIPT, body, cfg));
+    writeJson(res, 200, await runBetaPython(BETA_PARSE_SCRIPT, body, cfg));
   });
 
   const artifactAi = guard(async (req, res) => {
@@ -941,7 +996,7 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
     }
     // 这条路由必然要跑模型，借 useAi 标记拿到 runBetaPython 的长超时（600s）；
     // cmd_artifact_ai 本身不看这个字段。
-    writeJson(res, 200, runBetaPython(BETA_AI_SCRIPT, { ...body, useAi: true }, cfg));
+    writeJson(res, 200, await runBetaPython(BETA_AI_SCRIPT, { ...body, useAi: true }, cfg));
   });
 
   const betaRoute = guard(async (req, res) => {
@@ -1266,7 +1321,7 @@ function makeTools(ctx, logger, pluginConfig = {}) {
       const payload = { ...(args || {}) };
       delete payload.projectRoot;
       delete payload.python;
-      const out = runBetaPython(BETA_PARSE_SCRIPT, payload, cfg);
+      const out = await runBetaPython(BETA_PARSE_SCRIPT, payload, cfg);
       // AI 结论是「建议」，必须在返回值里明说，否则调用方容易直接当结论写进报告。
       if (out && out.ai && out.ai.used) {
         out.aiNote = "ai 字段中的 conclusion 为模型建议，须经检测人确认（抓包/实测）后才能写入报告结论。";

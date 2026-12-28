@@ -63,6 +63,7 @@ PROVIDERS = {
         "baseUrl": "http://127.0.0.1:11434/v1",
         "models": ["qwen2.5:7b", "qwen2.5:14b", "llama3.1:8b"],
         "default": "qwen2.5:7b",
+        "requiresKey": False,
         "note": "本机跑模型，政策不出内网；需要先 ollama serve。",
     },
     "custom": {
@@ -96,3 +97,32 @@ def default_model_for(base_url):
     if not p:
         return ""
     return p.get("default") or (p.get("models") or [""])[0]
+
+
+def is_keyless_base_url(base_url: str) -> bool:
+    """判断接口地址是否允许不填 API Key（如 Ollama 或本机回环 OpenAI 兼容服务）。"""
+    import ipaddress
+    from urllib.parse import urlparse
+
+    p = provider_for_base_url(base_url)
+    if p and p.get("requiresKey") is False:
+        return True
+    raw = (base_url or "").strip()
+    if not raw:
+        return False
+    try:
+        host = (urlparse(raw).hostname or "").strip().lower().strip("[]").rstrip(".")
+    except Exception:
+        return False
+    if not host:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        mapped = getattr(ip, "ipv4_mapped", None)
+        if mapped is not None:
+            return bool(mapped.is_loopback)
+        return bool(ip.is_loopback)
+    except ValueError:
+        return False

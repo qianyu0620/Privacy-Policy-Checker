@@ -36,6 +36,7 @@ from typing import Callable, Dict, Iterable, List, Optional
 from .dates import date_finding, is_date_rule
 from .model import (Check, Finding, Rule, CONFORM, NONCONFORM, PENDING,
                     PRIO_ISSUE, PRIO_SUGGEST)
+from .providers import is_keyless_base_url
 
 DEFAULT_BASE_URL = "https://api.deepseek.com"
 DEFAULT_MODEL = "deepseek-chat"
@@ -127,10 +128,10 @@ class DeepSeekClient:
 
     def __init__(self, api_key: str, base_url: str = DEFAULT_BASE_URL,
                  model: str = "", timeout: int = 120):
-        if not api_key:
-            raise AiError("未提供 API Key")
-        self.api_key = api_key.strip()
         self.base_url = (base_url or DEFAULT_BASE_URL).rstrip("/")
+        self.api_key = (api_key or "").strip()
+        if not self.api_key and not is_keyless_base_url(self.base_url):
+            raise AiError("未提供 API Key")
         self.model = resolve_model(self.base_url, model)
         if not self.model:
             raise AiError("该接口地址没有预置默认模型，请在「AI 语义研判」里手填模型名"
@@ -241,13 +242,15 @@ class DeepSeekClient:
 
     def _post_chat(self, url: str, payload: Dict) -> str:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        if self.api_key:
+            headers["Authorization"] = "Bearer " + self.api_key
         req = urllib.request.Request(
             url, data=body, method="POST",
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": "Bearer " + self.api_key,
-                "Accept": "application/json",
-            },
+            headers=headers,
         )
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
@@ -377,10 +380,11 @@ def _rule_needs_links(rule: Rule) -> bool:
     """判断单条检测项是否与 SDK/第三方/外链/访问/传输加密相关。"""
     try:
         from . import sdk as sdk_mod
+        from .links import _is_policy_access_rule
     except Exception:
         sdk_mod = None
-    no = str(getattr(rule, "no", "") or "")
-    if no in ("5.1.1.1", "5.1.1.2", "5.1.1.3"):
+        _is_policy_access_rule = None
+    if _is_policy_access_rule is not None and _is_policy_access_rule(rule):
         return True
     if sdk_mod is not None and sdk_mod.is_sdk_rule(rule):
         return True
@@ -760,7 +764,7 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
     standard：strict / lenient。宽松档换用 LENIENT_PROMPT，并把档位编进缓存键——
     否则同一份政策先跑严格档、再跑宽松档会直接命中严格档的旧缓存，两档结果一样。
     """
-    if not api_key:
+    if not (api_key or "").strip() and not is_keyless_base_url(base_url):
         raise AiError("未提供 API Key")
     standard = "lenient" if str(standard or "").strip().lower() in (
         "lenient", "loose", "宽松", "宽") else "strict"
@@ -768,7 +772,7 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
     # 先定下真正要用的模型名再算缓存键：留空时若把空串写进键，之后显式指定
     # 同一个模型也会被当成另一轮，白跑一遍；反之切服务商也不会吃到旧缓存。
     model = resolve_model(base_url, model)
-    client = DeepSeekClient(api_key, base_url=base_url, model=model, timeout=timeout)
+    client = DeepSeekClient(api_key or "", base_url=base_url, model=model, timeout=timeout)
     rules = list(rules)
     base = list(base_findings or [])
     base_by_no = {f.no: f for f in base}
