@@ -4,6 +4,7 @@
 模型本身不能上网：由本机把网页抓下来、去标签，再把正文交给模型研判。
 只放行公网 http/https：内网地址、回环、链路本地一律拒绝，防止把本机服务暴露给提示词。
 """
+import http.client
 import ipaddress
 import re
 import socket
@@ -12,7 +13,7 @@ import urllib.request
 import zlib
 from html.parser import HTMLParser
 from typing import Dict, Tuple
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
 MAX_BYTES = 2 * 1024 * 1024
 MAX_PROBE_TEXT = 80000
@@ -82,18 +83,41 @@ def _is_public(host: str) -> bool:
     return bool(infos)
 
 
-def _validate_public_url(url: str) -> str:
-    """校验 URL 为公网 http/https；失败抛 ValueError。"""
+def _normalize_http_url(url: str) -> str:
+    """规范化 IRI（中文域名转 IDNA，非 ASCII 路径/查询参数百分号编码）。"""
     u_str = (url or "").strip()
     if not re.match(r"^https?://", u_str, re.I):
         raise ValueError("只支持 http:// 或 https:// 网址")
-    u = urlsplit(u_str)
-    host = (u.hostname or "").lower()
+    sp = urlsplit(u_str)
+    host = (sp.hostname or "").strip().lower()
+    if not host:
+        raise ValueError("不允许访问本机或内网地址")
+    try:
+        port = sp.port
+    except ValueError as exc:
+        raise ValueError("网址端口无效") from exc
+    try:
+        host_ascii = host.encode("idna").decode("ascii")
+    except UnicodeError as exc:
+        raise ValueError("域名无法解析：%s" % host) from exc
+    netloc = "[%s]" % host_ascii if ":" in host_ascii else host_ascii
+    if port is not None:
+        netloc = "%s:%d" % (netloc, port)
+    path = quote(sp.path or "", safe="/:@!$&'()*+,;=-._~%")
+    query = quote(sp.query or "", safe="=/:@!$&'()*+,;?-._~%")
+    fragment = quote(sp.fragment or "", safe="=/:@!$&'()*+,;?-._~%")
+    return urlunsplit((sp.scheme.lower(), netloc, path, query, fragment))
+
+
+def _validate_public_url(url: str) -> str:
+    """校验 URL 为公网 http/https 并完成 ASCII 规范化；失败抛 ValueError。"""
+    norm_url = _normalize_http_url(url)
+    host = (urlsplit(norm_url).hostname or "").lower()
     if not host or host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
         raise ValueError("不允许访问本机或内网地址")
     if not _is_public(host):
         raise ValueError("不允许访问本机或内网地址")
-    return u_str
+    return norm_url
 
 
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -184,6 +208,8 @@ def fetch_text(url: str, timeout: int = TIMEOUT) -> Dict:
         raise ValueError("网页返回 HTTP %s" % exc.code) from exc
     except urllib.error.URLError as exc:
         raise ValueError("网页无法访问：%s" % getattr(exc, "reason", exc)) from exc
+    except (TimeoutError, socket.timeout, http.client.HTTPException, OSError, UnicodeError) as exc:
+        raise ValueError("网页无法访问：%s" % exc) from exc
     # 回跳到内网的跳转兜底再查一次
     fh = (urlsplit(final).hostname or "").lower()
     if fh and fh != host and not _is_public(fh):

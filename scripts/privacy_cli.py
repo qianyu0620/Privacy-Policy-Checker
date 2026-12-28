@@ -67,6 +67,25 @@ def _err(msg, *, code="error", detail=None):
 # 把请求里的 policy 变成 Policy 对象
 # ---------------------------------------------------------------------------
 
+def _sanitize_hyperlinks(raw_hl):
+    if not isinstance(raw_hl, list):
+        return []
+    cleaned = []
+    for it in raw_hl[:200]:
+        if not isinstance(it, dict):
+            continue
+        u = str(it.get("url") or "").strip()
+        if u.startswith(("http://", "https://")):
+            cleaned.append({
+                "url": u,
+                "text": str(it.get("text") or "")[:120],
+                "context": str(it.get("context") or "")[:360],
+                "heading": str(it.get("heading") or "")[:100],
+                "source": str(it.get("source") or "upload-hyperlink")[:40],
+            })
+    return cleaned
+
+
 def _policy_from_request(req):
     """请求可以给 text（裸文本）、path（本地文件）或 fileBase64（上传文件）。"""
     text = (req.get("text") or "").strip()
@@ -103,22 +122,9 @@ def _policy_from_request(req):
     if not text:
         raise ValueError("缺少政策内容：请提供 text、path 或 fileBase64")
     p = _policy_from_text(text, req.get("name") or "")
-    raw_hl = req.get("hyperlinks")
+    raw_hl = req.get("hyperlinks") or req.get("policyHyperlinks")
     if isinstance(raw_hl, list):
-        cleaned = []
-        for it in raw_hl[:200]:
-            if not isinstance(it, dict):
-                continue
-            u = str(it.get("url") or "").strip()
-            if u.startswith(("http://", "https://")):
-                cleaned.append({
-                    "url": u,
-                    "text": str(it.get("text") or "")[:120],
-                    "context": str(it.get("context") or "")[:300],
-                    "heading": str(it.get("heading") or "")[:100],
-                    "source": str(it.get("source") or "upload-hyperlink")[:40],
-                })
-        p.hyperlinks = cleaned
+        p.hyperlinks = _sanitize_hyperlinks(raw_hl)
     return p
 
 
@@ -140,7 +146,7 @@ def _policy_summary(p):
     d["sections"] = [s.heading for s in p.sections][:60]
     d["preview"] = p.full_text[:1200]
     d["fullText"] = p.full_text
-    d["hyperlinks"] = list(getattr(p, "hyperlinks", []) or [])[:60]
+    d["hyperlinks"] = list(getattr(p, "hyperlinks", []) or [])[:200]
     return d
 
 
@@ -641,9 +647,16 @@ def _artifact_ai(result, platform, req, policy_text="", policy_obj=None):
     if req.get("probeLinks"):
         try:
             from privacy_compliance import links as links_mod
-            p_obj = policy_obj or (_policy_from_text(effective_policy) if effective_policy else None)
+            if policy_obj is not None:
+                p_obj = policy_obj
+            elif effective_policy:
+                p_obj = _policy_from_text(effective_policy)
+                p_obj.hyperlinks = _sanitize_hyperlinks(req.get("hyperlinks") or req.get("policyHyperlinks"))
+            else:
+                p_obj = None
             links_report = links_mod.probe_policy_links(
                 p_obj,
+                sdk_text=(req.get("sdkText") or ""),
                 artifact=result,
                 max_links=int(req.get("maxLinks") or 20),
                 timeout=int(req.get("linkTimeout") or 8),

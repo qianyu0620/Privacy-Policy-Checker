@@ -27,11 +27,23 @@ from . import sdk as sdk_mod
 
 # 仅匹配 ASCII 合法 URL 字符（排除 Markdown 括号 [] 与分号 ; 等常见分隔符）
 _URL_RE = re.compile(r"https?://[A-Za-z0-9\-._~:/?#@!$&()*+=%]+", re.I)
+# Markdown 显式链接 [锚文本](URL) 的目标允许含未编码中文路径
 _MD_LINK_RE = re.compile(
-    r"\[([^\[\]\n]{1,120})\]\(\s*(https?://[A-Za-z0-9\-._~:/?#@!$&()*+=%]+)\s*\)",
+    r"\[([^\[\]\n]{1,120})\]\(\s*(https?://[^\s()\[\]<>\"']+)\s*\)",
     re.I,
 )
 _ITEM_HEADER_RE = re.compile(r"^\s*(?:[(（]?\d{1,3}[)）.、]|•|·|-|\*)\s*\S")
+_SECTION_HEADING_RE = re.compile(
+    r"^\s*(?:[一二三四五六七八九十]+[、.．]|[（(][一二三四五六七八九十]+[)）]|第[一二三四五六七八九十百\d]+[章节部分篇条])"
+)
+_SECTION_TITLE_WORDS = ("目录", "清单", "章节", "我们如何", "引言", "总则", "附则", "联系我们")
+_SDK_NAME_KV_EXTRACT_RE = re.compile(
+    r"^\s*(?:SDK\s*名称|第三方\s*(?:SDK\s*)?名称|插件名称|组件名称|合作方名称|名称)\s*[：:]\s*(.+)$",
+    re.I,
+)
+_CATEGORY_CELL_RE = re.compile(
+    r"^(?:[\u4e00-\u9fff]{2,10}(?:类|类型|服务|功能)|推送|统计|定位|地图|支付|分享|登录|安全|风控|广告|客服)$"
+)
 _ADVERSATIVE_RE = re.compile(r"(?:但是|不过|除外|除了|除非|但)")
 _SENT_BOUND_RE = re.compile(r"[。；！？\n]")
 
@@ -202,13 +214,32 @@ def _classify_role(url: str, anchor: str, context: str, heading: str, source: st
     low_anchor = (anchor or "").lower()
     low_ctx = (context or "").lower()
     low_head = (heading or "").lower()
-    probe_text = re.sub(r"\s+", "", " ".join((low_url, low_anchor, low_ctx[:180])))
-    if any(k in probe_text for k in _SDK_LIST_HINTS):
+
+    # 仅基于 URL、锚文本与链接所在当前段判断是否「独立 SDK 清单页」，
+    # 避免「四、第三方 SDK 目录」章节标题或上方字段污染单个 SDK 链接。
+    own_seg = low_ctx.split("|")[-1].strip() if "|" in low_ctx else low_ctx
+    segs = [s.strip() for s in (context or "").split("|") if s.strip()]
+    is_kv_or_table_sdk = (
+        any(_SDK_NAME_KV_EXTRACT_RE.match(_strip_item_prefix(s)) for s in segs)
+        or (len(segs) >= 3 and any(("sdk" in s.lower() or any(v in s.lower() for v in _KNOWN_SDK_VENDORS)) for s in segs[:-1]))
+    )
+    anchor_url_probe = re.sub(r"\s+", "", low_url + " " + low_anchor)
+    own_probe = re.sub(r"\s+", "", " ".join((low_url, low_anchor, own_seg[:160])))
+    explicit_list_anchor = (
+        any(k in anchor_url_probe for k in _SDK_LIST_HINTS)
+        or (("名单" in anchor_url_probe or "清单" in anchor_url_probe or "目录" in anchor_url_probe)
+            and ("sdk" in anchor_url_probe or "第三方" in anchor_url_probe))
+        or (bool(("sdk" in low_url or "third" in low_url)
+                 and re.search(r"/(?:sdk[-_]?)?list\b|/catalog\b|/directory\b", low_url)))
+    )
+    if explicit_list_anchor:
         return "sdk_list"
-    if ("名单" in probe_text or "清单" in probe_text or "目录" in probe_text) and ("sdk" in probe_text or "第三方" in probe_text):
-        return "sdk_list"
-    if ("sdk" in low_url or "third" in low_url) and re.search(r"/(?:sdk[-_]?)?list\b|/catalog\b|/directory\b", low_url):
-        return "sdk_list"
+    if not is_kv_or_table_sdk:
+        if any(k in own_probe for k in _SDK_LIST_HINTS):
+            return "sdk_list"
+        if ("名单" in own_probe or "清单" in own_probe or "目录" in own_probe) and ("sdk" in own_probe or "第三方" in own_probe):
+            return "sdk_list"
+
     if source == "sdk_text":
         return "sdk_policy"
     if source == "artifact_entry":
@@ -240,20 +271,49 @@ def _infer_subject(url: str, anchor: str, context: str, role: str) -> str:
         return _strip_item_prefix(a)[:40] or a[:40]
     ctx = re.sub(r"\s+", " ", (context or "").strip())
     if ctx:
-        # 表格行或多行 SDK 块：跳过序号、纯 URL 与字段标签行（如「运营方：…」「隐私政策链接：…」）
+        # 表格行或多行 SDK 块
         if "|" in ctx:
             parts = [p.strip() for p in ctx.split("|") if p.strip()]
+            # 1) 优先匹配「SDK名称：xxx」等明确键值行
+            for part in parts:
+                stripped = _strip_item_prefix(part)
+                mkv = _SDK_NAME_KV_EXTRACT_RE.match(stripped)
+                if mkv:
+                    val = mkv.group(1).strip().strip("《》\"'“”")
+                    if val and val not in _GENERIC_ANCHORS:
+                        return val[:40]
+            # 2) 过滤序号、纯 URL、章节标题、整句引言与字段标签行
+            candidates: List[str] = []
             for part in parts:
                 if re.fullmatch(r"\d{1,3}", part) or re.match(r"^https?://", part, re.I):
                     continue
-                if part in _GENERIC_ANCHORS:
+                if part in _GENERIC_ANCHORS or _SECTION_HEADING_RE.match(part):
                     continue
                 stripped = _strip_item_prefix(part)
+                if not stripped or len(stripped) < 2:
+                    continue
+                if stripped.endswith(("。", "：")) and not _SDK_NAME_KV_EXTRACT_RE.match(stripped):
+                    continue
                 if any(stripped.startswith(lbl + "：") or stripped.startswith(lbl + ":") or stripped == lbl
                        for lbl in _GENERIC_META_LABELS):
                     continue
-                if len(stripped) >= 2:
-                    return stripped[:40]
+                candidates.append(stripped)
+            if candidates:
+                first = candidates[0]
+                # 多列分类表保护：首列为「消息推送类」等功能分类时，优先取后列的 SDK 名称
+                if (len(candidates) >= 2 and "sdk" not in first.lower()
+                        and _CATEGORY_CELL_RE.match(first)):
+                    for nxt in candidates[1:3]:
+                        nl = nxt.lower()
+                        if "sdk" in nl or any(v in nl for v in _KNOWN_SDK_VENDORS):
+                            return nxt[:40]
+                return first[:40]
+        # 单行键值「SDK名称：xxx」
+        mkv_line = _SDK_NAME_KV_EXTRACT_RE.match(_strip_item_prefix(ctx))
+        if mkv_line:
+            val = mkv_line.group(1).strip().strip("《》\"'“”")
+            if val and val not in _GENERIC_ANCHORS:
+                return val[:40]
         # 书名号或冒号前名称
         m = re.search(r"《([^》]{2,36})》", ctx)
         if m and m.group(1) not in _GENERIC_ANCHORS:
@@ -338,7 +398,7 @@ def _extract_urls_from_line(line: str) -> List[Tuple[str, str]]:
 
 
 def _line_window_context(lines: List[str], idx: int) -> str:
-    """为多行段落式 SDK 说明回溯最多 4 行上下文，遇到编号条目头即止。"""
+    """为多行段落式 SDK 说明回溯最多 4 行上下文，遇到编号条目头或 SDK名称 行即止。"""
     cur = (lines[idx] or "").strip()
     if "|" in cur:
         return cur
@@ -352,9 +412,20 @@ def _line_window_context(lines: List[str], idx: int) -> str:
             continue
         collected.insert(0, prev)
         steps += 1
-        if _ITEM_HEADER_RE.match(prev):
+        if _ITEM_HEADER_RE.match(prev) or _SDK_NAME_KV_EXTRACT_RE.match(prev):
             break
     return " | ".join(collected)[:360]
+
+
+def _is_item_heading(heading: str) -> bool:
+    h = (heading or "").strip()
+    if not h:
+        return False
+    if _SECTION_HEADING_RE.match(h):
+        return False
+    if any(w in h for w in _SECTION_TITLE_WORDS):
+        return False
+    return True
 
 
 def extract_policy_links(policy, sdk_text: str = "", artifact: Optional[Dict] = None) -> List[Dict]:
@@ -380,12 +451,13 @@ def extract_policy_links(policy, sdk_text: str = "", artifact: Optional[Dict] = 
             for sec in sections:
                 heading = getattr(sec, "heading", "") or ""
                 lines = (getattr(sec, "text", "") or "").splitlines()
+                prepend_item_h = _is_item_heading(heading)
                 for idx, line in enumerate(lines):
                     urls = _extract_urls_from_line(line)
                     if not urls:
                         continue
                     ctx = _line_window_context(lines, idx)
-                    if heading and "|" not in line and len(ctx) < 320 and heading not in ctx:
+                    if prepend_item_h and "|" not in line and len(ctx) < 320 and heading not in ctx:
                         ctx = (heading + " | " + ctx)[:360]
                     for raw_url, anchor in urls:
                         _add_candidate(

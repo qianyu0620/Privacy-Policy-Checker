@@ -182,16 +182,23 @@ _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 _FIELD_HYPERLINK_RE = re.compile(r'HYPERLINK\s+"(https?://[^"]+)"', re.I)
 _ITEM_HEADER_RE = re.compile(r"^\s*(?:[(（]?\d{1,3}[)）.、]|•|·|-|\*)\s*\S")
+_SDK_NAME_KV_RE = re.compile(
+    r"^\s*(?:SDK\s*名称|第三方\s*(?:SDK\s*)?名称|插件名称|组件名称|合作方名称|名称)\s*[：:]\s*\S",
+    re.I,
+)
 
 
 def _extract_xml_hyperlinks(elem, rels, context: str, heading: str) -> List[Dict]:
-    """从 docx 段落 XML 元素中提取 <w:hyperlink> 及域代码（fldSimple / instrText）中的外部 URL。"""
+    """从 docx 段落 XML 元素中提取 <w:hyperlink>、fldSimple 与跨 <w:r> 拆分的域代码超链接。"""
     out: List[Dict] = []
     seen = set()
     hl_tag = "{%s}hyperlink" % _W_NS
     rid_attr = "{%s}id" % _R_NS
     t_tag = "{%s}t" % _W_NS
+    r_tag = "{%s}r" % _W_NS
     fld_simple_tag = "{%s}fldSimple" % _W_NS
+    fld_char_tag = "{%s}fldChar" % _W_NS
+    fld_char_type_attr = "{%s}fldCharType" % _W_NS
     instr_attr = "{%s}instr" % _W_NS
     instr_text_tag = "{%s}instrText" % _W_NS
     ctx_clean = (context or "").strip()[:360]
@@ -231,22 +238,64 @@ def _extract_xml_hyperlinks(elem, rels, context: str, heading: str) -> List[Dict
         anchor = "".join((t.text or "") for t in fs.iter(t_tag)).strip()
         _push(m.group(1), anchor)
 
-    for it in elem.iter(instr_text_tag):
-        instr = it.text or ""
-        for m in _FIELD_HYPERLINK_RE.finditer(instr):
-            _push(m.group(1), "")
+    # Word 复杂域（<w:fldChar begin / separate / end>）常把 HYPERLINK URL 拆到多个 <w:r> 的 instrText 里
+    saw_fld_char = False
+    stack: List[Dict] = []
+    for r_elem in elem.iter(r_tag):
+        fc = r_elem.find(fld_char_tag)
+        if fc is not None:
+            saw_fld_char = True
+            ftype = (fc.get(fld_char_type_attr) or "").lower()
+            if ftype == "begin":
+                stack.append({"mode": "instr", "instr": [], "text": []})
+                continue
+            if ftype == "separate":
+                if stack:
+                    stack[-1]["mode"] = "display"
+                continue
+            if ftype == "end":
+                if stack:
+                    frame = stack.pop()
+                    instr_full = "".join(frame["instr"])
+                    anchor_full = "".join(frame["text"]).strip()
+                    for m in _FIELD_HYPERLINK_RE.finditer(instr_full):
+                        _push(m.group(1), anchor_full)
+                continue
+        if not stack:
+            continue
+        frame = stack[-1]
+        if frame["mode"] == "instr":
+            for it in r_elem.findall(instr_text_tag):
+                if it.text:
+                    frame["instr"].append(it.text)
+        elif frame["mode"] == "display":
+            for tn in r_elem.findall(t_tag):
+                if tn.text:
+                    frame["text"].append(tn.text)
+    while stack:
+        frame = stack.pop()
+        instr_full = "".join(frame["instr"])
+        anchor_full = "".join(frame["text"]).strip()
+        for m in _FIELD_HYPERLINK_RE.finditer(instr_full):
+            _push(m.group(1), anchor_full)
+
+    if not saw_fld_char:
+        for it in elem.iter(instr_text_tag):
+            instr = it.text or ""
+            for m in _FIELD_HYPERLINK_RE.finditer(instr):
+                _push(m.group(1), "")
 
     return out
 
 
 def _para_window_context(recent_paras: List[str], cur_text: str) -> str:
-    """为段落超链接拼装最多回溯 4 行的块级上下文（遇编号项标题即停）。"""
+    """为段落超链接拼装最多回溯 4 行的块级上下文（遇编号项标题或 SDK名称 行即停）。"""
     if not recent_paras:
         return cur_text
     collected = [cur_text]
     for prev in reversed(recent_paras[-4:]):
         collected.insert(0, prev)
-        if _ITEM_HEADER_RE.match(prev):
+        if _ITEM_HEADER_RE.match(prev) or _SDK_NAME_KV_RE.match(prev):
             break
     return " | ".join(collected)[:360]
 
@@ -260,6 +309,33 @@ def _read_docx(path: str):
     tbl_map = {t._element: t for t in d.tables}
     cur_heading = ""
     recent_paras: List[str] = []
+
+    def _walk_table(tbl, heading_now: str) -> None:
+        seen_tbl_tc = set()
+        for row in tbl.rows:
+            seen_row_tc = set()
+            unique_cells = []
+            for cell in row.cells:
+                tc_id = id(cell._tc)
+                if tc_id in seen_row_tc:
+                    continue
+                seen_row_tc.add(tc_id)
+                unique_cells.append(cell)
+            cells = [c.text.strip() for c in unique_cells if c.text.strip()]
+            row_text = " | ".join(cells)
+            if cells:
+                parts.append(row_text)
+            for cell in unique_cells:
+                tc_id = id(cell._tc)
+                if tc_id in seen_tbl_tc:
+                    continue
+                seen_tbl_tc.add(tc_id)
+                if cells:
+                    for para in cell.paragraphs:
+                        hyperlinks.extend(_extract_xml_hyperlinks(para._element, rels, row_text, heading_now))
+                for sub_tbl in cell.tables:
+                    _walk_table(sub_tbl, heading_now)
+
     for child in d.element.body:
         if child in para_map:
             para = para_map[child]
@@ -280,32 +356,10 @@ def _read_docx(path: str):
                 recent_paras = []
             para_ctx = _para_window_context(recent_paras, t)
             hyperlinks.extend(_extract_xml_hyperlinks(para._element, rels, para_ctx, cur_heading))
-            if not is_style_h:
+            if not is_style_h and not is_num_h:
                 recent_paras.append(t)
         elif child in tbl_map:
-            tbl = tbl_map[child]
-            seen_tbl_tc = set()
-            for row in tbl.rows:
-                seen_row_tc = set()
-                unique_cells = []
-                for cell in row.cells:
-                    tc_id = id(cell._tc)
-                    if tc_id in seen_row_tc:
-                        continue
-                    seen_row_tc.add(tc_id)
-                    unique_cells.append(cell)
-                cells = [c.text.strip() for c in unique_cells if c.text.strip()]
-                if not cells:
-                    continue
-                row_text = " | ".join(cells)
-                parts.append(row_text)
-                for cell in unique_cells:
-                    tc_id = id(cell._tc)
-                    if tc_id in seen_tbl_tc:
-                        continue
-                    seen_tbl_tc.add(tc_id)
-                    for para in cell.paragraphs:
-                        hyperlinks.extend(_extract_xml_hyperlinks(para._element, rels, row_text, cur_heading))
+            _walk_table(tbl_map[child], cur_heading)
     has_styles = bool(headings)
     return "\n".join(parts), has_styles, headings, hyperlinks
 

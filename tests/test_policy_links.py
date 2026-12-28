@@ -552,5 +552,175 @@ class TestAuditBugfixRegressions(unittest.TestCase):
                 project_store.DIR = old_dir
 
 
+class TestSecondAuditBugfixRegressions(unittest.TestCase):
+    def test_styled_sdk_directory_heading_does_not_poison_sdk_items(self):
+        from privacy_compliance.policy import Section
+        sec_body = (
+            "1. 极光推送 SDK\n"
+            "运营方：深圳市和讯华谷信息技术有限公司\n"
+            "收集个人信息类型：设备型号、网络状态\n"
+            "使用目的：消息推送\n"
+            "隐私政策链接：https://www.jiguang.cn/license/privacy\n"
+            "SDK名称：高德地图 SDK\n"
+            "运营方：高德软件有限公司\n"
+            "收集个人信息类型：网络状态\n"
+            "隐私政策链接：https://lbs.amap.com/pages/privacy\n"
+        )
+        p = Policy(
+            full_text="四、第三方 SDK 目录\n" + sec_body,
+            sections=[Section("四、第三方 SDK 目录", sec_body)],
+            headings=["四、第三方 SDK 目录"],
+            has_heading_styles=True,
+        )
+        items = links_mod.extract_policy_links(p)
+        by_url = {x["url"]: x for x in items}
+        jg = by_url["https://www.jiguang.cn/license/privacy"]
+        gd = by_url["https://lbs.amap.com/pages/privacy"]
+        self.assertEqual(jg["role"], "sdk_policy")
+        self.assertEqual(jg["subject"], "极光推送 SDK")
+        self.assertEqual(gd["role"], "sdk_policy")
+        self.assertEqual(gd["subject"], "高德地图 SDK")
+        analyzed = links_mod._analyze_remote_content({
+            "status": "ok_policy", "isHttps": True, "httpStatus": 200, "reachable": True,
+            "title": "高德隐私政策", "text": "本 SDK 会收集您的地理位置信息与 IMEI。",
+        }, gd)
+        self.assertIn("地理位置", analyzed["undisclosedHints"])
+        self.assertIn("IMEI/设备唯一标识", analyzed["undisclosedHints"])
+
+    def test_multicolumn_category_table_picks_sdk_name(self):
+        row = "消息推送类 | 极光推送 SDK | 深圳市和讯华谷 | 设备型号 | https://www.jiguang.cn/license/privacy"
+        items = links_mod.extract_policy_links(_policy_from_text(row))
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["role"], "sdk_policy")
+        self.assertEqual(items[0]["subject"], "极光推送 SDK")
+
+    def test_word_split_run_complex_field_and_nested_table(self):
+        import docx
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "split_nested.docx")
+            doc = docx.Document()
+            doc.add_heading("四、第三方 SDK 列表", level=1)
+            p = doc.add_paragraph()
+            for kind, val in [
+                ("fldChar", "begin"),
+                ("instrText", ' HYPERLINK "'),
+                ("instrText", "https://www.jiguang.cn/license/privacy"),
+                ("instrText", '" '),
+                ("fldChar", "separate"),
+                ("t", "极光推送隐私政策"),
+                ("fldChar", "end"),
+            ]:
+                r = OxmlElement("w:r")
+                if kind == "fldChar":
+                    fc = OxmlElement("w:fldChar")
+                    fc.set(qn("w:fldCharType"), val)
+                    r.append(fc)
+                else:
+                    el = OxmlElement("w:" + kind)
+                    el.text = val
+                    r.append(el)
+                p._element.append(r)
+
+            outer = doc.add_table(rows=1, cols=1)
+            inner = outer.cell(0, 0).add_table(rows=1, cols=2)
+            inner.cell(0, 0).text = "嵌套表格 SDK"
+            ip = inner.cell(0, 1).paragraphs[0]
+            fld = OxmlElement("w:fldSimple")
+            fld.set(qn("w:instr"), ' HYPERLINK "https://nested.example.com/privacy" ')
+            fr = OxmlElement("w:r")
+            ft = OxmlElement("w:t")
+            ft.text = "查看"
+            fr.append(ft)
+            fld.append(fr)
+            ip._element.append(fld)
+            doc.save(path)
+
+            pol = load_policy(path)
+            by_url = {h["url"]: h for h in pol.hyperlinks}
+            self.assertIn("https://www.jiguang.cn/license/privacy", by_url)
+            self.assertEqual(by_url["https://www.jiguang.cn/license/privacy"]["text"], "极光推送隐私政策")
+            self.assertIn("https://nested.example.com/privacy", by_url)
+            self.assertEqual(by_url["https://nested.example.com/privacy"]["heading"], "四、第三方 SDK 列表")
+
+    def test_non_ascii_path_url_normalized_for_probe_and_fetch(self):
+        class _H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write("<html><head><title>隐私政策</title></head><body>个人信息收集与第三方SDK说明</body></html>".encode("utf-8"))
+
+            def log_message(self, *args):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            url = f"http://127.0.0.1:{srv.server_port}/第三方SDK清单.html"
+            with mock.patch.object(fetch_mod, "_is_public", return_value=True):
+                res = fetch_mod.probe_url(url, timeout=3)
+                ft = fetch_mod.fetch_text(url, timeout=3)
+            self.assertEqual(res["status"], "ok_policy")
+            self.assertEqual(res["title"], "隐私政策")
+            self.assertTrue(ft["ok"])
+            self.assertIn("个人信息收集", ft["text"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_artifact_ai_probes_hyperlinks_and_sdk_text(self):
+        probed = []
+
+        def _fake_probe(url, timeout=8):
+            probed.append(url)
+            return {
+                "url": url, "finalUrl": url, "isHttps": True, "httpStatus": 200,
+                "reachable": True, "status": "ok_policy", "statusLabel": "可访问（政策/声明）",
+                "title": "隐私声明", "chars": 30, "text": "隐私政策说明：收集网络状态。", "error": "",
+            }
+
+        class _FakePkgClient:
+            def chat(self, messages, **kwargs):
+                return json.dumps({"items": [{
+                    "no": "5.1.3.3", "conclusion": "待核实",
+                    "reason": "已核验外链，需抓包复核。", "evidence": "x", "advice": "抓包。", "confidence": 0.7,
+                }]}, ensure_ascii=False)
+
+        artifact = {
+            "package": "com.example.demo",
+            "versionName": "1.0",
+            "size": 123,
+            "platform": "android",
+            "findings": [{"no": "5.1.3.3", "title": "第三方SDK", "suggested": "需实测", "evidence": ["x"]}],
+        }
+        with mock.patch.object(fetch_mod, "probe_url", side_effect=_fake_probe), \
+             mock.patch.object(ai_judge_mod, "_client", return_value=_FakePkgClient()):
+            res = privacy_cli.cmd_artifact_ai({
+                "artifact": artifact,
+                "platform": "android",
+                "policy": "一、隐私政策\n详见链接。",
+                "hyperlinks": [{"url": "https://docx-hl.example.com/privacy", "text": "示例SDK", "context": "示例SDK | https://docx-hl.example.com/privacy", "heading": "", "source": "docx-hyperlink"}],
+                "sdkText": "友盟统计 SDK：https://umeng-hl.example.com/privacy",
+                "probeLinks": True,
+                "apiKey": "k",
+            })
+        self.assertTrue(res["ok"])
+        self.assertIn("https://docx-hl.example.com/privacy", probed)
+        self.assertIn("https://umeng-hl.example.com/privacy", probed)
+        self.assertEqual(res["ai"]["links"]["counts"]["probed"], 2)
+
+    def test_policy_summary_preserves_over_60_hyperlinks(self):
+        p = _policy_from_text("隐私政策正文")
+        p.hyperlinks = [
+            {"url": f"https://sdk{i}.example.com/p", "text": f"SDK{i}", "context": "", "heading": "", "source": "docx-hyperlink"}
+            for i in range(85)
+        ]
+        summary = privacy_cli._policy_summary(p)
+        self.assertEqual(len(summary["hyperlinks"]), 85)
+
+
 if __name__ == "__main__":
     unittest.main()

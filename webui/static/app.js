@@ -609,21 +609,25 @@ const state = {
       const useAi = $("betaUseAi").checked && Boolean($("apiKey").value.trim());
       // 政策正文优先用文本框里的；导入的是 docx/pdf 时文本框是空的，
       // 就把文件本身交给后端解成文本 —— 否则「政策 + 安装包一起分析」名存实亡。
-      const policyText = $("policyText").value.trim() || (state.policy && state.policy.text) || "";
+      const rawInputText = $("policyText").value.trim();
+      const hasPolicyFile = Boolean(state.policy && state.policy.fileBase64);
       const opts = {
         name: file.name,
         platform: $("platform").value,
         standard: $("standard").value,
-        policy: policyText,
+        policy: (!rawInputText && hasPolicyFile) ? "" : (rawInputText || (state.policy && state.policy.text) || ""),
+        sdkText: $("i_sdk").value,
         useAi: useAi,
         probeLinks: Boolean($("probeLinks") && $("probeLinks").checked),
         apiKey: useAi ? $("apiKey").value.trim() : "",
         baseUrl: $("baseUrl").value.trim(),
         model: $("model").value.trim(),
       };
-      if (!policyText && state.policy && state.policy.fileBase64) {
+      if (!rawInputText && hasPolicyFile) {
         opts.policyBase64 = state.policy.fileBase64;
         opts.policyName = state.policy.fileName;
+      } else if (state.policy && Array.isArray(state.policy.hyperlinks) && state.policy.hyperlinks.length) {
+        opts.hyperlinks = state.policy.hyperlinks;
       }
       const res = await postArtifactStream(file, opts, 630000);
       if (res && res.ok === false) {
@@ -952,7 +956,8 @@ const state = {
       if (generation !== viewGeneration) return;
       const text = String(reader.result || "");
       const base64 = text.includes(",") ? text.slice(text.indexOf(",") + 1) : text;
-      state.policy = { fileName: file.name, fileBase64: base64, text: "" };
+      const curPolicy = { fileName: file.name, fileBase64: base64, text: "", hyperlinks: [] };
+      state.policy = curPolicy;
       $("fileName").textContent = file.name + " · " + Math.round(file.size / 1024) + " KB";
       if (/\.(txt|md)$/i.test(file.name)) {
         try {
@@ -961,11 +966,21 @@ const state = {
           $("policyText").value = decoded;
           // 文本要一并存进 state.policy：Beta 包解析靠它做政策交叉核对，
           // 只填文本框会让「政策 + 安装包一起分析」拿不到政策。
-          state.policy.text = decoded;
+          curPolicy.text = decoded;
         } catch (e) { /* 保留空文本即可 */ }
       } else {
-        // docx/pdf 不在前端解，交给后端解析，这里只清空避免误用旧文本
+        // docx/pdf 不在前端解，清空文本框并异步预解析，确保未点击检测就离开也能保存全文与超链接
         $("policyText").value = "";
+        postJson("/policy", { fileName: file.name, fileBase64: base64 }, 60000)
+          .then((res) => {
+            if (generation !== viewGeneration || state.policy !== curPolicy) return;
+            if (res && res.ok && res.policy) {
+              curPolicy.text = res.policy.fullText || "";
+              curPolicy.hyperlinks = res.policy.hyperlinks || [];
+              scheduleSave("file");
+            }
+          })
+          .catch(() => {});
       }
       $("analyzeNote").textContent = "";
       scheduleSave("file");
@@ -1038,6 +1053,8 @@ const state = {
           platform: payload.platform,
           standard: payload.standard,
           probeLinks: payload.probeLinks,
+          sdkText: payload.sdkText,
+          hyperlinks: payload.hyperlinks || (state.policy && state.policy.hyperlinks) || [],
           policy: text,
           policyBase64: hasFile && !text ? state.policy.fileBase64 : "",
           policyName: hasFile && !text ? state.policy.fileName : "",
@@ -1722,6 +1739,26 @@ const state = {
       n.addEventListener("input", () => scheduleSave("form"));
       n.addEventListener("change", () => scheduleSave("form"));
     });
+    // 手动粘贴/修改政策正文时清理已失效的旧文件与超链接，防止跨政策污染
+    const ptEl = $("policyText");
+    if (ptEl) {
+      ptEl.addEventListener("input", () => {
+        const val = ptEl.value.trim();
+        if (!state.policy) return;
+        if (!val || state.policy.fileBase64) {
+          state.policy = null;
+          if ($("fileName")) $("fileName").textContent = "";
+          return;
+        }
+        const prev = (state.policy.text || "").trim();
+        if (prev && Math.abs(val.length - prev.length) > Math.max(80, prev.length * 0.3)) {
+          state.policy = null;
+          if ($("fileName")) $("fileName").textContent = "";
+        } else {
+          state.policy.text = ptEl.value;
+        }
+      });
+    }
 
     $("btn_fetch_sdk").onclick = async () => {
       const url = $("i_sdk_url").value.trim();
