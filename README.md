@@ -2,7 +2,7 @@
 
 > 公众号、服务号、支付宝生活号、小程序、鸿蒙元服务与 APP 的隐私政策文本检测、现场复核与模板化报告导出。
 
-[![Version](https://img.shields.io/badge/version-2.0.2--beta-1f2937.svg)](https://github.com/qianyu0620/Privacy-Policy-Checker/releases)
+[![Version](https://img.shields.io/badge/version-2.0.3--beta-1f2937.svg)](https://github.com/qianyu0620/Privacy-Policy-Checker/releases)
 [![Python](https://img.shields.io/badge/python-3.8%2B-3776ab.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-see%20PRIVACY.md-6b7280.svg)](PRIVACY.md)
 
@@ -292,6 +292,7 @@ BETA_PACKAGE_ANALYSIS_ENABLED=true python3 -m beta_package_analysis.worker
 
 | 版本 | 主要修改 |
 |---|---|
+| **v2.0.3-beta** | 新增政策内含 SDK/应用链接主动核验：解析 docx 超链接（含表格单元格）与 PDF 链接注解；`fetch.py` 增加每跳重定向公网校验与 gzip/deflate/gb18030 解码；新增 `privacy_compliance/links.py` 并发探测可达性、区分 401/403/429 与 JS 空壳页（不误判死链）、提取对端隐私政策/SDK 清单摘要并比对上下文高敏类别披露线索；接入政策侧/包侧 AI 研判、`/api/probe-links` 与结果页链接核验面板。 |
 | **v2.0.2-beta** | 修复包侧 AI 交叉核对 6,000 字硬截断盲区（改为按本批检测项动态召回完整章节与自然段）；修复政策侧 AI 原文摘录与过程说明中途断句；补齐 `package.json` 打包白名单（纳入 `beta_package_analysis/` 与 `PRIVACY.md`）、DSH 面板 `/ui/chrome.js` 路由及版本号单源读取；新增 `scripts/sync_runtime.py` 单源化软链垫片与 macOS 双击 `启动工作台.command`；重截并替换 Android 184 项口径的 APK 预览图。 |
 | **v2.0.1-beta** | 政策与安装包可双向交叉核对；包格式自动匹配口径；签名与自签名信息进入信息清单；模型不再硬绑 DeepSeek；修复大安装包流式上传丢块、AI 截断/空回导致整批降级、跨口径证据装配和项目间包证据残留等问题；补齐发布身份与私有数据泄漏校验。 |
 | **v1.8.0** | 模型不再限定 DeepSeek chat：可一键拉取服务商当前可用模型列表（拉不到退回预置），面板与 `privacy_compliance_list_models` 工具同源；推理模型（deepseek-reasoner / o1 / QwQ）自动摘掉不被支持的 `response_format` / `temperature` 重试；AI 缓存改有上限 LRU、失败批次改线程隔离，修掉常驻进程内存增长与并发分析互相串味。 |

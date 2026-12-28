@@ -802,6 +802,19 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
     writeJson(res, 200, result);
   });
 
+  // 主动探测政策内含 SDK / 应用链接并拉取对端内容摘要。
+  const probeLinks = guard(async (req, res) => {
+    const body = await readBody(req);
+    const cfg = runtimeConfig(body);
+    const payload = { ...body };
+    if (body.fileBase64) {
+      payload.path = persistUpload(body.fileName, body.fileBase64);
+      delete payload.fileBase64;
+    }
+    const result = await runCli("probe_links", payload, cfg, { timeoutMs: 90000 });
+    writeJson(res, 200, result);
+  });
+
   const projectSave = guard(async (req, res) => {
     const body = await readBody(req);
     const cfg = runtimeConfig(body);
@@ -939,6 +952,7 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
     { kind: "exact", path: `${API_PREFIX}/test-model`, handler: testModel },
     { kind: "exact", path: `${API_PREFIX}/models`, handler: listModels },
     { kind: "exact", path: `${API_PREFIX}/fetch-url`, handler: fetchUrl },
+    { kind: "exact", path: `${API_PREFIX}/probe-links`, handler: probeLinks },
     { kind: "exact", path: `${API_PREFIX}/projects`, handler: projects },
     { kind: "exact", path: `${API_PREFIX}/projects/save`, handler: projectSave },
     { kind: "exact", path: `${API_PREFIX}/projects/delete`, handler: projectDelete },
@@ -1088,6 +1102,10 @@ function makeTools(ctx, logger, pluginConfig = {}) {
         useAi: {
           type: "boolean",
           description: "是否用模型做语义研判（需 apiKey + baseUrl，任意 OpenAI 兼容服务商）。不填则只用本地关键词规则。",
+        },
+        probeLinks: {
+          type: "boolean",
+          description: "是否主动联网探测政策内含的 SDK/应用链接可达性，并拉取对端隐私政策/SDK 清单摘要辅助研判。默认 false。",
         },
         apiKey: { type: "string", description: "服务商 API Key；useAi=true 时必填。" },
         baseUrl: {

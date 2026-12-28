@@ -68,16 +68,58 @@ def _err(msg, *, code="error", detail=None):
 # ---------------------------------------------------------------------------
 
 def _policy_from_request(req):
-    """请求可以给 text（裸文本），也可以给 path（本地文件）。"""
+    """请求可以给 text（裸文本）、path（本地文件）或 fileBase64（上传文件）。"""
     text = (req.get("text") or "").strip()
     path = (req.get("path") or "").strip()
+    b64 = req.get("fileBase64") or ""
     if path:
         if not os.path.exists(path):
             raise FileNotFoundError("政策文件不存在：" + path)
         return load_policy(path)
+    if b64:
+        import base64
+        import uuid
+        raw_name = os.path.basename(req.get("fileName") or req.get("name") or "policy.docx")
+        ext = os.path.splitext(raw_name)[1].lower()
+        if ext not in ALLOWED_UPLOAD_EXT:
+            raise ValueError("不支持的文件格式 %s，请上传 %s"
+                             % (ext or "(无扩展名)", " / ".join(ALLOWED_UPLOAD_EXT)))
+        data = base64.b64decode(b64.split(",", 1)[-1])
+        os.makedirs(UPLOAD_DIR, exist_ok=True)
+        safe = "".join(c if (c.isalnum() or c in "._-") else "_" for c in raw_name)
+        tmp_path = os.path.join(UPLOAD_DIR, "req-%s-%s" % (uuid.uuid4().hex[:10], safe))
+        with open(tmp_path, "wb") as f:
+            f.write(data)
+        try:
+            p = load_policy(tmp_path)
+            p.path = ""
+            p.name = (req.get("name") or os.path.splitext(raw_name)[0] or "隐私政策")
+            return p
+        finally:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
     if not text:
-        raise ValueError("缺少政策内容：请提供 text 或 path")
-    return _policy_from_text(text, req.get("name") or "")
+        raise ValueError("缺少政策内容：请提供 text、path 或 fileBase64")
+    p = _policy_from_text(text, req.get("name") or "")
+    raw_hl = req.get("hyperlinks")
+    if isinstance(raw_hl, list):
+        cleaned = []
+        for it in raw_hl[:200]:
+            if not isinstance(it, dict):
+                continue
+            u = str(it.get("url") or "").strip()
+            if u.startswith(("http://", "https://")):
+                cleaned.append({
+                    "url": u,
+                    "text": str(it.get("text") or "")[:120],
+                    "context": str(it.get("context") or "")[:300],
+                    "heading": str(it.get("heading") or "")[:100],
+                    "source": str(it.get("source") or "upload-hyperlink")[:40],
+                })
+        p.hyperlinks = cleaned
+    return p
 
 
 def _policy_from_text(text, name=""):
@@ -97,6 +139,7 @@ def _policy_summary(p):
     d["headings"] = p.headings[:60]
     d["sections"] = [s.heading for s in p.sections][:60]
     d["preview"] = p.full_text[:1200]
+    d["hyperlinks"] = list(getattr(p, "hyperlinks", []) or [])[:60]
     return d
 
 
@@ -180,6 +223,27 @@ def cmd_analyze(req):
     findings = engine_mod.analyze(policy, platform, standard)
     ai_meta = {"used": False, "reason": ""}
 
+    # 1.5) 可选主动联网探测政策内含 SDK / 应用链接（后端默认关闭，保证离线单测零联网）
+    links_report = None
+    links_brief = ""
+    from privacy_compliance import links as links_mod
+    if isinstance(req.get("linksReport"), dict):
+        links_report = req.get("linksReport")
+    elif req.get("probeLinks"):
+        try:
+            links_report = links_mod.probe_policy_links(
+                policy,
+                sdk_text=sdk_text,
+                artifact=artifact,
+                max_links=int(req.get("maxLinks") or 20),
+                timeout=int(req.get("linkTimeout") or 8),
+            )
+        except Exception as exc:
+            _log("[analyze] 链接核验失败：", exc)
+            links_report = None
+    if links_report:
+        links_brief = links_mod.format_links_brief(links_report)
+
     # 2) 可选 AI 语义研判
     if req.get("useAi"):
         api_key = (req.get("apiKey") or "").strip()
@@ -205,6 +269,7 @@ def cmd_analyze(req):
                     standard=standard,
                     sdk_brief=sdk_brief,
                     package_brief=package_brief,
+                    links_brief=links_brief,
                 )
                 # adjudicate() 内部对失败的批次是静默降级的，所以这里必须按 note 实际
                 # 统计「有多少项真是模型给的」，否则 Key 无效时会谎报"AI 已生效"。
@@ -252,6 +317,9 @@ def cmd_analyze(req):
             f.note = (f.note + "+manual").strip("+")
 
     sdk_cmp = sdk_mod.apply_sdk(findings, rules, policy, sdks) if sdks else None
+    if links_report:
+        links_mod.apply_link_notes(findings, rules, links_report, ai_used=bool(ai_meta.get("used")))
+    link_map = links_mod.match_links_to_rules(rules, links_report) if links_report else {}
 
     # 对立项最终收口：5.3.1.4 / 5.3.1.5 互斥。先按「检测对象的服务类型」定下适用哪一项
     # （操作者选定，或按「类型」栏文字推断），另一项不适用；类型未知时沿用
@@ -325,6 +393,9 @@ def cmd_analyze(req):
                 "aiReason": pf.get("aiReason") or "",
                 "aiNote": pf.get("aiNote") or "",
             }
+        lk = link_map.get(r.no)
+        if lk:
+            rows[-1]["linkChecks"] = lk
 
     worklist = assist.build_worklist(rules, findings)
     return {
@@ -340,6 +411,7 @@ def cmd_analyze(req):
         "serviceType": engine_mod.normalize_service_type(
             req.get("serviceType") or "auto", req.get("appType") or ""),
         "sdk": sdk_cmp,
+        "links": links_mod.public_report(links_report) if links_report else None,
         "package": package_meta,
         "adviceAuto": n_advice,
     }
@@ -509,10 +581,12 @@ def cmd_artifact_parse(req, raw=None):
     result["detectedPlatform"] = detected
 
     policy = req.get("policy") or ""
+    policy_obj = None
     if not policy and req.get("policyBase64"):
         try:
-            policy = _policy_text_from_upload(req.get("policyBase64"),
-                                              req.get("policyName") or "policy.docx")
+            policy_obj = _policy_obj_from_upload(req.get("policyBase64"),
+                                                 req.get("policyName") or "policy.docx")
+            policy = policy_obj.full_text or ""
         except Exception as exc:
             _log("[artifact] 政策文件解析失败：", exc)
             result["policyError"] = str(exc)[:200]
@@ -531,7 +605,7 @@ def cmd_artifact_parse(req, raw=None):
     # 符合/不符合。这一层的价值是把多条事实合成一个可签字的判断，
     # 代价是可能编造 —— 所以它输出的只是「建议」，且必须引用具体事实。
     if req.get("useAi"):
-        result["ai"] = _artifact_ai(result, platform, req, policy_text=policy)
+        result["ai"] = _artifact_ai(result, platform, req, policy_text=policy, policy_obj=policy_obj)
     elif req.get("policy") or req.get("policyBase64"):
         # 没开 AI 但给了政策：登记一下，后面「分析」那一步补跑 AI 时要用它
         result["policyForAi"] = policy
@@ -539,7 +613,7 @@ def cmd_artifact_parse(req, raw=None):
     return {"ok": True, **result}
 
 
-def _artifact_ai(result, platform, req, policy_text=""):
+def _artifact_ai(result, platform, req, policy_text="", policy_obj=None):
     """跑 AI 研判并把结果合并进 findings。任何失败都如实返回，不假装成功。
 
     `policy_text` 由调用方传**已解出的政策正文**：政策在前端可能以 docx 的
@@ -559,6 +633,24 @@ def _artifact_ai(result, platform, req, policy_text=""):
         return {"used": False, "reason": "没有可研判的检测项"}
     base_url = req.get("baseUrl") or "https://api.deepseek.com"
     model = resolve_model(base_url, req.get("model") or "")
+    effective_policy = (policy_text or (req.get("policy") or "")
+                        or result.get("policyForAi") or "")
+    links_brief = ""
+    links_pub = None
+    if req.get("probeLinks"):
+        try:
+            from privacy_compliance import links as links_mod
+            p_obj = policy_obj or (_policy_from_text(effective_policy) if effective_policy else None)
+            links_report = links_mod.probe_policy_links(
+                p_obj,
+                artifact=result,
+                max_links=int(req.get("maxLinks") or 20),
+                timeout=int(req.get("linkTimeout") or 8),
+            )
+            links_brief = links_mod.format_links_brief(links_report)
+            links_pub = links_mod.public_report(links_report)
+        except Exception as exc:  # noqa: BLE001
+            _log("[artifact] 链接核验失败：", exc)
     try:
         rules_by_no = {r.no: r for r in engine_mod.load_rules(platform)}
         ai_judge.adjudicate(
@@ -568,19 +660,18 @@ def _artifact_ai(result, platform, req, policy_text=""):
             model=model,
             standard=(req.get("standard") or "strict"),
             policy_brief=(req.get("reportStandard") or ""),
-            # 政策正文一并给模型：包内事实要和政策表述交叉核对，
-            # 政策说「不收集/不共享」而包里有对应权限或 SDK 时才值得标待核实。
-            # 调用方显式传的正文优先；没传就退回请求里的 policy（旧调用方式），
-            # 再退回解析时留在包结果里的 policyForAi。三条都空才是「没给政策」。
-            policy_text=(policy_text or (req.get("policy") or "")
-                         or result.get("policyForAi") or ""),
+            policy_text=effective_policy,
+            links_brief=links_brief,
             # 送 AI 的条数上限：面板里默认 60 条够用了（弱证据项注定待核实），
             # 但用户显式要求全量研判时不该被悄悄截掉。
             max_findings=int(req.get("maxFindings") or 60),
         )
         stats = ai_judge.summarize(findings)
         result["findings"] = findings
-        return {"used": stats["aiJudged"] > 0, "model": model, **stats}
+        out = {"used": stats["aiJudged"] > 0, "model": model, **stats}
+        if links_pub:
+            out["links"] = links_pub
+        return out
     except Exception as exc:  # noqa: BLE001 - 降级必须如实上报
         _log("[artifact] ai judge failed:", exc)
         for f in findings:
@@ -607,16 +698,18 @@ def cmd_artifact_ai(req):
     platform = (req.get("platform") or artifact.get("platform")
                 or _guess_platform(artifact))
     policy = req.get("policy") or ""
+    policy_obj = None
     policy_error = ""
     if not policy and req.get("policyBase64"):
         try:
-            policy = _policy_text_from_upload(req.get("policyBase64"),
-                                              req.get("policyName") or "policy.docx")
+            policy_obj = _policy_obj_from_upload(req.get("policyBase64"),
+                                                 req.get("policyName") or "policy.docx")
+            policy = policy_obj.full_text or ""
         except Exception as exc:  # noqa: BLE001
             policy_error = str(exc)[:200]
             _log("[artifact/ai] 政策文件解析失败：", exc)
     result = dict(artifact)
-    ai = _artifact_ai(result, platform, req, policy_text=policy)
+    ai = _artifact_ai(result, platform, req, policy_text=policy, policy_obj=policy_obj)
     if policy_error:
         ai["policyError"] = policy_error
     if policy:
@@ -636,14 +729,10 @@ def judge_stats(findings):
     return judge_mod.summarize(findings)
 
 
-
-def _policy_text_from_upload(b64, name):
-    """把前端传来的政策文件（docx/pdf/txt/md）解成纯文本，供包侧交叉核对。
-
-    只在内存与临时目录里过一遍，用完即删 —— 包解析本身承诺不落盘执行，
-    政策文件同样不该留在机器上。
-    """
+def _policy_obj_from_upload(b64, name):
+    """把前端传来的政策文件（docx/pdf/txt/md）解成 Policy 对象，用完即删临时文件。"""
     import base64
+    import uuid
     name = os.path.basename(name or "policy.docx")
     ext = os.path.splitext(name)[1].lower()
     if ext not in ALLOWED_UPLOAD_EXT:
@@ -651,16 +740,23 @@ def _policy_text_from_upload(b64, name):
     data = base64.b64decode((b64 or "").split(",")[-1])
     os.makedirs(UPLOAD_DIR, exist_ok=True)
     safe = "".join(c if (c.isalnum() or c in "._-") else "_" for c in name)
-    path = os.path.join(UPLOAD_DIR, "artifact-" + safe)
+    path = os.path.join(UPLOAD_DIR, "artifact-%s-%s" % (uuid.uuid4().hex[:10], safe))
     with open(path, "wb") as f:
         f.write(data)
     try:
-        return load_policy(path).full_text or ""
+        p = load_policy(path)
+        p.path = ""
+        return p
     finally:
         try:
             os.remove(path)
         except OSError:
             pass
+
+
+def _policy_text_from_upload(b64, name):
+    """把前端传来的政策文件（docx/pdf/txt/md）解成纯文本，供包侧交叉核对。"""
+    return _policy_obj_from_upload(b64, name).full_text or ""
 
 
 def _guess_platform(result):
@@ -922,9 +1018,28 @@ def cmd_fetch_url(req):
         return _err(str(exc))
 
 
+def cmd_probe_links(req):
+    """主动探测隐私政策/SDK 清单内的链接可达性并分析对端正文。"""
+    from privacy_compliance import links as links_mod
+    policy = None
+    if req.get("text") or req.get("path") or req.get("fileBase64"):
+        policy = _policy_from_request(req)
+    sdk_text = req.get("sdkText") or ""
+    artifact = req.get("artifact") if isinstance(req.get("artifact"), dict) else None
+    report = links_mod.probe_policy_links(
+        policy,
+        sdk_text=sdk_text,
+        artifact=artifact,
+        max_links=int(req.get("maxLinks") or 20),
+        timeout=int(req.get("linkTimeout") or 8),
+    )
+    return {"ok": True, "links": links_mod.public_report(report)}
+
+
 COMMANDS = {
     "analyze": cmd_analyze,
     "fetch_url": cmd_fetch_url,
+    "probe_links": cmd_probe_links,
     "upload": cmd_upload,
     "test_model": cmd_test_model,
     "list_models": cmd_list_models,

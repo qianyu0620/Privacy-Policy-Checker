@@ -423,6 +423,7 @@ const state = {
       // Beta 区块的「解析后让 AI 研判」也跟着记住：
       // 每次打开面板都要重新勾一遍是很烦的事，而且容易漏勾导致以为 AI 跑过了。
       betaUseAi: Boolean(saved.betaUseAi),
+      probeLinks: saved.probeLinks === undefined ? true : Boolean(saved.probeLinks),
     };
   }
 
@@ -433,6 +434,7 @@ const state = {
       apiKey: $("apiKey").value,
       model: $("model").value,
       betaUseAi: Boolean($("betaUseAi") && $("betaUseAi").checked),
+      probeLinks: $("probeLinks") ? Boolean($("probeLinks").checked) : true,
     }));
   }
 
@@ -609,6 +611,7 @@ const state = {
         standard: $("standard").value,
         policy: policyText,
         useAi: useAi,
+        probeLinks: Boolean($("probeLinks") && $("probeLinks").checked),
         apiKey: useAi ? $("apiKey").value.trim() : "",
         baseUrl: $("baseUrl").value.trim(),
         model: $("model").value.trim(),
@@ -981,7 +984,8 @@ const state = {
     }
     state.busy = "analyze";
     $("btnAnalyze").disabled = true;
-    $("analyzeNote").textContent = "研判中…（97 项，未开 AI 时约 1 秒）" +
+    const probeLinks = Boolean($("probeLinks") && $("probeLinks").checked);
+    $("analyzeNote").textContent = (probeLinks ? "正在联网核验政策内链接并研判…" : "研判中…（97 项，未开 AI 时约 1 秒）") +
       (state.artifact ? " · 已关联安装包证据 " + ((state.artifact.findings || []).length) + " 项" : "");
     const project = state.project;
     const generation = ++viewGeneration;
@@ -992,6 +996,7 @@ const state = {
       platform: $("platform").value,
       standard: $("standard").value,
       useAi: $("useAi").checked && Boolean($("apiKey").value.trim()),
+      probeLinks: probeLinks,
       apiKey: $("apiKey").value.trim(),
       baseUrl: $("baseUrl").value.trim(),
       model: $("model").value.trim(),
@@ -1023,6 +1028,7 @@ const state = {
           artifact: state.artifact,
           platform: payload.platform,
           standard: payload.standard,
+          probeLinks: payload.probeLinks,
           policy: text,
           policyBase64: hasFile && !text ? state.policy.fileBase64 : "",
           policyName: hasFile && !text ? state.policy.fileName : "",
@@ -1110,6 +1116,7 @@ const state = {
   function renderResult() {
     const res = state.result;
     const policy = res.policy || {};
+    const lkCounts = (res.links && res.links.counts) || null;
     $("resultNote").textContent =
       "展开检测项可查看原文摘录和判定口径。「需人工操作」须补充实测证据；「带复核」须核对初判。" +
       " 平台 " + platformMeta(res.platform).label +
@@ -1117,10 +1124,12 @@ const state = {
       (policy.n_chars ? " · 政策 " + policy.n_chars + " 字" : "") +
       (res.serviceType === "standard" ? " · 服务类型：常见类型（判 5.3.1.4）" : "") +
       (res.serviceType === "nonstandard" ? " · 服务类型：非常见类型（判 5.3.1.5）" : "") +
-      (res.sdk && res.sdk.total ? " · SDK 清单 " + res.sdk.total + " 个，政策未提及 " + res.sdk.missing.length + " 个" : "");
+      (res.sdk && res.sdk.total ? " · SDK 清单 " + res.sdk.total + " 个，政策未提及 " + res.sdk.missing.length + " 个" : "") +
+      (lkCounts && lkCounts.probed ? " · 链接核验 " + lkCounts.probed + " 个（正常 " + ((lkCounts.okPolicy || 0) + (lkCounts.okOther || 0)) + "，异常 " + (lkCounts.broken || 0) + "，待复核 " + ((lkCounts.restricted || 0) + (lkCounts.okSpa || 0)) + "）" : "");
 
     renderStats();
     renderManual();
+    renderLinks(res.links);
     renderTabs();
     renderItems();
 
@@ -1128,6 +1137,55 @@ const state = {
     $("exportNote").textContent = ai.used
       ? "AI 研判已启用（" + (ai.model || "") + "）" + (ai.reason ? " · " + ai.reason : "")
       : "纯规则引擎" + (ai.reason ? " · " + ai.reason : "");
+  }
+
+  function linkStatusTag(status) {
+    if (status === "ok_policy" || status === "ok_other") return "ok";
+    if (status === "broken" || status === "timeout" || status === "blocked_local") return "bad";
+    return "warn";
+  }
+
+  function renderLinks(report) {
+    const box = $("linkBox");
+    if (!box) return;
+    if (!report || !report.counts || !report.counts.probed) {
+      box.className = "source-record link-report hidden";
+      box.innerHTML = "";
+      return;
+    }
+    const c = report.counts;
+    const items = report.items || [];
+    const roleLabel = { sdk_list: "SDK清单页", sdk_policy: "SDK/第三方政策", app_policy: "应用政策/协议" };
+    box.className = "source-record link-report";
+    box.innerHTML = "";
+    const sum = el("summary", null,
+      "政策内含链接核验（已探测 " + c.probed + "/" + c.totalFound + " 个" +
+      " · 正常 " + ((c.okPolicy || 0) + (c.okOther || 0)) +
+      " · 失效 " + (c.broken || 0) +
+      " · 受限/JS页 " + ((c.restricted || 0) + (c.okSpa || 0)) +
+      (c.withUndisclosed ? " · 对端含未见于本条上下文的高敏信息 " + c.withUndisclosed : "") +
+      "）");
+    box.appendChild(sum);
+    items.forEach((it) => {
+      const row = el("div", "link-row");
+      const hd = el("div", "link-hd");
+      hd.appendChild(el("span", "tag " + linkStatusTag(it.status), it.statusLabel || it.status || "—"));
+      hd.appendChild(el("span", "tag gray", roleLabel[it.role] || "外部链接"));
+      if (!it.isHttps) hd.appendChild(el("span", "tag warn", "HTTP明文"));
+      hd.appendChild(el("strong", "link-subj", it.subject || it.url || ""));
+      row.appendChild(hd);
+      const u = el("div", "link-url", it.finalUrl || it.url || "");
+      row.appendChild(u);
+      const meta = [];
+      if (it.title) meta.push("标题：" + it.title);
+      if (it.error) meta.push("说明：" + it.error);
+      if (it.categories && it.categories.length) meta.push("对端提及：" + it.categories.join("、"));
+      if (it.undisclosedHints && it.undisclosedHints.length) meta.push("上下文未见披露：" + it.undisclosedHints.join("、"));
+      if (meta.length) row.appendChild(el("div", "link-meta", meta.join(" ｜ ")));
+      if (it.excerpt) row.appendChild(el("blockquote", null, it.excerpt));
+      box.appendChild(row);
+    });
+    box.open = Boolean((c.broken || 0) > 0 || (c.withUndisclosed || 0) > 0);
   }
 
   function renderStats() {
@@ -1251,6 +1309,7 @@ const state = {
     }
     tags.appendChild(el("span", "tag standard-tag", state.result.standard === "strict" ? "严格口径" : "宽松口径"));
     if (row.pkg) tags.appendChild(el("span", "tag gray", "有包内证据"));
+    if (row.linkChecks && row.linkChecks.length) tags.appendChild(el("span", "tag gray", "外链 " + row.linkChecks.length));
     if (row.edited) tags.appendChild(el("span", "tag edited", "已改"));
     hd.appendChild(tags);
     hd.onclick = () => {
@@ -1302,6 +1361,27 @@ const state = {
       if (row.pkg.aiNote) pk.appendChild(kv("AI 说明", row.pkg.aiNote));
       pk.appendChild(el("p", null, "静态事实只能证明「包里具备这个能力」，证明不了「运行时真这么干」；结论以抓包实测为准。"));
       bd.appendChild(pk);
+    }
+    if (row.linkChecks && row.linkChecks.length) {
+      const lk = el("details", "source-record link-report");
+      lk.appendChild(el("summary", null, "关联外链核验（" + row.linkChecks.length + " 个）"));
+      row.linkChecks.forEach((it) => {
+        const lr = el("div", "link-row");
+        const lhd = el("div", "link-hd");
+        lhd.appendChild(el("span", "tag " + linkStatusTag(it.status), it.statusLabel || it.status || "—"));
+        if (!it.isHttps) lhd.appendChild(el("span", "tag warn", "HTTP明文"));
+        lhd.appendChild(el("strong", "link-subj", it.subject || it.url || ""));
+        lr.appendChild(lhd);
+        lr.appendChild(el("div", "link-url", it.finalUrl || it.url || ""));
+        const meta = [];
+        if (it.error) meta.push("说明：" + it.error);
+        if (it.categories && it.categories.length) meta.push("对端提及：" + it.categories.join("、"));
+        if (it.undisclosedHints && it.undisclosedHints.length) meta.push("上下文未见披露：" + it.undisclosedHints.join("、"));
+        if (meta.length) lr.appendChild(el("div", "link-meta", meta.join(" ｜ ")));
+        if (it.excerpt) lr.appendChild(el("blockquote", null, it.excerpt));
+        lk.appendChild(lr);
+      });
+      bd.appendChild(lk);
     }
     const spec = el("details", "source-record");
     spec.appendChild(el("summary", null, "检测规范与来源"));
@@ -1571,6 +1651,10 @@ const state = {
       // 恢复上次的勾选，并让勾选本身也持久化
       $("betaUseAi").checked = Boolean(saved.betaUseAi);
       $("betaUseAi").onchange = saveModelSettings;
+      if ($("probeLinks")) {
+        $("probeLinks").checked = saved.probeLinks !== false;
+        $("probeLinks").onchange = saveModelSettings;
+      }
 
       const verEl = $("appVersion");
       if (verEl) verEl.textContent = health.version ? "v" + health.version : "";

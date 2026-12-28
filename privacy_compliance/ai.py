@@ -373,8 +373,26 @@ def _item_block(rule: Rule, ctx: str) -> str:
 # 提示词
 # ---------------------------------------------------------------------------
 
+def _batch_needs_links(batch: List[Rule]) -> bool:
+    """仅对与 SDK/第三方/外链/访问/传输加密相关的批次注入链接核验简报。"""
+    try:
+        from . import sdk as sdk_mod
+    except Exception:
+        sdk_mod = None
+    for r in batch:
+        no = str(getattr(r, "no", "") or "")
+        if no in ("5.1.1.1", "5.1.1.2", "5.1.1.3"):
+            return True
+        if sdk_mod is not None and sdk_mod.is_sdk_rule(r):
+            return True
+        blob = (getattr(r, "title", "") or "") + " " + (getattr(r, "requirement", "") or "")
+        if any(k in blob for k in ("链接", "HTTPS", "明文", "加密传输", "无法访问")):
+            return True
+    return False
+
+
 def _user_prompt(policy, batch: List[Rule], sdk_brief: str = "",
-                 package_brief: str = "") -> str:
+                 package_brief: str = "", links_brief: str = "") -> str:
     head = (
         "本次审查的隐私政策：《%s》。请对下面 %d 条检测项逐一给出结论。\n\n"
         % ((policy.name if policy is not None else "") or "隐私政策", len(batch))
@@ -395,6 +413,14 @@ def _user_prompt(policy, batch: List[Rule], sdk_brief: str = "",
             "请把它当作与政策原文交叉核对的线索：政策声称不收集/不共享某类信息，"
             "而包内存在对应权限、敏感接口或 SDK 时，在 reason 里点名并把结论判为"
             "「待核实」，写清要抓什么包验证；不得仅凭包内事实直接判「不符合」。\n\n"
+        )
+    if links_brief and _batch_needs_links(batch):
+        head += (
+            links_brief + "\n"
+            "【链接核验使用纪律】\n"
+            "1. HTTP 404/域名无法解析/连接失败等明确失效链接，可作为政策内链接不可访问或告知不完整的证据；\n"
+            "2. HTTP 401/403/429 访问受限及「需JS渲染」的页面，不得视为死链，若影响判定请判「待核实」并提示人工用浏览器复核；\n"
+            "3. 若可正常访问的独立第三方 SDK 清单页完整披露了 SDK 名称/用途/收集信息，可视作已披露依据；若对端 SDK 政策提及采集了某类高敏信息而主政策对应上下文未见披露，请在 reason 里点名并判「待核实」，提示核对全文及抓包验证。\n\n"
         )
     body = "\n".join(_item_block(r, _policy_context(policy, r)) for r in batch)
     tail = (
@@ -587,7 +613,7 @@ def _salvage_items(text: str) -> List[Dict]:
 
 def _judge_batch(client: DeepSeekClient, policy, batch: List[Rule],
                  standard: str = "strict", sdk_brief: str = "",
-                 package_brief: str = ""):
+                 package_brief: str = "", links_brief: str = ""):
     """研判一批，返回 (已判定的 {no: item}, 漏答的编号列表)。
 
     不再因为漏答或截断整批抛错：半截 JSON 先抢救已写完的条目，漏的那几项由
@@ -597,7 +623,7 @@ def _judge_batch(client: DeepSeekClient, policy, batch: List[Rule],
     msgs = [
         {"role": "system", "content": system},
         {"role": "user", "content": _user_prompt(policy, batch, sdk_brief,
-                                                 package_brief)},
+                                                 package_brief, links_brief)},
     ]
     # 输出预算给到 8192：一批 16 项、每项理由/建议/证据加起来轻松超过 4096，
     # 截断后只能靠半截 JSON 抢救，最后几项必然漏答（实测表现为「批次未取得
@@ -690,14 +716,16 @@ def last_failed_batches() -> List[str]:
 
 
 def _cache_key(policy, rule: Rule, model: str, standard: str = "strict",
-               sdk_brief: str = "", package_brief: str = "") -> str:
+               sdk_brief: str = "", package_brief: str = "",
+               links_brief: str = "") -> str:
     # 档位必须进键：同一份政策在两档下结论不同，共用缓存等于第二档白跑一遍旧结果。
     # SDK 清单也要进键：同一份政策带不带清单，第三方相关项的结论可能不同。
-    # 安装包事实同样进键：同一份政策带不带包内证据，包侧交叉核对的结论会变。
+    # 安装包事实与链接核验简报同样进键。
     h = hashlib.sha1((policy.full_text or "").encode("utf-8")).hexdigest()[:16]
     s = hashlib.sha1((sdk_brief or "").encode("utf-8")).hexdigest()[:6] if sdk_brief else "0"
     p = hashlib.sha1((package_brief or "").encode("utf-8")).hexdigest()[:6] if package_brief else "0"
-    return "%s|%s|%s|%s|%s|%s" % (h, rule.no, model, standard, s, p)
+    lk = hashlib.sha1((links_brief or "").encode("utf-8")).hexdigest()[:6] if links_brief else "0"
+    return "%s|%s|%s|%s|%s|%s|%s" % (h, rule.no, model, standard, s, p, lk)
 
 
 # ---------------------------------------------------------------------------
@@ -710,7 +738,8 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
                batch_size: int = BATCH_SIZE, max_workers: int = 8, timeout: int = 120,
                progress: Optional[Callable[[int, int, str], None]] = None,
                only_pending: bool = False, standard: str = "strict",
-               sdk_brief: str = "", package_brief: str = "") -> List[Finding]:
+               sdk_brief: str = "", package_brief: str = "",
+               links_brief: str = "") -> List[Finding]:
     """对 97 项做 AI 研判，返回与 rules 顺序一致的 Finding 列表。
 
     base_findings：规则引擎初判。AI 判成功的项用 AI 结论，失败的项原样沿用初判，
@@ -750,7 +779,7 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
     cached_nos = set()
     pending: List[Rule] = []
     for r in todo:
-        k = _cache_key(policy, r, model, standard, sdk_brief, package_brief)
+        k = _cache_key(policy, r, model, standard, sdk_brief, package_brief, links_brief)
         hit = _cache_get(k)
         if hit is not None:
             judged[r.no] = hit
@@ -771,7 +800,7 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
     def run_one(batch: List[Rule]):
         try:
             got, missing = _judge_batch(client, policy, batch, standard, sdk_brief,
-                                        package_brief)
+                                        package_brief, links_brief)
             return batch, got, missing, None
         except AiError as exc:
             return batch, None, [], exc
@@ -782,7 +811,7 @@ def adjudicate(policy, rules: List[Rule], base_findings: Optional[List[Finding]]
         for no, item in batch_no_items.items():
             judged[no] = item
             _cache_put(_cache_key(policy, _rule_by_no(rules, no), model,
-                                  standard, sdk_brief, package_brief), item)
+                                  standard, sdk_brief, package_brief, links_brief), item)
 
     # 输出侧失败（截断、空正文、漏答）值得缩小批次再试一次：批次越小，
     # 模型要写的字越少，越不容易再被 max_tokens 截断。鉴权/网络类错误不重试，

@@ -39,6 +39,7 @@ class Policy:
     has_heading_styles: bool = False
     n_chars: int = 0
     wm_text: str = ""            # 水印/页眉文本，仅用于展示
+    hyperlinks: List[Dict] = field(default_factory=list)
     _norm: str = field(default=None, repr=False, compare=False)
 
     _offsets: object = field(default=None, repr=False, compare=False)
@@ -134,7 +135,8 @@ class Policy:
         return dict(name=self.name, chars=self.n_chars,
                     sections=len(self.sections), headings=len(self.headings),
                     paragraphs=len(self.paragraphs),
-                    has_heading_styles=self.has_heading_styles)
+                    has_heading_styles=self.has_heading_styles,
+                    hyperlinks=len(self.hyperlinks))
 
 
 def _fold(ch: str) -> str:
@@ -153,14 +155,15 @@ def _norm(s: str) -> str:
 
 def load_policy(path: str) -> Policy:
     ext = os.path.splitext(path)[1].lower()
+    hyperlinks: List[Dict] = []
     if ext == ".docx":
-        text, styles, headings = _read_docx(path)
+        text, styles, headings, hyperlinks = _read_docx(path)
     elif ext in (".txt", ".md"):
         with open(path, "r", encoding="utf-8", errors="ignore") as f:
             text = f.read()
         styles, headings = [], []
     elif ext == ".pdf":
-        text = _read_pdf(path)
+        text, hyperlinks = _read_pdf_with_links(path)
         styles, headings = [], []
     else:
         raise ValueError("不支持的格式：%s" % ext)
@@ -169,15 +172,47 @@ def load_policy(path: str) -> Policy:
     p.full_text = text
     p.n_chars = len(_norm(text))
     p.has_heading_styles = styles
+    p.hyperlinks = hyperlinks
     p.paragraphs = [x.strip() for x in text.split("\n") if x.strip()]
     p.sections, p.headings = _split_sections(p.paragraphs, styles, headings)
     return p
 
 
+_W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+
+def _extract_xml_hyperlinks(elem, rels, context: str, heading: str) -> List[Dict]:
+    """从 docx 段落 XML 元素中提取 <w:hyperlink> 对应的真实外部 URL 与锚文本。"""
+    out: List[Dict] = []
+    hl_tag = "{%s}hyperlink" % _W_NS
+    rid_attr = "{%s}id" % _R_NS
+    t_tag = "{%s}t" % _W_NS
+    for hl in elem.iter(hl_tag):
+        rid = hl.get(rid_attr)
+        if not rid or rid not in rels:
+            continue
+        rel = rels[rid]
+        target = str(getattr(rel, "target_ref", "") or "").strip()
+        if not target or not re.match(r"^https?://", target, re.I):
+            continue
+        anchor = "".join((t.text or "") for t in hl.iter(t_tag)).strip()
+        out.append({
+            "url": target,
+            "text": anchor[:120],
+            "context": (context or "").strip()[:300],
+            "heading": (heading or "").strip()[:100],
+            "source": "docx-hyperlink",
+        })
+    return out
+
+
 def _read_docx(path: str):
     import docx
     d = docx.Document(path)
-    parts, styles, headings = [], [], []
+    rels = getattr(d.part, "rels", {}) or {}
+    parts, styles, headings, hyperlinks = [], [], [], []
+    cur_heading = ""
     for para in d.paragraphs:
         t = para.text.strip()
         st = para.style.name if para.style is not None else ""
@@ -187,34 +222,71 @@ def _read_docx(path: str):
         if st.startswith("Heading") or st in ("标题 1", "标题 2", "标题 3"):
             styles.append(True)
             headings.append(t)
+            cur_heading = t
+        hyperlinks.extend(_extract_xml_hyperlinks(para._element, rels, t, cur_heading))
     for tbl in d.tables:
         for row in tbl.rows:
             cells = [c.text.strip() for c in row.cells if c.text.strip()]
-            if cells:
-                parts.append(" | ".join(cells))
+            if not cells:
+                continue
+            row_text = " | ".join(cells)
+            parts.append(row_text)
+            for cell in row.cells:
+                for para in cell.paragraphs:
+                    hyperlinks.extend(_extract_xml_hyperlinks(para._element, rels, row_text, cur_heading))
     has_styles = bool(headings)
-    return "\n".join(parts), has_styles, headings
+    return "\n".join(parts), has_styles, headings, hyperlinks
 
 
-def _read_pdf(path: str) -> str:
+def _read_pdf_with_links(path: str):
+    hyperlinks: List[Dict] = []
     try:
         import pypdf  # type: ignore
         r = pypdf.PdfReader(path)
-        return "\n".join((pg.extract_text() or "") for pg in r.pages)
+        page_texts = []
+        for idx, pg in enumerate(r.pages, 1):
+            pg_text = pg.extract_text() or ""
+            page_texts.append(pg_text)
+            try:
+                annots = pg.get("/Annots") or []
+                for ref in annots:
+                    obj = ref.get_object() if hasattr(ref, "get_object") else ref
+                    if not isinstance(obj, dict):
+                        continue
+                    action = obj.get("/A")
+                    action = action.get_object() if hasattr(action, "get_object") else action
+                    uri = action.get("/URI") if isinstance(action, dict) else None
+                    uri_str = str(uri or "").strip()
+                    if uri_str and re.match(r"^https?://", uri_str, re.I):
+                        hyperlinks.append({
+                            "url": uri_str,
+                            "text": "",
+                            "context": re.sub(r"\s+", " ", pg_text).strip()[:200],
+                            "heading": "第%d页" % idx,
+                            "source": "pdf-annot",
+                        })
+            except Exception:
+                pass
+        return "\n".join(page_texts), hyperlinks
     except Exception:
         pass
     try:
         import fitz  # type: ignore
         doc = fitz.open(path)
-        return "\n".join(pg.get_text() for pg in doc)
+        return "\n".join(pg.get_text() for pg in doc), []
     except Exception:
         pass
     # 最后兜底：pdftotext
     import subprocess
     try:
-        return subprocess.check_output(["pdftotext", "-layout", path, "-"], text=True)
+        return subprocess.check_output(["pdftotext", "-layout", path, "-"], text=True), []
     except Exception:
         raise RuntimeError("无法解析 PDF，请安装 pypdf 或将政策另存为 docx")
+
+
+def _read_pdf(path: str) -> str:
+    text, _ = _read_pdf_with_links(path)
+    return text
 
 
 def _split_sections(paragraphs: List[str], has_styles: bool, style_headings: List[str]):

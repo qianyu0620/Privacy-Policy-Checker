@@ -239,6 +239,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/fetch-url":
             # 第三方 SDK 清单网址：模型不能上网，由本机抓成纯文本再交给模型。
             return self._handle_command("fetch_url", self._read_json())
+        if path == "/api/probe-links":
+            # 主动探测政策内含 SDK / 应用链接并分析对端隐私政策。
+            return self._handle_command("probe_links", self._read_json())
         if path == "/api/test-model":
             return self._handle_test_model(self._read_json())
         if path == "/api/models":

@@ -469,7 +469,7 @@ def _select_policy_context(policy_text: str, pkg: Dict[str, Any], platform: str,
 
 def _user_prompt(pkg: Dict[str, Any], platform: str,
                  batch: List[Dict[str, Any]], policy_brief: str = "",
-                 policy_text: str = "") -> str:
+                 policy_text: str = "", links_brief: str = "") -> str:
     head = ("以下是安装包的静态提取事实，请对 %d 个检测项逐一判定。\n\n"
             % len(batch))
     body_facts = _facts_block(pkg, platform)
@@ -484,6 +484,12 @@ def _user_prompt(pkg: Dict[str, Any], platform: str,
             "接口或 SDK 时，在 reason 里点名并把结论判为「待核实」，写清要抓什么包"
             "验证；不得仅凭包内事实直接判「不符合」。\n\n"
         )
+    if links_brief:
+        head += (
+            links_brief + "\n\n"
+            "以上是对隐私政策或包内入口链接的联网核验摘要。HTTP 401/403/429 及需 JS 渲染页不得误判为死链；"
+            "若对端 SDK 政策提及采集高敏信息而主政策上下文未见披露，请在 reason 里点名并判「待核实」。\n\n"
+        )
     body = "\n".join(_item_block(f) for f in batch)
     tail = (
         "\n\n只返回一个 JSON 对象，不要加解释、不要用 markdown 代码块：\n"
@@ -495,12 +501,13 @@ def _user_prompt(pkg: Dict[str, Any], platform: str,
 
 
 def _cache_key(pkg: Dict[str, Any], platform: str, model: str, standard: str,
-               policy_brief: str = "", policy_text: str = "") -> str:
+               policy_brief: str = "", policy_text: str = "",
+               links_brief: str = "") -> str:
     # 判定要求变了结论就会变，必须进键——否则先按默认口径跑一遍，
-    # 之后补上自定义要求再跑，会直接吃到旧结论。政策原文同理：带不带政策
-    # 交叉核对，包侧结论不同。
+    # 之后补上自定义要求再跑，会直接吃到旧结论。政策原文与链接核验简报同理。
     import hashlib
-    tag = hashlib.sha1(((policy_brief or "") + "\n@@\n" + (policy_text or ""))
+    tag = hashlib.sha1(((policy_brief or "") + "\n@@\n" + (policy_text or "")
+                        + "\n@@\n" + (links_brief or ""))
                        .encode("utf-8")).hexdigest()[:10]
     return "pkg|%s|%s|%s|%s|%s" % (
         package_fingerprint(pkg), platform, model, standard, tag)
@@ -515,13 +522,13 @@ def last_failed_batches() -> List[str]:
 
 
 def _judge_batch(client, pkg, platform, batch, policy_brief="",
-                 policy_text="") -> Dict[str, Dict]:
+                 policy_text="", links_brief="") -> Dict[str, Dict]:
     from privacy_compliance.ai import (AiError, _extract_json, _normalize_conclusion,
                                        _salvage_items)
     msgs = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": _user_prompt(pkg, platform, batch, policy_brief,
-                                                 policy_text)},
+                                                 policy_text, links_brief)},
     ]
     raw = client.chat(msgs, max_tokens=8192)
     # 截断输出先抢救已写完的条目：整批作废等于白花钱，而且已经答出来的项
@@ -576,6 +583,7 @@ def adjudicate(pkg: Dict[str, Any], platform: str,
                standard: str = "strict",
                policy_brief: str = "",
                policy_text: str = "",
+               links_brief: str = "",
                batch_size: int = BATCH_SIZE,
                max_workers: int = MAX_WORKERS,
                max_findings: Optional[int] = None) -> List[Dict[str, Any]]:
@@ -631,7 +639,7 @@ def adjudicate(pkg: Dict[str, Any], platform: str,
     if not policy_brief:
         policy_brief = default_report_standard(platform)
 
-    key = _cache_key(pkg, platform, model, standard, policy_brief, policy_text)
+    key = _cache_key(pkg, platform, model, standard, policy_brief, policy_text, links_brief)
     cached = _CACHE.get(key) or {}
 
     batches: List[List[Dict[str, Any]]] = []
@@ -645,7 +653,7 @@ def adjudicate(pkg: Dict[str, Any], platform: str,
     results: Dict[str, Dict] = {}
 
     def work(chunk):
-        return _judge_batch(client, pkg, platform, chunk, policy_brief, policy_text)
+        return _judge_batch(client, pkg, platform, chunk, policy_brief, policy_text, links_brief)
 
     failed: List[str] = []
     by_no = {f["no"]: f for f in enriched}
