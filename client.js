@@ -129,35 +129,39 @@ window.__ModuleLoader__.load({
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 14px;
-  border-bottom: 1px solid rgba(127, 127, 127, 0.22);
+  padding: 8px 16px;
+  border-bottom: 1px solid rgba(100, 116, 139, 0.22);
   flex: 0 0 auto;
 }
 .pc-title {
   font-size: 13px;
   font-weight: 600;
-  letter-spacing: 0.2px;
+  letter-spacing: 0.01em;
 }
 .pc-spacer { flex: 1 1 auto; }
 .pc-btn {
   font: inherit;
   font-size: 12px;
-  padding: 4px 10px;
-  border-radius: 6px;
-  border: 1px solid rgba(127, 127, 127, 0.32);
+  font-weight: 500;
+  padding: 4px 11px;
+  border-radius: 5px;
+  border: 1px solid rgba(100, 116, 139, 0.3);
   background: transparent;
   color: inherit;
   cursor: pointer;
-  line-height: 1.4;
+  line-height: 1.45;
+  transition: background 0.14s, border-color 0.14s;
 }
-.pc-btn:hover { background: rgba(127, 127, 127, 0.12); }
+.pc-btn:hover { background: rgba(100, 116, 139, 0.12); border-color: rgba(100, 116, 139, 0.48); }
 .pc-link {
   font-size: 12px;
-  opacity: 0.75;
+  opacity: 0.78;
   color: inherit;
   text-decoration: none;
+  padding: 3px 6px;
+  border-radius: 4px;
 }
-.pc-link:hover { opacity: 1; text-decoration: underline; }
+.pc-link:hover { opacity: 1; background: rgba(100, 116, 139, 0.1); }
 .pc-frame {
   flex: 1 1 auto;
   min-height: 0;

@@ -10,9 +10,9 @@
 
 <header class="top">
   <div class="brand">
-    <span class="mark" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6z"/><path d="M8.8 11.8l2.3 2.3 4.2-4.6"/></svg></span>
+    <span class="mark" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6z"/><path d="M8.8 11.8l2.3 2.3 4.2-4.6"/></svg></span>
     <div class="brand-txt">
-      <h1>隐私合规检测</h1>
+      <h1>隐私合规检测工作台</h1>
       <span class="ver" id="appVersion"></span>
     </div>
   </div>
@@ -27,36 +27,45 @@
   <div class="top-right">
     <span class="saveflag" id="saveFlag"></span>
     <span class="env" id="env">检测环境…</span>
-    <button class="btn subtle" id="btnProjects">项目</button>
+    <button class="btn ghost sm icon-btn" id="btnTheme" type="button" title="切换浅色/深色主题" aria-label="切换浅色/深色主题">
+      <svg class="ico-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      <svg class="ico-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+    </button>
+    <button class="btn subtle sm" id="btnProjects" type="button">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+      <span>项目库</span>
+    </button>
   </div>
 </header>
 
 <main class="wrap">
 
-  <p class="lead">导入隐私政策，按检测清单逐项给出<strong>结论、政策原文依据与整改建议</strong>；必须亲手抓包、实测的项单独列出操作指引。导出的 Word 报告与 Excel 汇总表和标准模板逐格对齐。</p>
-  <div class="hero-chips" aria-label="工具能力">
-    <span>7 类平台口径 · 97 / 182 / 184 项清单</span>
-    <span>严格 / 宽松两套判定标准</span>
-    <span>规则引擎本机运行，AI 研判可选</span>
-    <span>APK / IPA / 小程序包静态解析</span>
-  </div>
+  <header class="hero">
+    <p class="lead">按平台检测清单自动比对隐私政策，输出<strong>结论、原文依据、人工实测指引</strong>与标准 Word / Excel 报告。</p>
+    <div class="hero-meta" aria-label="工具能力">
+      <span>7 平台口径 · 97 / 182 / 184 项</span>
+      <span>严格 / 宽松双标准</span>
+      <span>本机规则引擎 · AI 可选</span>
+      <span>APK / IPA / HAP / 小程序包静态解析</span>
+    </div>
+  </header>
 
   <!-- 1 检测对象 -->
   <section class="panel" id="card-target">
     <div class="panel-hd">
       <span class="num" aria-hidden="true">1</span>
       <h2>检测对象</h2>
-      <p class="panel-note">名称写进报告封面，平台口径决定用哪套清单。</p>
+      <p class="panel-note">用于报告封面与匹配对应平台检测清单。</p>
     </div>
     <div class="panel-bd">
       <div class="fields">
         <label class="f">
           <span>项目名</span>
-          <input id="projectName" placeholder="如：XX信用卡服务号-2026Q1" autocomplete="off">
+          <input id="projectName" placeholder="如：XX金融服务号-2026Q1" autocomplete="off">
         </label>
         <label class="f">
           <span>检测对象名称</span>
-          <input id="productName" placeholder="如：XX银行信用卡服务号" autocomplete="off">
+          <input id="productName" placeholder="如：XX示例金融服务号" autocomplete="off">
         </label>
         <label class="f">
           <span>平台口径</span>
@@ -82,20 +91,20 @@
       <details class="more">
         <summary>报告 2.1 表信息与服务类型</summary>
         <div class="fields">
-          <label class="f"><span>类型</span><input id="i_type" placeholder="如：金融营销 / 信用卡服务"></label>
+          <label class="f"><span>类型</span><input id="i_type" placeholder="如：金融营销 / 综合金融服务"></label>
           <label class="f"><span>账号类型</span><input id="i_account_type" placeholder="如：企业认证"></label>
           <label class="f"><span>微信号 / 原始ID</span><input id="i_wechat_id" placeholder="gh_xxxxxxxx"></label>
-          <label class="f"><span>认证主题</span><input id="i_cert_subject" placeholder="如：XX银行股份有限公司"></label>
+          <label class="f"><span>认证主题</span><input id="i_cert_subject" placeholder="如：XX股份有限公司"></label>
           <label class="f"><span>包名 / Bundle ID</span><input id="i_package" placeholder="com.example.app"></label>
           <label class="f"><span>软件大小</span><input id="i_size" placeholder="如：95.6M"></label>
           <label class="f"><span>软件版本</span><input id="i_version" placeholder="如：3.2.2"></label>
-          <label class="f"><span>签名信息<em id="i_signature_note"></em></span><input id="i_signature" placeholder="CN=…, OU=…, O=… 解析安装包后自动填"></label>
+          <label class="f"><span>签名信息<em id="i_signature_note"></em></span><input id="i_signature" placeholder="CN=…, OU=…, O=… 解析安装包后自动填充"></label>
           <label class="f wide">
             <span>服务类型<em>决定 5.3.1.4 / 5.3.1.5 哪一项适用</em></span>
             <select id="i_svc">
               <option value="auto">自动：按上面「类型」栏判断是否属 39 种常见服务类型</option>
               <option value="standard">属于常见服务类型（地图导航、网上购物、手机银行等）→ 判 5.3.1.4</option>
-              <option value="nonstandard">不属于常见服务类型（信用卡服务、金融营销等）→ 判 5.3.1.5</option>
+              <option value="nonstandard">不属于常见服务类型（综合营销、特定查询等）→ 判 5.3.1.5</option>
             </select>
           </label>
         </div>
@@ -103,9 +112,9 @@
 
       <details class="more">
         <summary>第三方 SDK 清单</summary>
-        <p class="hint">填检测对象实际接入的第三方 SDK，每行一个，工具会逐个核对政策有没有披露。</p>
+        <p class="hint">填写实际接入的第三方 SDK（每行一个），系统将逐项核对隐私政策披露情况。</p>
         <div class="inline-row">
-          <input id="i_sdk_url" placeholder="https://… 清单网址（需公网可访问），或直接在下方粘贴" autocomplete="off">
+          <input id="i_sdk_url" placeholder="https://… 清单网址（公网可访问），或直接在下方粘贴" autocomplete="off">
           <button class="btn subtle" id="btn_fetch_sdk" type="button">抓取</button>
         </div>
         <textarea id="i_sdk" rows="4" placeholder="每行一个，如：极光推送：消息推送"></textarea>
@@ -118,25 +127,25 @@
     <div class="panel-hd">
       <span class="num" aria-hidden="true">2</span>
       <h2>隐私政策</h2>
-      <p class="panel-note">docx、pdf、txt、md，或直接粘贴正文。</p>
+      <p class="panel-note">支持 docx、pdf、txt、md 文件上传或直接粘贴正文。</p>
     </div>
     <div class="panel-bd">
       <div class="drop" id="drop">
         <input type="file" id="file" accept=".docx,.pdf,.txt,.md">
-        <svg class="drop-ico" viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+        <svg class="drop-ico" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
           <path d="M6 3.5h7.5L18 8v12.5H6z" stroke-linejoin="round"/>
           <path d="M13.5 3.5V8H18" stroke-linejoin="round"/>
           <path d="M9 13h6M9 16.5h4" stroke-linecap="round"/>
         </svg>
-        <p>把政策文件拖到这里，或点击选择</p>
+        <p>拖入隐私政策文件，或点击选择</p>
         <span class="mini" id="fileName"></span>
       </div>
-      <textarea id="policyText" rows="8" placeholder="也可以直接把隐私政策正文粘贴到这里"></textarea>
+      <textarea id="policyText" rows="7" placeholder="也可直接在此粘贴隐私政策正文"></textarea>
       <div class="actionbar">
         <span class="mini" id="analyzeNote"></span>
         <label class="cb"><input type="checkbox" id="probeLinks" checked> 联网核验政策内 SDK/应用链接</label>
-        <label class="cb"><input type="checkbox" id="useAi" checked> 用 AI 辅助研判</label>
-        <button class="btn primary" id="btnAnalyze">开始检测</button>
+        <label class="cb"><input type="checkbox" id="useAi" checked> AI 辅助研判</label>
+        <button class="btn primary" id="btnAnalyze" type="button">开始检测</button>
       </div>
       <div class="prog-wrap hidden" id="analyzeProg" role="status" aria-live="polite">
         <div class="prog-top">
@@ -151,17 +160,18 @@
     </div>
   </section>
 
-  <!-- 研判设置（次要） -->
+  <!-- 研判与扩展配置 -->
   <div class="setup-head">
-    <h2>研判设置</h2>
-    <p>不配置也能用：关掉 AI 时只走本机规则引擎。</p>
+    <h2>研判与扩展配置</h2>
+    <p>可选配置：未开启 AI 时默认仅使用本机规则引擎。</p>
   </div>
 
   <details class="strip" id="card-model">
     <summary>
       <span class="strip-t">AI 语义研判</span>
-      <span class="strip-n">使用外部模型时，政策文本与填写的 SDK 清单会发送至该服务</span>
-      <span class="strip-act">设置</span>
+      <span class="strip-n">启用外部模型时，政策文本与填写的 SDK 清单会发送至所选接口</span>
+      <span class="badge" id="modelBadge">未配置</span>
+      <span class="strip-act">配置</span>
     </summary>
     <div class="strip-bd">
       <div class="fields">
@@ -173,7 +183,7 @@
       </div>
       <p class="hint" id="providerNote"></p>
       <div class="inline-row">
-        <button class="btn subtle" id="btnTest">测试连通</button>
+        <button class="btn subtle" id="btnTest" type="button">测试连通</button>
         <span class="mini" id="testResult"></span>
         <span class="mini" id="modelResult"></span>
       </div>
@@ -183,22 +193,24 @@
   <details class="strip" id="card-beta">
     <summary>
       <span class="strip-t">Beta 包解析</span>
-      <span class="strip-n">导入 APK / IPA / 鸿蒙 HAP / 小程序包，读出权限、组件与第三方 SDK，列出该去实测的项</span>
+      <span class="strip-n">导入 APK / IPA / 鸿蒙 HAP / 小程序包，提取权限、组件、调用链与第三方 SDK</span>
       <span class="badge" id="betaBadge">已关闭</span>
-      <span class="strip-act">设置</span>
+      <span class="strip-act">配置</span>
     </summary>
     <div class="strip-bd">
       <div class="inline-row">
         <label class="cb"><input type="checkbox" id="betaToggle"> 开启 Beta 包解析</label>
         <span class="mini" id="betaNote">开关本机生效，无需重启。</span>
       </div>
-      <p class="hint">开启后可在这里导入安装包。解析只读内存、不落盘执行，条目数与单文件体积都有上限。结果只给「待核实」证据，不代替抓包实测。</p>
-      <label class="f"><span>安装包</span><input type="file" id="betaFile" accept=".apk,.ipa,.hap,.hsp,.wxapkg,.wxa"></label>
-      <label class="f"><span>小程序 AppID<em>仅 PC 微信 V1MMWX 加密包离线解密需填</em></span><input id="betaWxid" placeholder="留空即可；遇到 V1MMWX 加密 .wxapkg 时填入 wx… 自动离线解密" spellcheck="false" autocomplete="off"></label>
-      <label class="cb block"><input type="checkbox" id="betaUseAi"> 解析后让 AI 研判（用上面「AI 语义研判」的 Key 与模型）</label>
-      <p class="hint">静态证据只能证明「包里具备这个能力」，证明不了「运行时真这么干」。勾选后模型会结合权限、Manifest 配置、代码里的敏感 API 引用、SDK 指纹与 iOS 用途说明，对每个检测项给出<strong>建议结论</strong>与依据，并说明还缺什么、该抓什么包。最终结论仍以你的实测为准。</p>
+      <p class="hint">仅在内存中只读解析，不落盘、不执行包内代码。输出均标为「待核实」静态线索，最终结论须结合动态抓包确认。</p>
+      <div class="fields beta-grid">
+        <label class="f"><span>安装包</span><input type="file" id="betaFile" accept=".apk,.ipa,.hap,.hsp,.wxapkg,.wxa"></label>
+        <label class="f"><span>小程序 AppID<em>仅 V1MMWX 加密包离线解密需填</em></span><input id="betaWxid" placeholder="留空即可；加密 .wxapkg 时填 wx…" spellcheck="false" autocomplete="off"></label>
+      </div>
+      <label class="cb block"><input type="checkbox" id="betaUseAi"> 解析后调用 AI 辅助研判（复用上方「AI 语义研判」配置）</label>
+      <p class="hint">勾选后模型将结合权限、配置、敏感 API 调用链、SDK 指纹与用途说明给出<strong>建议结论</strong>与抓包要点。</p>
       <div class="inline-row">
-        <button class="btn subtle" id="btnBetaParse">解析</button>
+        <button class="btn subtle" id="btnBetaParse" type="button">解析安装包</button>
         <span class="mini" id="betaResult"></span>
       </div>
       <div class="prog-wrap hidden" id="betaProg" role="status" aria-live="polite">
@@ -251,12 +263,12 @@
     <div class="panel-bd">
       <label class="cb block hidden" id="pkgAppendixWrap"><input type="checkbox" id="includePkgAppendix" checked> 导出时附带《代码侧静态证据核查附录》（汇总矛盾线索、调用链、自启动与 SDK/域名）</label>
       <div class="inline-row">
-        <button class="btn primary" id="btnExport">复核整改建议</button>
+        <button class="btn primary" id="btnExport" type="button">复核整改建议</button>
         <span class="mini" id="exportStatus"></span>
       </div>
       <ol id="reviewAdvice" aria-label="本次补全的整改建议"></ol>
       <div id="exportLinks"></div>
-      <p class="mini">首次点击仅发送文字行进行复核并生成补全建议；查看并修改后再次点击确认导出。任意修改会使确认失效。</p>
+      <p class="mini export-hint">首次点击仅发送文字行复核并生成补全建议；确认无误后再次点击导出。任意编辑将重置确认状态。</p>
     </div>
   </section>
 
@@ -266,20 +278,20 @@
 
 </main>
 
-<aside class="drawer hidden" id="drawer">
+<aside class="drawer hidden" id="drawer" aria-label="项目库">
   <div class="drawer-hd">
-    <h2>项目</h2>
-    <button class="btn subtle sm" id="btnCloseDrawer">关闭</button>
+    <h2>项目库</h2>
+    <button class="btn subtle sm" id="btnCloseDrawer" type="button">关闭</button>
   </div>
   <div class="drawer-tools">
-    <button class="btn subtle sm" id="btnNewProject">新建项目</button>
+    <button class="btn primary sm" id="btnNewProject" type="button">新建项目</button>
     <span class="mini" id="projectDir"></span>
   </div>
   <div class="plist" id="plist"></div>
 </aside>
 <div class="mask hidden" id="mask"></div>
 
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script src="/static/app.js"></script>
 <script src="/static/chrome.js"></script>
 </body>

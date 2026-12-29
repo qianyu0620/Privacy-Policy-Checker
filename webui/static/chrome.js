@@ -81,15 +81,45 @@
 })();
 
 /* 主题桥：外层面板（client.js）量出 DSH 实际底色后发过来。
- * 没消息时 style.css 退回 prefers-color-scheme（操作系统），
- * 嵌在 DSH 里时以外层为准，这样深浅主题才会跟宿主一致。 */
+ * 没消息时支持独立版 #btnTheme 手动切换（记住 localStorage），否则退回 prefers-color-scheme。 */
 (() => {
   "use strict";
+  const LS_THEME = "pc-theme-pref";
+  let hostControlled = false;
+
+  function isDarkNow() {
+    const root = document.documentElement;
+    const attr = typeof root.getAttribute === "function" ? root.getAttribute("data-theme") : "";
+    if (attr === "dark") return true;
+    if (attr === "light") return false;
+    try {
+      return Boolean(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function syncThemeBtn() {
+    const btn = typeof document.getElementById === "function" ? document.getElementById("btnTheme") : null;
+    if (!btn) return;
+    if (hostControlled) {
+      if (btn.classList && typeof btn.classList.add === "function") btn.classList.add("hidden");
+      return;
+    }
+    const dark = isDarkNow();
+    if (typeof btn.setAttribute === "function") {
+      btn.setAttribute("aria-pressed", String(dark));
+      btn.setAttribute("title", dark ? "切换为浅色主题" : "切换为深色主题");
+    }
+  }
+
   function apply(dark) {
     const root = document.documentElement;
     if (dark) root.setAttribute("data-theme", "dark");
     else root.setAttribute("data-theme", "light");
+    syncThemeBtn();
   }
+
   function parseColorLum(raw) {
     const s = String(raw || "").trim();
     const hex6 = /^#?([0-9a-f]{6})$/i.exec(s);
@@ -110,21 +140,49 @@
     }
     return null;
   }
+
   window.addEventListener("message", (ev) => {
     if (typeof window !== "undefined" && window.location && window.location.origin && window.location.origin !== "null" && ev.origin && ev.origin !== window.location.origin) {
       return;
     }
     const d = ev.data;
     if (!d || d.type !== "pc-theme") return;
+    hostControlled = true;
     apply(Boolean(d.dark));
   });
-  // 与宿主同源时不用等消息，直接读一次宿主的令牌（独立打开时读不到就走系统偏好）
+
+  // 与宿主同源时不用等消息，直接读一次宿主的令牌（独立打开时读不到就走本地偏好或系统偏好）
   try {
     if (window.parent && window.parent !== window) {
       const raw = window.parent.getComputedStyle(window.parent.document.documentElement)
         .getPropertyValue("--dsw-alias-bg-base").trim();
       const lum = parseColorLum(raw);
-      if (lum !== null) apply(lum < 128);
+      if (lum !== null) {
+        hostControlled = true;
+        apply(lum < 128);
+      }
     }
   } catch (err) { /* 跨域就等消息 */ }
+
+  if (!hostControlled) {
+    try {
+      const pref = typeof localStorage !== "undefined" && localStorage ? localStorage.getItem(LS_THEME) : null;
+      if (pref === "dark") apply(true);
+      else if (pref === "light") apply(false);
+    } catch (err) { /* ignore storage restrictions */ }
+  }
+
+  const themeBtn = typeof document.getElementById === "function" ? document.getElementById("btnTheme") : null;
+  if (themeBtn && typeof themeBtn.addEventListener === "function") {
+    themeBtn.addEventListener("click", () => {
+      const nextDark = !isDarkNow();
+      apply(nextDark);
+      try {
+        if (typeof localStorage !== "undefined" && localStorage) {
+          localStorage.setItem(LS_THEME, nextDark ? "dark" : "light");
+        }
+      } catch (err) { /* ignore storage restrictions */ }
+    });
+  }
+  syncThemeBtn();
 })();

@@ -642,6 +642,19 @@ const state = {
     };
   }
 
+  function updateModelBadge() {
+    const badge = $("modelBadge");
+    if (!badge) return;
+    const ready = hasAiAuth();
+    const prov = $("provider") ? $("provider").value : "";
+    const meta = (state.providers && state.providers[prov]) || {};
+    const lbl = meta.label || prov || "已配置";
+    badge.textContent = ready ? ("已就绪 · " + lbl) : "未配置";
+    if (badge.classList && typeof badge.classList.toggle === "function") {
+      badge.classList.toggle("on", ready);
+    }
+  }
+
   function saveModelSettings() {
     localStorage.setItem(LS_MODEL, JSON.stringify({
       provider: $("provider").value,
@@ -651,6 +664,7 @@ const state = {
       betaUseAi: Boolean($("betaUseAi") && $("betaUseAi").checked),
       probeLinks: $("probeLinks") ? Boolean($("probeLinks").checked) : true,
     }));
+    updateModelBadge();
   }
 
   function canUseKeylessAi() {
@@ -690,6 +704,7 @@ const state = {
     }
     fillModelList(p.models || []);
     if (!skipSave) saveModelSettings();
+    else updateModelBadge();
   }
 
   /* 把模型名灌进 datalist。input 本身仍可自由手填——
@@ -2302,8 +2317,10 @@ const state = {
       if (saved.model) $("model").value = saved.model;
       else if (sel.value === "custom") $("model").value = "";
       $("baseUrl").onchange = saveModelSettings;
+      $("baseUrl").oninput = updateModelBadge;
       $("model").onchange = saveModelSettings;
       $("apiKey").onchange = saveModelSettings;
+      $("apiKey").oninput = updateModelBadge;
       // 恢复上次的勾选，并让勾选本身也持久化
       $("betaUseAi").checked = Boolean(saved.betaUseAi);
       $("betaUseAi").onchange = saveModelSettings;
