@@ -28,6 +28,8 @@ _MAX_DEX_ENTRY = 80 * 1024 * 1024
 def _looks_like_wxapkg(data: bytes) -> bool:
     if not data:
         return False
+    if data[:6] == b"V1MMWX":
+        return True
     if data[0] == WXAPKG_FIRST_BYTE:
         return True
     return len(data) >= 18 and data[4] == WXAPKG_FIRST_BYTE and data[17] == 0xED
@@ -169,26 +171,36 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
         except Exception as exc:
             out["dexError"] = "%s: %s" % (type(exc).__name__, exc)
 
+        # v2.1 深度分析：DEX 轻量结构化调用链、自启动信号与网络端点提取
+        try:
+            from .dex_graph import analyze_apk_dex_graph, extract_autostart_signals
+            dg = analyze_apk_dex_graph(zf, max_dex_bytes=_MAX_DEX_ENTRY)
+            eps = dg.pop("endpoints", None)
+            out["dexGraph"] = dg
+            out["autoStart"] = extract_autostart_signals(out.get("manifest"), dg.get("schedulingCalls"))
+            if eps:
+                out["endpoints"] = eps
+        except Exception as exc:
+            out["dexGraphError"] = "%s: %s" % (type(exc).__name__, exc)
+
     return out
 
 
-def _parse_wxapkg(data: bytes) -> Dict[str, Any]:
-    """小程序包：复用 wxapkg.parse_wxapkg（它会自己处理三种头部变体）。"""
+def _parse_wxapkg(data: bytes, wxid: str = "") -> Dict[str, Any]:
+    """小程序包：复用 wxapkg.parse_wxapkg（支持标准/变体头部与 V1MMWX 离线解密）。"""
     from .wxapkg import parse_wxapkg
-    return parse_wxapkg(data)
+    return parse_wxapkg(data, wxid=wxid)
 
 
-def parse_bytes(data: bytes, name: str = "artifact") -> Dict[str, Any]:
-    """按内容判定格式并解析。判定顺序：wxapkg 首字节 → zip → 未知。"""
+def parse_bytes(data: bytes, name: str = "artifact", wxid: str = "") -> Dict[str, Any]:
+    """按内容判定格式并解析。判定顺序：wxapkg 首字节/V1MMWX → zip → 未知。"""
     if not isinstance(data, (bytes, bytearray)):
         raise ValueError("artifact must be bytes")
     data = bytes(data)
     check_size(len(data))
 
-    # 顺序很重要：wxapkg 的首字节是 0xBE，绝不会是 'P'，两者不冲突，
-    # 但 wxapkg 内部可能内嵌 zip（游戏资源），所以先判 wxapkg。
     if _looks_like_wxapkg(data):
-        result = _parse_wxapkg(data)
+        result = _parse_wxapkg(data, wxid=wxid)
         result.setdefault("name", name)
         try:
             from .policy_scan import scan_bytes
@@ -230,7 +242,10 @@ def parse_file(path, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]
     if not p.is_file():
         raise ValueError("artifact path must be a regular file: %s" % path)
     check_size(p.stat().st_size)
-    return parse_bytes(p.read_bytes(), p.name)
+    wxid = ""
+    if isinstance(options, dict) and isinstance(options.get("wxid"), str):
+        wxid = options["wxid"].strip()
+    return parse_bytes(p.read_bytes(), p.name, wxid=wxid)
 
 
 # 兼容旧调用名

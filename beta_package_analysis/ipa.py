@@ -621,7 +621,6 @@ def parse_ipa(data: bytes, name: str = "artifact") -> Dict[str, Any]:
         out["trackingDomains"] = sorted({d for m in manifests for d in m["trackingDomains"]})
 
         # iOS 签名信息：证书在 Payload/*.app/embedded.mobileprovision 里。
-        # App Store 包没有描述文件 → 留空并记 error，不编一个假证书。
         try:
             from .ipa_signing import extract_signature_ipa
             out["signature"] = extract_signature_ipa(zf)
@@ -631,6 +630,17 @@ def parse_ipa(data: bytes, name: str = "artifact") -> Dict[str, Any]:
                 "teamName": "", "expiration": "",
                 "error": "%s: %s" % (type(exc).__name__, exc),
             }
+
+        # v2.1 深度分析：Mach-O 符号表、ObjC 选择器与 __cstring 网络端点扫描
+        try:
+            from .macho import scan_ipa_macho
+            m_res = scan_ipa_macho(zf, root, executable=out.get("executable") or "")
+            eps = m_res.pop("endpoints", None)
+            out["macho"] = m_res
+            if eps:
+                out["endpoints"] = eps
+        except Exception as exc:
+            out["machoError"] = "%s: %s" % (type(exc).__name__, exc)
 
     return out
 

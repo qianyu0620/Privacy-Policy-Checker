@@ -403,6 +403,29 @@ async function testFrontendVm() {
   sel2.onchange();
   assert.equal(state.overrides["5.1.1.1"].advice, "应补充说明");
 
+  // 4b) One-click adopt pkg evidence appends to process WITHOUT changing conclusion
+  const pkgRow = {
+    no: "5.7.3.1", title: "设备信息", conclusion: "待核实", process: "原过程", advice: "无",
+    mode: "hybrid", source: "两者结合",
+    pkg: { suggested: "需实测", evidence: ["SplashActivity.onCreate → getImei"], aiReason: "建议抓包确认" },
+  };
+  state.result = { platform: "android", standard: "strict", rows: [pkgRow], worklist: [] };
+  state.expanded = { "5.7.3.1": true };
+  state.overrides = {};
+  const pCard = renderItem(pkgRow);
+  const allBtns = [];
+  (function walk(n) {
+    if (!n) return;
+    if (n.tagName === "BUTTON") allBtns.push(n);
+    (n.children || []).forEach(walk);
+  })(pCard);
+  const adoptBtn = allBtns.find((b) => b.textContent === "一键填入测试过程");
+  assert.ok(adoptBtn, "adopt button missing");
+  adoptBtn.onclick();
+  assert.ok(state.overrides["5.7.3.1"].process.includes("【代码侧静态核查线索】"));
+  assert.ok(state.overrides["5.7.3.1"].process.includes("SplashActivity.onCreate → getImei"));
+  assert.equal(state.overrides["5.7.3.1"].conclusion, undefined, "adopt button must NOT change conclusion");
+
   // 5) Deleting active project clears workspace so beforeunload sendBeacon does not resurrect it
   state.project = { id: "p-active", name: "Active" };
   $("policyText").value = "敏感政策内容";

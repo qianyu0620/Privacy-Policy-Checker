@@ -887,6 +887,8 @@ const state = {
         baseUrl: $("baseUrl").value.trim(),
         model: $("model").value.trim(),
       };
+      const wxidVal = ($("betaWxid") && $("betaWxid").value.trim()) || "";
+      if (wxidVal) opts.wxid = wxidVal;
       if (!rawInputText && hasPolicyFile) {
         opts.policyBase64 = state.policy.fileBase64;
         opts.policyName = state.policy.fileName;
@@ -912,7 +914,12 @@ const state = {
       }
       hint.className = "mini ok";
       const st = res.judgeStats || {};
-      const ai = res.ai || {};
+      const appx = $("pkgAppendixWrap");
+    if (appx && appx.classList) {
+      if (state.artifact) appx.classList.remove("hidden");
+      else appx.classList.add("hidden");
+    }
+    const ai = res.ai || {};
       let tail = "";
       if (useAi) {
         tail = ai.used
@@ -979,6 +986,9 @@ const state = {
     api: "代码引用", "usage-missing": "缺用途说明", policy: "政策入口",
     "privacy-manifest": "iOS 隐私清单",
     "permission-unused": "权限未用到", cross: "政策交叉核对",
+    "call-chain": "敏感调用链", autostart: "自启动/关联启动",
+    endpoint: "网络端点", "macho-symbol": "Mach-O 符号",
+    "miniapp-privacy": "小程序隐私配置",
   };
   const BETA_SUGGEST_CLS = {
     "倾向不符合": "bad", "需实测": "warn", "倾向符合": "ok",
@@ -1051,6 +1061,8 @@ const state = {
     if (file) { try { file.value = ""; } catch (e) { /* 某些浏览器不允许清空，忽略 */ } }
     const note = $("i_signature_note");
     if (note) note.textContent = "";
+    const appx = $("pkgAppendixWrap");
+    if (appx && appx.classList) appx.classList.add("hidden");
   }
 
   function paintBetaResult(res) {
@@ -1087,6 +1099,11 @@ const state = {
         (st.suspectedNonconform ? " ｜ 倾向不符合 " + st.suspectedNonconform + " 项" : "") +
         " ｜ 全部为待核实，需抓包确认";
       sum.appendChild(line2);
+    }
+    const appx = $("pkgAppendixWrap");
+    if (appx && appx.classList) {
+      if (state.artifact) appx.classList.remove("hidden");
+      else appx.classList.add("hidden");
     }
     const ai = res.ai || {};
     if (ai.reason) {
@@ -1597,6 +1614,11 @@ const state = {
     renderTabs();
     renderItems();
 
+    const appx = $("pkgAppendixWrap");
+    if (appx && appx.classList) {
+      if (state.artifact) appx.classList.remove("hidden");
+      else appx.classList.add("hidden");
+    }
     const ai = res.ai || {};
     const usage = ai.usage || {};
     const usageNote = (usage.total_tokens ? " · 消耗 " + usage.total_tokens + " tokens" : "")
@@ -1853,6 +1875,25 @@ const state = {
       if (!row.pkg.evidence?.length) pk.appendChild(el("p", null, "包内未取到可直接引用的证据。"));
       if (row.pkg.aiReason) pk.appendChild(kv("AI 建议（" + (row.pkg.ai || "待核实") + "）", row.pkg.aiReason));
       if (row.pkg.aiNote) pk.appendChild(kv("AI 说明", row.pkg.aiNote));
+      const adoptBtn = el("button", "btn subtle sm", "一键填入测试过程");
+      adoptBtn.type = "button";
+      adoptBtn.onclick = () => {
+        const evList = (row.pkg.evidence || []).slice(0, 4).filter(Boolean);
+        const snippet = "【代码侧静态核查线索】"
+          + (evList.length ? evList.join("；") : "包内命中静态线索")
+          + (row.pkg.aiReason ? "（包侧AI提示：" + row.pkg.aiReason + "）" : "")
+          + "。";
+        const curOv = state.overrides[row.no] || {};
+        const curProc = String(curOv.process !== undefined ? curOv.process : (row.process || "")).trim();
+        if (curProc.includes(snippet)) {
+          toast("该静态线索已在「测试过程」中");
+          return;
+        }
+        const nextProc = curProc ? (curProc + "\n" + snippet) : snippet;
+        setOverride(row.no, { process: nextProc });
+        toast("已将包内静态线索填入「测试过程」（结论未变，请结合实测确认）");
+      };
+      pk.appendChild(adoptBtn);
       pk.appendChild(el("p", null, "静态事实只能证明「包里具备这个能力」，证明不了「运行时真这么干」；结论以抓包实测为准。"));
       bd.appendChild(pk);
     }
@@ -2052,14 +2093,19 @@ const state = {
     $("exportStatus").textContent = "生成中…";
     try {
       const rows = effectiveRows().map((r) => confirm ? r : ({ no: r.no, conclusion: r.conclusion, process: r.process || "", advice: r.advice || "" }));
-      const res = await postJson("/export", !confirm ? { reviewOnly: true, platform: $("platform").value, rows } : {
+      const exportPayload = !confirm ? { reviewOnly: true, platform: $("platform").value, rows } : {
         platform: $("platform").value,
         standard: $("standard").value,
         productName: $("productName").value.trim(),
         appName: $("productName").value.trim(),
         info: Object.assign({ name: $("productName").value.trim() }, readInfoFields()),
         rows: rows,
-      });
+      };
+      if (confirm && state.artifact && $("includePkgAppendix") && $("includePkgAppendix").checked) {
+        exportPayload.includePkgAppendix = true;
+        exportPayload.artifact = state.artifact;
+      }
+      const res = await postJson("/export", exportPayload);
       if (revision !== reviewRevision) return;
       if (!res.ok) throw Error(res.error || "复核或导出失败");
       if (!confirm) {

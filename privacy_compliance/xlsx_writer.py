@@ -85,7 +85,8 @@ class XlsxBuilder:
         return out
 
     def build(self, out_path: str, findings, rules_by_no: Dict,
-              product_name: str, app_name: str = None, info: Dict = None) -> str:
+              product_name: str, app_name: str = None, info: Dict = None,
+              artifact: Dict = None) -> str:
         shutil.copyfile(self.template, out_path)
         wb = load_workbook(out_path)
         ws = wb["Sheet1"]
@@ -186,5 +187,104 @@ class XlsxBuilder:
         except Exception:
             pass
 
+        if isinstance(artifact, dict) and artifact:
+            self._build_package_appendix_sheet(wb, artifact)
+
         wb.save(out_path)
         return out_path
+
+    def _build_package_appendix_sheet(self, wb, artifact: Dict) -> None:
+        ws2 = wb.create_sheet(title="代码侧静态证据附录")
+        headers = ["类别", "关联规则号", "名称/调用链/端点", "静态方向", "证据详情与核查建议"]
+        header_font = Font(name="宋体", size=11, bold=True)
+        data_font = Font(name="宋体", size=10)
+        align = Alignment(horizontal="left", vertical="center", wrap_text=True)
+        for c, h in enumerate(headers, 1):
+            cell = ws2.cell(row=1, column=c, value=h)
+            cell.font = header_font
+            cell.alignment = align
+
+        def _append(row_vals):
+            r = ws2.max_row + 1
+            for c, val in enumerate(row_vals, 1):
+                safe = _xml_safe(str(val or ""), allow_newline=True)
+                cell = ws2.cell(row=r, column=c, value=safe)
+                _guard_formula_cell(cell, safe)
+                cell.font = data_font
+                cell.alignment = align
+
+        def _as_list(v):
+            return v if isinstance(v, list) else []
+
+        for pf in _as_list(artifact.get("findings"))[:120]:
+            if not isinstance(pf, dict):
+                continue
+            evs = "；".join(str(e) for e in _as_list(pf.get("evidence"))[:3] if e)
+            detail = (evs + ("｜核查：" + str(pf.get("ask") or "") if pf.get("ask") else ""))[:800]
+            _append(["复核线索", pf.get("no") or "", pf.get("title") or "", pf.get("suggested") or "需实测", detail])
+
+        dg = artifact.get("dexGraph") if isinstance(artifact.get("dexGraph"), dict) else {}
+        for ch in _as_list(dg.get("callChains"))[:60]:
+            if not isinstance(ch, dict):
+                continue
+            _append([
+                "敏感调用链",
+                "、".join(str(r) for r in _as_list(ch.get("rules")) if r),
+                ch.get("chain") or "",
+                ch.get("suggested") or "需实测",
+                f"归属：{ch.get('owner') or 'app'}｜{ch.get('label') or ''}（{ch.get('info') or ''}）",
+            ])
+
+        ast = artifact.get("autoStart") if isinstance(artifact.get("autoStart"), dict) else {}
+        if ast.get("hasSignals"):
+            parts = []
+            perms = [str(p).rsplit(".", 1)[-1] for p in _as_list(ast.get("permissions"))[:6] if p]
+            if perms:
+                parts.append("权限:" + "、".join(perms))
+            comps = [str(c.get("name") or "") for c in _as_list(ast.get("components"))[:5] if isinstance(c, dict) and c.get("name")]
+            if comps:
+                parts.append("组件:" + "、".join(comps))
+            scheds = [str(s.get("api") or s.get("target") or "") for s in _as_list(ast.get("schedulingCalls"))[:5] if isinstance(s, dict) and (s.get("api") or s.get("target"))]
+            if scheds:
+                parts.append("调度:" + "、".join(scheds))
+            _append(["自启动/调度", "5.4.6.1、5.3.3.2", "Manifest/DEX", "需实测", "；".join(parts)])
+
+        mc = artifact.get("macho") if isinstance(artifact.get("macho"), dict) else {}
+        for sym in _as_list(mc.get("sensitiveSymbols"))[:60]:
+            if not isinstance(sym, dict):
+                continue
+            _append([
+                "Mach-O符号",
+                "、".join(str(r) for r in _as_list(sym.get("rules")) if r),
+                sym.get("symbol") or "",
+                sym.get("suggested") or "需实测",
+                f"{sym.get('binary') or 'main'}/{sym.get('source') or ''}｜{sym.get('label') or ''}",
+            ])
+
+        pcfg = artifact.get("privacyConfig") if isinstance(artifact.get("privacyConfig"), dict) else {}
+        if pcfg:
+            upc = pcfg.get("usePrivacyCheck")
+            _append([
+                "小程序隐私配置",
+                "5.2.1.7",
+                "app-config/WXML",
+                "倾向不符合" if upc is False else "需实测",
+                (
+                    f"__usePrivacyCheck__={'未配置' if upc is None else str(upc).lower()}，"
+                    f"agreePrivacyAuthorization={'有' if pcfg.get('hasAgreeButton') else '无'}，"
+                    f"privacy.json={'有' if pcfg.get('hasPrivacyJson') else '无'}"
+                ),
+            ])
+
+        eps = artifact.get("endpoints") if isinstance(artifact.get("endpoints"), dict) else {}
+        for u in _as_list(eps.get("httpUrls"))[:40]:
+            if not isinstance(u, str) or not u:
+                continue
+            _append(["明文HTTP", "5.8.6.1", u, "倾向不符合", "请抓包确认是否实际传输个人信息或凭证"])
+        for d in _as_list(eps.get("domains"))[:50]:
+            if not isinstance(d, str) or not d:
+                continue
+            _append(["网络域名", "5.1.3.3", d, "需实测", "核对是否属自有域或已在隐私政策披露"])
+
+        for col, w in (("A", 16), ("B", 16), ("C", 44), ("D", 14), ("E", 64)):
+            ws2.column_dimensions[col].width = w

@@ -28,14 +28,39 @@ wxapkg 是微信自定义的归档格式，全部字段**大端**：
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import struct
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
+from . import endpoints as endpoints_mod
+
 WXAPKG_MAGIC = b"\xbe"
 WXAPKG_TAIL = 0xED
+V1MMWX_MAGIC = b"V1MMWX"
+_V1MMWX_IV = b"the iv: 16 bytes"
+_V1MMWX_SALT = b"saltiest"
+_V1MMWX_AES_LEN = 1024
+
+
+def decrypt_v1mmwx(raw: bytes, wxid: str) -> bytes:
+    """离线解密 PC 微信 V1MMWX 加密小程序包（纯标准库 PBKDF2-HMAC-SHA1 + AES-256-CBC + XOR）。"""
+    if not isinstance(raw, (bytes, bytearray)) or raw[:6] != V1MMWX_MAGIC:
+        raise ValueError("不是 V1MMWX 加密包")
+    app_id = str(wxid or "").strip()
+    if not app_id:
+        raise ValueError("缺少小程序 AppID（wxid）")
+    if len(raw) < 6 + _V1MMWX_AES_LEN:
+        raise ValueError("V1MMWX 加密包长度不足，已截断")
+    from ._aes import aes256_cbc_decrypt_raw
+    dk = hashlib.pbkdf2_hmac("sha1", app_id.encode("utf-8"), _V1MMWX_SALT, 1000, 32)
+    header_plain = aes256_cbc_decrypt_raw(bytes(raw[6:6 + _V1MMWX_AES_LEN]), dk, _V1MMWX_IV)
+    xor_key = ord(app_id[-2]) if len(app_id) >= 2 else 0x66
+    xor_table = bytes(i ^ xor_key for i in range(256))
+    rest_plain = bytes(raw[6 + _V1MMWX_AES_LEN:]).translate(xor_table)
+    return header_plain + rest_plain
 
 # 单条目上限：小程序里有 20MB+ 的单文件（游戏资源），但不是我们关心的对象。
 MAX_ENTRY = 30 * 1024 * 1024
@@ -276,14 +301,49 @@ def _parse_one(raw: bytes, variant: str) -> Optional[WxPackage]:
     return pkg
 
 
-def parse_wxapkg(data) -> dict:
-    """解析一个 wxapkg，返回与 analyze_bytes 同风格的 dict。"""
+def parse_wxapkg(data, wxid: str = "") -> dict:
+    """解析一个 wxapkg（支持标准/变体头部与 PC 微信 V1MMWX 离线解密）。"""
     from .limits import MAX_FILE_SIZE, check_size
     if hasattr(data, "read"):
         raw = data.read(MAX_FILE_SIZE + 1)
     else:
         raw = bytes(data or b"")
     check_size(len(raw))
+
+    decrypted = False
+    encryption_type = ""
+    used_wxid = str(wxid or "").strip()
+    if raw[:6] == V1MMWX_MAGIC:
+        encryption_type = "V1MMWX"
+        if not used_wxid:
+            return {
+                "format": "wxapkg",
+                "size": len(raw),
+                "files": [],
+                "fileCount": 0,
+                "header": raw[:16].hex(),
+                "variant": "v1mmwx",
+                "encrypted": True,
+                "decrypted": False,
+                "encryptionType": "V1MMWX",
+                "error": "检测到 PC 微信 V1MMWX 加密小程序包，请填写小程序 AppID（wx...）后重新离线解密解析",
+            }
+        try:
+            raw = decrypt_v1mmwx(raw, used_wxid)
+            decrypted = True
+        except Exception as exc:
+            return {
+                "format": "wxapkg",
+                "size": len(raw),
+                "files": [],
+                "fileCount": 0,
+                "header": raw[:16].hex(),
+                "variant": "v1mmwx",
+                "encrypted": True,
+                "decrypted": False,
+                "encryptionType": "V1MMWX",
+                "error": "V1MMWX 离线解密失败：%s" % str(exc)[:160],
+            }
 
     pkg: Optional[WxPackage] = None
     for variant in ("standard", "extra4", "no_magic"):
@@ -293,6 +353,19 @@ def parse_wxapkg(data) -> dict:
         if pkg is not None and pkg.error:
             break
     if pkg is None:
+        if decrypted:
+            return {
+                "format": "wxapkg",
+                "size": len(raw),
+                "files": [],
+                "fileCount": 0,
+                "header": raw[:16].hex(),
+                "variant": "v1mmwx",
+                "encrypted": True,
+                "decrypted": False,
+                "encryptionType": "V1MMWX",
+                "error": "V1MMWX 解密后包头校验失败，请确认小程序 AppID（%s）是否与该包匹配" % used_wxid[:32],
+            }
         # 头部像 wxapkg 但结构读不出来：如实返回，不伪造 files
         return {"format": "wxapkg", "size": len(raw), "files": [],
                 "header": raw[:16].hex(), "error": "unrecognised wxapkg layout",
@@ -304,20 +377,30 @@ def parse_wxapkg(data) -> dict:
         ratio = sum(_printable_ratio(f.data) for f in js_like[:20]) / min(len(js_like), 20)
     pkg.encrypted = bool(js_like) and ratio < 0.55
 
-    return {
+    app_cfg = _read_app_config(pkg)
+    caps = _scan_apis(pkg)
+    eps = _scan_endpoints(pkg)
+    out = {
         "format": "wxapkg",
         "size": len(raw),
         "header": pkg.header,
         "variant": pkg.variant,
         "encrypted": pkg.encrypted,
+        "decrypted": decrypted,
+        "encryptionType": encryption_type,
         "error": pkg.error,
         "fileCount": len(pkg.files),
         "files": [{"name": f.name, "size": f.size} for f in pkg.files[:2000]],
-        "appConfig": _read_app_config(pkg),
-        "capabilities": _scan_apis(pkg),
+        "appConfig": app_cfg,
+        "privacyConfig": _scan_privacy_config(pkg, app_cfg, caps),
+        "capabilities": caps,
         "thirdParty": _scan_third_party(pkg),
         "policyPages": _scan_policy_pages(pkg),
+        "endpoints": eps,
     }
+    if decrypted and used_wxid:
+        out["appId"] = used_wxid
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -325,11 +408,11 @@ def parse_wxapkg(data) -> dict:
 # ---------------------------------------------------------------------------
 
 def _read_app_config(pkg: WxPackage) -> dict:
-    """读 app-config.json：页面、分包、tabBar、域名白名单都在这里。"""
-    f = pkg.get("app-config.json")
+    """读 app-config.json / app.json：页面、分包、tabBar、域名白名单与 __usePrivacyCheck__ 都在这里。"""
+    f = pkg.get("app-config.json") or pkg.get("app.json")
     if f is None:
         for cand in pkg.files:
-            if cand.name.endswith("app-config.json"):
+            if cand.name.endswith("app-config.json") or cand.name.endswith("/app.json"):
                 f = cand
                 break
     if f is None:
@@ -345,6 +428,7 @@ def _read_app_config(pkg: WxPackage) -> dict:
     req_priv = cfg.get("requiredPrivateInfos")
     plugins = cfg.get("plugins")
     sub_raw = cfg.get("subPackages") if isinstance(cfg.get("subPackages"), list) else cfg.get("subpackages")
+    use_priv = cfg.get("__usePrivacyCheck__")
     out = {
         "pages": pages if isinstance(pages, list) else [],
         "entryPagePath": cfg.get("entryPagePath") if isinstance(cfg.get("entryPagePath"), str) else "",
@@ -354,6 +438,7 @@ def _read_app_config(pkg: WxPackage) -> dict:
         "permission": perm if isinstance(perm, dict) else {},
         "requiredPrivateInfos": req_priv if isinstance(req_priv, list) else [],
         "plugins": list(plugins.keys()) if isinstance(plugins, dict) else [],
+        "usePrivacyCheck": use_priv if isinstance(use_priv, bool) else None,
         "subPackages": [],
     }
     if isinstance(sub_raw, list):
@@ -444,6 +529,53 @@ def _scan_third_party(pkg: WxPackage) -> List[dict]:
     return out
 
 
+_PRIVACY_APIS = (
+    "wx.getPrivacySetting",
+    "wx.onNeedPrivacyAuthorization",
+    "wx.requirePrivacyAuthorize",
+    "wx.openPrivacyContract",
+)
+
+
+def _scan_privacy_config(pkg: WxPackage, cfg: dict, caps: List[dict]) -> dict:
+    """核查微信小程序隐私弹窗合规配置（__usePrivacyCheck__、privacy.json、同意按钮与隐私 API）。"""
+    has_privacy_json = any(
+        f.name == "privacy.json" or f.name.endswith("/privacy.json")
+        for f in pkg.files
+    )
+    if not has_privacy_json:
+        ext_f = pkg.get("ext.json")
+        if ext_f is not None:
+            try:
+                ext_obj = json.loads(ext_f.text)
+                if isinstance(ext_obj, dict) and any("privacy" in str(k).lower() for k in ext_obj):
+                    has_privacy_json = True
+            except Exception:
+                pass
+    has_agree = False
+    for f in pkg.by_suffix(".wxml", ".js", ".wxs")[:400]:
+        txt = f.text.lower()
+        if "agreeprivacyauthorization" in txt or "bindagreeprivacyauthorization" in txt:
+            has_agree = True
+            break
+    found_apis = sorted({
+        str(c.get("api"))
+        for c in (caps or [])
+        if str(c.get("api") or "") in _PRIVACY_APIS
+    })
+    return {
+        "usePrivacyCheck": cfg.get("usePrivacyCheck") if isinstance(cfg, dict) else None,
+        "hasPrivacyJson": has_privacy_json,
+        "hasAgreeButton": has_agree,
+        "privacyApis": found_apis,
+    }
+
+
+def _scan_endpoints(pkg: WxPackage) -> dict:
+    texts = [f.text for f in pkg.by_suffix(".js", ".json")[:400] if f.size]
+    return endpoints_mod.extract_endpoints(texts)
+
+
 def _scan_policy_pages(pkg: WxPackage) -> List[str]:
     """找小程序里的隐私政策/协议页面（判断「App 内可找到政策」用）。"""
     hits = []
@@ -460,9 +592,9 @@ def _scan_policy_pages(pkg: WxPackage) -> List[str]:
     return hits
 
 
-def parse_multi(packages: Sequence[bytes]) -> dict:
-    """主包 + 分包一起解析，合并文件表与能力清单。"""
-    parts = [parse_wxapkg(p) for p in packages]
+def parse_multi(packages: Sequence[bytes], wxid: str = "") -> dict:
+    """主包 + 分包一起解析，合并文件表、能力清单、隐私配置与网络端点。"""
+    parts = [parse_wxapkg(p, wxid=wxid) for p in packages]
     if not parts:
         return {"format": "wxapkg", "files": [], "parts": 0}
     if len(parts) == 1:
@@ -471,6 +603,10 @@ def parse_multi(packages: Sequence[bytes]) -> dict:
     third: Dict[str, dict] = {}
     pages: List[str] = []
     files: List[dict] = []
+    priv_apis: set = set()
+    has_priv_json = False
+    has_agree = False
+    ep_parts: List[dict] = []
     for p in parts:
         files.extend(p.get("files") or [])
         for c in p.get("capabilities") or []:
@@ -486,12 +622,25 @@ def parse_multi(packages: Sequence[bytes]) -> dict:
             else:
                 third[key] = dict(t)
         pages.extend(p.get("policyPages") or [])
+        pc = p.get("privacyConfig")
+        if isinstance(pc, dict):
+            has_priv_json = has_priv_json or bool(pc.get("hasPrivacyJson"))
+            has_agree = has_agree or bool(pc.get("hasAgreeButton"))
+            priv_apis.update(str(a) for a in (pc.get("privacyApis") or []) if a)
+        if isinstance(p.get("endpoints"), dict):
+            ep_parts.append(p["endpoints"])
     merged_cfg = next((p.get("appConfig") for p in parts if p.get("appConfig") and not p["appConfig"].get("_parseError")), None) or (parts[0].get("appConfig") or {})
     merged_caps = sorted(caps.values(), key=lambda c: -c.get("count", 0))
     dummy_pkg = WxPackage()
     for c in merged_caps:
         if c.get("api"):
             c["declared"] = _declared(c["api"], dummy_pkg, merged_cfg)
+    merged_priv = {
+        "usePrivacyCheck": merged_cfg.get("usePrivacyCheck") if isinstance(merged_cfg, dict) else None,
+        "hasPrivacyJson": has_priv_json,
+        "hasAgreeButton": has_agree,
+        "privacyApis": sorted(priv_apis),
+    }
     return {
         "format": "wxapkg",
         "parts": len(parts),
@@ -502,6 +651,8 @@ def parse_multi(packages: Sequence[bytes]) -> dict:
         "capabilities": merged_caps,
         "thirdParty": sorted(third.values(), key=lambda c: -c.get("count", 0)),
         "policyPages": sorted(set(pages)),
+        "privacyConfig": merged_priv,
+        "endpoints": endpoints_mod.merge_endpoints(*ep_parts) if ep_parts else {"urls": [], "httpsUrls": [], "httpUrls": [], "domains": []},
     }
 
 

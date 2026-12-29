@@ -700,10 +700,9 @@ def cmd_export(req):
             or not os.path.realpath(xlsx_path).startswith(out_real + os.sep)):
         raise ValueError("非法的导出文件名")
 
-    ReportBuilder(platform).build(docx_path, findings, rules_by_no, info, product)
-    # info 必须传：「版本」列取自 info.version、2.1 表也靠它，
-    # 漏传会让汇总表该列整列空白（模板里就是空单元格，看不出来是漏传）。
-    XlsxBuilder(platform).build(xlsx_path, findings, rules_by_no, product, app_name, info)
+    pkg_appendix = req.get("artifact") if (bool(req.get("includePkgAppendix")) and isinstance(req.get("artifact"), dict)) else None
+    ReportBuilder(platform).build(docx_path, findings, rules_by_no, info, product, artifact=pkg_appendix)
+    XlsxBuilder(platform).build(xlsx_path, findings, rules_by_no, product, app_name, info, artifact=pkg_appendix)
 
     return {
         "ok": True,
@@ -758,11 +757,12 @@ def cmd_artifact_parse(req, raw=None, progress_cb=None, cancel_event=None):
         return {"ok": False, "code": "cancelled", "cancelled": True, "error": "已取消解析"}
 
     name = _opt_str(req, "name").strip()
+    wxid = _opt_str(req, "wxid").strip()
     if raw is not None:
         # 流式通路：字节已经是 bytes，不经过 base64，省掉 1/3 体积与两份拷贝。
-        result = parse_bytes(raw, name or "artifact")
+        result = parse_bytes(raw, name or "artifact", wxid=wxid)
     elif _opt_str(req, "path"):
-        result = parse_file(_opt_str(req, "path"))
+        result = parse_file(_opt_str(req, "path"), {"wxid": wxid} if wxid else None)
     elif _opt_str(req, "dataBase64"):
         blob = _opt_str(req, "dataBase64")
         if blob.startswith("data:"):
@@ -771,7 +771,7 @@ def cmd_artifact_parse(req, raw=None, progress_cb=None, cancel_event=None):
             raw = base64.b64decode(blob, validate=False)
         except Exception as exc:
             raise ValueError("dataBase64 解码失败：%s" % exc)
-        result = parse_bytes(raw, name or "artifact")
+        result = parse_bytes(raw, name or "artifact", wxid=wxid)
     else:
         raise ValueError("path 或 dataBase64 至少要给一个")
 

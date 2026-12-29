@@ -1,0 +1,169 @@
+# -*- coding: utf-8 -*-
+"""包内 HTTP/HTTPS 网络端点与域名提取器（纯标准库，只读）。"""
+from __future__ import annotations
+
+import ipaddress
+import re
+from collections import Counter
+from typing import Any, Dict, Iterable, List
+from urllib.parse import urlsplit
+
+_URL_BYTES_RE = re.compile(rb"https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]{4,240}")
+_URL_STR_RE = re.compile(r"https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]{4,240}")
+
+_BOILERPLATE_DOMAINS = frozenset({
+    "schemas.android.com",
+    "www.w3.org",
+    "w3.org",
+    "ns.adobe.com",
+    "xml.org",
+    "www.xml.org",
+    "xmlns.com",
+    "purl.org",
+    "openxmlformats.org",
+    "schemas.openxmlformats.org",
+    "schemas.microsoft.com",
+    "apache.org",
+    "www.apache.org",
+    "www.apple.com",
+    "apple.com",
+    "developer.apple.com",
+    "itunes.apple.com",
+    "ocsp.apple.com",
+    "crl.apple.com",
+    "www.example.com",
+    "example.com",
+    "example.org",
+    "example.net",
+})
+
+_TRAILING_TRIM = ".,;:!?)>]}'\"\\`"
+MAX_URLS = 120
+MAX_DOMAINS = 80
+
+
+def _clean_url(raw: str) -> str:
+    u = (raw or "").strip()
+    while u and u[-1] in _TRAILING_TRIM:
+        # 保留成对括号里的路径参数
+        if u[-1] == ")" and u.count("(") >= u.count(")"):
+            break
+        u = u[:-1]
+    return u
+
+
+def _valid_host(host: str) -> bool:
+    h = (host or "").strip().lower().rstrip(".")
+    if not h or len(h) > 253:
+        return False
+    if h in ("localhost", "localhost.localdomain", "0.0.0.0") or h.endswith(".local"):
+        return False
+    if h in _BOILERPLATE_DOMAINS:
+        return False
+    if any(h.endswith("." + b) for b in (
+        "schemas.android.com", "w3.org", "ns.adobe.com", "openxmlformats.org",
+        "schemas.microsoft.com", "apple.com",
+    )):
+        return False
+    try:
+        ip = ipaddress.ip_address(h)
+        if ip.is_loopback or ip.is_unspecified or ip.is_link_local:
+            return False
+        return True
+    except ValueError:
+        pass
+    # 域名至少含一个点且字符合法
+    if "." not in h or ".." in h:
+        return False
+    if not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", h):
+        return False
+    tld = h.rsplit(".", 1)[-1]
+    if len(tld) < 2 or tld.isdigit():
+        return False
+    # 拦截明显非域名的代码/资源片段（如 .js/.xml/.json/.png）
+    if tld in ("js", "ts", "css", "html", "htm", "xml", "json", "png", "jpg", "jpeg", "gif", "svg", "webp", "so", "dex", "class", "java"):
+        return False
+    return True
+
+
+def extract_endpoints(items: Iterable[Any], *, max_urls: int = MAX_URLS, max_domains: int = MAX_DOMAINS) -> Dict[str, List[str]]:
+    """从字符串或字节流迭代中提取去重后的 URL、明文 HTTP URL 与域名频率列表。"""
+    urls_seen = set()
+    urls: List[str] = []
+    https_urls: List[str] = []
+    http_urls: List[str] = []
+    domain_counts: Counter[str] = Counter()
+
+    for item in items:
+        if not item:
+            continue
+        if isinstance(item, (bytes, bytearray)):
+            cands = (m.group(0).decode("ascii", "ignore") for m in _URL_BYTES_RE.finditer(item))
+        elif isinstance(item, str):
+            cands = (m.group(0) for m in _URL_STR_RE.finditer(item))
+        else:
+            continue
+        for cand in cands:
+            u = _clean_url(cand)
+            if len(u) < 10:
+                continue
+            try:
+                sp = urlsplit(u)
+            except ValueError:
+                continue
+            scheme = (sp.scheme or "").lower()
+            if scheme not in ("http", "https"):
+                continue
+            host = (sp.hostname or "").strip().lower().rstrip(".")
+            if not _valid_host(host):
+                continue
+            domain_counts[host] += 1
+            if u not in urls_seen and len(urls) < max_urls:
+                urls_seen.add(u)
+                urls.append(u)
+                if scheme == "https":
+                    https_urls.append(u)
+                else:
+                    http_urls.append(u)
+
+    domains = [d for d, _ in domain_counts.most_common(max_domains)]
+    return {
+        "urls": urls,
+        "httpsUrls": https_urls,
+        "httpUrls": http_urls,
+        "domains": domains,
+    }
+
+
+def merge_endpoints(*reports: Dict[str, Any]) -> Dict[str, List[str]]:
+    """合并多个 extract_endpoints 返回值。"""
+    urls_seen = set()
+    urls: List[str] = []
+    https_urls: List[str] = []
+    http_urls: List[str] = []
+    domain_counts: Counter[str] = Counter()
+    for rep in reports:
+        if not isinstance(rep, dict):
+            continue
+        for u in rep.get("urls") or []:
+            if not isinstance(u, str) or u in urls_seen:
+                continue
+            if len(urls) < MAX_URLS:
+                urls_seen.add(u)
+                urls.append(u)
+                if u.lower().startswith("https://"):
+                    https_urls.append(u)
+                elif u.lower().startswith("http://"):
+                    http_urls.append(u)
+        for d in rep.get("domains") or []:
+            if isinstance(d, str) and d:
+                domain_counts[d.lower()] += 1
+    return {
+        "urls": urls,
+        "httpsUrls": https_urls,
+        "httpUrls": http_urls,
+        "domains": [d for d, _ in domain_counts.most_common(MAX_DOMAINS)],
+    }
+
+
+__all__ = ["extract_endpoints", "merge_endpoints", "MAX_URLS", "MAX_DOMAINS"]

@@ -285,6 +285,51 @@ def _facts_block(pkg: Dict[str, Any], platform: str) -> str:
                          % (s.get("name") or s.get("id"), s.get("vendor") or "-",
                             s.get("category") or "-",
                             "、".join((s.get("collects") or [])[:6]) or "未标注"))
+
+    # v2.1：DEX 调用链、自启动信号、Mach-O 符号、小程序隐私配置与网络端点
+    dg = _as_dict(pkg.get("dexGraph"))
+    chains = [c for c in _as_list(dg.get("callChains")) if isinstance(c, dict)]
+    if chains:
+        lines.append("DEX 敏感调用链 %d 条：" % len(chains))
+        for ch in chains[:15]:
+            owner = str(ch.get("owner") or "app")
+            tag = "[SDK:%s]" % owner[4:] if owner.startswith("sdk:") else "[App]"
+            lines.append("  · %s %s（%s）" % (tag, ch.get("chain") or "", ch.get("label") or ""))
+    ast = _as_dict(pkg.get("autoStart"))
+    if ast.get("hasSignals"):
+        ap = _as_list(ast.get("permissions"))
+        ac = [c for c in _as_list(ast.get("components")) if isinstance(c, dict)]
+        asc = [s for s in _as_list(ast.get("schedulingCalls")) if isinstance(s, dict)]
+        parts = []
+        if ap:
+            parts.append("权限:" + "、".join(str(x).rsplit(".", 1)[-1] for x in ap[:5]))
+        if ac:
+            parts.append("组件:" + "、".join(str(x.get("name") or "") for x in ac[:4]))
+        if asc:
+            parts.append("调度:" + "、".join(str(x.get("api") or "") for x in asc[:4]))
+        if parts:
+            lines.append("自启动/后台调度线索：" + "；".join(parts))
+    mc = _as_dict(pkg.get("macho"))
+    msyms = [s for s in _as_list(mc.get("sensitiveSymbols")) if isinstance(s, dict)]
+    if msyms:
+        lines.append("Mach-O 敏感符号/选择器 %d 项：" % len(msyms))
+        for s in msyms[:15]:
+            lines.append("  · %s（%s，%s）" % (s.get("symbol") or "", s.get("source") or "", s.get("label") or ""))
+    pcfg = _as_dict(pkg.get("privacyConfig"))
+    if pcfg:
+        upc = pcfg.get("usePrivacyCheck")
+        lines.append("小程序隐私配置：__usePrivacyCheck__=%s，agreePrivacyAuthorization=%s，privacy.json=%s" % (
+            "未配置" if upc is None else ("true" if upc else "false"),
+            "有" if pcfg.get("hasAgreeButton") else "无",
+            "有" if pcfg.get("hasPrivacyJson") else "无",
+        ))
+    eps = _as_dict(pkg.get("endpoints"))
+    http_urls = [str(u) for u in _as_list(eps.get("httpUrls")) if u]
+    domains = [str(d) for d in _as_list(eps.get("domains")) if d]
+    if http_urls:
+        lines.append("明文 HTTP 端点 %d 个：%s" % (len(http_urls), "、".join(http_urls[:6])))
+    if domains:
+        lines.append("包内网络域名（前 15 个）：%s" % "、".join(domains[:15]))
     return "\n".join(lines)
 
 

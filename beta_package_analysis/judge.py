@@ -454,12 +454,114 @@ def _android_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
 
     # dex 里的敏感 API 引用痕迹（比权限声明更强的调用证据）
     out.extend(_api_ref_evidence(pkg))
+    # v2.1：DEX 1~2 层敏感调用链回溯
+    out.extend(_call_chain_evidence(pkg))
+    # v2.1：Manifest + DEX 自启动/关联启动与后台调度线索
+    out.extend(_autostart_evidence(pkg))
+    # v2.1：包内明文 HTTP 端点线索
+    out.extend(_endpoint_evidence(pkg))
     # 声明了却找不到调用点的权限（5.4.1.2 的唯一静态线索）
     out.extend(_perm_without_api_evidence(pkg))
     # 隐私政策入口有无
     out.extend(_policy_entry_evidence(pkg))
     # 第三方 SDK
     out.extend(_sdk_evidence(pkg, "android"))
+    return out
+
+
+def _call_chain_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
+    dg = _as_dict(pkg.get("dexGraph"))
+    chains = [c for c in _as_list(dg.get("callChains")) if isinstance(c, dict)]
+    out: List[Dict[str, Any]] = []
+    for ch in chains[:40]:
+        owner = str(ch.get("owner") or "app")
+        owner_tag = "[SDK: %s]" % owner[4:] if owner.startswith("sdk:") else "[应用代码]"
+        chain_txt = str(ch.get("chain") or "")
+        label = str(ch.get("label") or ch.get("api") or "")
+        info = str(ch.get("info") or "个人信息")
+        for r in _as_list(ch.get("rules")):
+            if not isinstance(r, str) or not r:
+                continue
+            out.append(_ev(
+                "call-chain", r,
+                "%s DEX %d 层调用链：%s（%s，涉及：%s）"
+                % (owner_tag, int(ch.get("hops") or 1), chain_txt, label, info),
+                "动态调试/抓包核对该调用链在同意隐私政策前或后台状态下是否被实际触发",
+                str(ch.get("suggested") or "需实测"),
+                "high" if int(ch.get("hops") or 1) >= 2 else "medium",
+                source="chain:%s" % (ch.get("api") or chain_txt[:40]),
+            ))
+    return out
+
+
+def _autostart_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
+    ast = _as_dict(pkg.get("autoStart"))
+    if not ast or not ast.get("hasSignals"):
+        return []
+    out: List[Dict[str, Any]] = []
+    perms = [str(p) for p in _as_list(ast.get("permissions")) if p]
+    comps = [c for c in _as_list(ast.get("components")) if isinstance(c, dict)]
+    sched = [s for s in _as_list(ast.get("schedulingCalls")) if isinstance(s, dict)]
+    parts = []
+    if perms:
+        parts.append("权限 " + "、".join(p.rsplit(".", 1)[-1] for p in perms[:6]))
+    if comps:
+        c_desc = ["%s(%s)" % (c.get("name"), ",".join(str(a).rsplit(".", 1)[-1] for a in _as_list(c.get("actions"))[:3])) for c in comps[:4]]
+        parts.append("自启动/唤醒组件 " + "、".join(c_desc))
+    if sched:
+        s_desc = ["%s→%s" % (s.get("caller"), s.get("api")) for s in sched[:4]]
+        parts.append("后台调度 " + "、".join(s_desc))
+    if parts:
+        out.append(_ev(
+            "autostart", "5.4.6.1",
+            "检测到自启动/关联启动与后台唤醒候选线索：%s" % "；".join(parts),
+            "在真机重启、熄屏及强停后观察是否发生非用户预期的自启动或关联唤醒行为",
+            "需实测", "high" if (comps and (perms or sched)) else "medium",
+            source="autostart",
+        ))
+    if sched:
+        out.append(_ev(
+            "autostart", "5.3.3.2",
+            "DEX 含定时/常驻后台调度调用：%s" % "、".join(str(s.get("api")) for s in sched[:5]),
+            "抓包确认应用退后台或息屏期间是否存在定时/静默个人信息采集",
+            "需实测", "medium", source="autostart:schedule",
+        ))
+    return out
+
+
+def _endpoint_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
+    eps = _as_dict(pkg.get("endpoints"))
+    http_urls = [str(u) for u in _as_list(eps.get("httpUrls")) if isinstance(u, str) and u]
+    if not http_urls:
+        return []
+    return [_ev(
+        "endpoint", "5.8.6.1",
+        "包内检出 %d 个明文 HTTP 端点（示例：%s）" % (len(http_urls), "、".join(http_urls[:4])),
+        "抓包确认上述明文 HTTP 接口是否实际发送请求及是否传输个人信息或凭证",
+        "倾向不符合", "high", source="endpoint:http",
+    )]
+
+
+def _macho_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
+    mc = _as_dict(pkg.get("macho"))
+    syms = [s for s in _as_list(mc.get("sensitiveSymbols")) if isinstance(s, dict)]
+    out: List[Dict[str, Any]] = []
+    for s in syms[:40]:
+        sym = str(s.get("symbol") or "")
+        src = str(s.get("source") or "macho")
+        label = str(s.get("label") or sym)
+        info = str(s.get("info") or "个人信息")
+        sug = str(s.get("suggested") or "需实测")
+        conf = "high" if (sug == "倾向不符合" or src == "symtab") else "medium"
+        for r in _as_list(s.get("rules")):
+            if not isinstance(r, str) or not r:
+                continue
+            out.append(_ev(
+                "macho-symbol", r,
+                "Mach-O（%s）%s 检出 %s：%s（涉及：%s）" % (s.get("binary") or "main", src, sym, label, info),
+                "动态调试/抓包核对该符号或选择器是否在用户同意后调用，并与政策及隐私清单核对",
+                sug, conf, source="macho:%s" % sym,
+            ))
     return out
 
 
@@ -513,8 +615,10 @@ def _ios_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
             "需实测", "low", source=mkey + ":missing",
         ))
 
-    # iOS 侧的 dex 等价物：Mach-O 里的敏感选择器引用
+    # iOS 侧的 dex 等价物：Mach-O 里的敏感选择器引用与结构化符号表扫描
     out.extend(_api_ref_evidence(pkg))
+    out.extend(_macho_evidence(pkg))
+    out.extend(_endpoint_evidence(pkg))
     # 隐私政策入口有无（IPA 同样要查：不少 App 的政策页是内嵌 H5）
     out.extend(_policy_entry_evidence(pkg))
 
@@ -801,19 +905,24 @@ def _miniapp_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
             "在小程序内实际查找隐私政策入口，确认是否可正常访问",
             "需实测", "medium", source="policyPages"))
 
-    # 微信小程序隐私协议接口：2023.9 起，调用隐私类接口前必须弹出
-    # 「用户隐私保护提示」并取得同意。只调敏感接口、却完全没接隐私协议
-    # 三件套之一，是值得实测的形态（可能走宿主统一弹窗，故不给方向）。
+    # 微信小程序隐私协议接口与 __usePrivacyCheck__ 核查
+    pc = _as_dict(pkg.get("privacyConfig"))
     apis = {str(c.get("api") or "") for c in caps}
     sensitive = {a for a in apis if a.startswith("wx.")} - _MINIAPP_INFRA_APIS
-    if sensitive and not (apis & privacy_hooks):
+    if sensitive and pc.get("usePrivacyCheck") is False:
         out.append(_ev(
-            "capability", "5.2.1.7",
-            "代码引用了 %d 个隐私相关接口，但未发现 getPrivacySetting / "
-            "onNeedPrivacyAuthorization / requirePrivacyAuthorize 等隐私协议接口" % len(sensitive),
-            "实测首次调用敏感接口前是否弹出隐私授权提示；未接入官方隐私协议流程时，"
-            "需确认宿主是否统一兜底",
+            "miniapp-privacy", "5.2.1.7",
+            "小程序引用了 %d 个敏感隐私接口，但 app-config.json 显式配置了 __usePrivacyCheck__: false（关闭了微信隐私弹窗校验）" % len(sensitive),
+            "核实首次调用敏感接口前是否通过自定义方式完成明确弹窗同意并同步告知目的",
+            "倾向不符合", "high", source="miniapp:usePrivacyCheck",
+        ))
+    elif sensitive and not (apis & privacy_hooks) and not pc.get("hasAgreeButton"):
+        out.append(_ev(
+            "miniapp-privacy", "5.2.1.7",
+            "代码引用了 %d 个隐私相关接口，但未发现隐私协议三件套（getPrivacySetting / onNeedPrivacyAuthorization / requirePrivacyAuthorize）或 agreePrivacyAuthorization 同意按钮" % len(sensitive),
+            "实测首次调用敏感接口前是否弹出隐私授权提示；未接入官方隐私协议流程时，需确认宿主是否统一兜底",
             "需实测", "medium", source="privacyProtocol:missing"))
+    out.extend(_endpoint_evidence(pkg))
     return out
 
 
@@ -1046,70 +1155,93 @@ def _cross_check(findings: List[Dict[str, Any]], pkg: Dict[str, Any],
             continue
         tps.append(t)
 
-    if not sdks and not tps:
-        return
+    if sdks or tps:
+        missing_sdks = [s for s in sdks if not _sdk_mentioned(s, policy)]
+        present_sdks = [s for s in sdks if _sdk_mentioned(s, policy)]
+        missing_tps = []
+        present_tps = []
+        for tp in tps:
+            sig = str(tp.get("signature") or "")
+            name = str(tp.get("name") or "")
+            mentioned = _sdk_mentioned({"name": name, "id": sig}, policy)
+            if mentioned:
+                present_tps.append(tp)
+            else:
+                missing_tps.append(tp)
+            for f in findings:
+                if f["no"] == "5.1.3.3" and f["kind"] == "sdk" and f["source"] == sig:
+                    if mentioned:
+                        f["suggested"] = "倾向符合"
+                        f["evidence"] += "｜政策中已提及该第三方服务商"
+                    else:
+                        f["suggested"] = "倾向不符合"
+                        f["confidence"] = "high"
+                        f["evidence"] += "｜政策全文未出现该第三方服务商"
+                        f["ask"] = "在政策「第三方SDK」章节补充该服务商的名称、收集的信息类型与使用目的"
 
-    missing_sdks = [s for s in sdks if not _sdk_mentioned(s, policy)]
-    present_sdks = [s for s in sdks if _sdk_mentioned(s, policy)]
-    missing_tps = []
-    present_tps = []
-    for tp in tps:
-        sig = str(tp.get("signature") or "")
-        name = str(tp.get("name") or "")
-        mentioned = _sdk_mentioned({"name": name, "id": sig}, policy)
-        if mentioned:
-            present_tps.append(tp)
-        else:
-            missing_tps.append(tp)
         for f in findings:
-            if f["no"] == "5.1.3.3" and f["kind"] == "sdk" and f["source"] == sig:
-                if mentioned:
-                    f["suggested"] = "倾向符合"
-                    f["evidence"] += "｜政策中已提及该第三方服务商"
-                else:
-                    f["suggested"] = "倾向不符合"
-                    f["confidence"] = "high"
-                    f["evidence"] += "｜政策全文未出现该第三方服务商"
-                    f["ask"] = "在政策「第三方SDK」章节补充该服务商的名称、收集的信息类型与使用目的"
+            if f["no"] != "5.1.3.3" or f["kind"] != "sdk":
+                continue
+            sid = f["source"]
+            sdk = next((s for s in sdks if (s.get("id") or "") == sid), None)
+            if sdk is None:
+                continue
+            if sdk in missing_sdks:
+                f["suggested"] = "倾向不符合"
+                f["confidence"] = "high"
+                f["evidence"] += "｜政策全文未出现该 SDK 的名称或厂商"
+                f["ask"] = ("在政策「第三方SDK」章节补充该 SDK 的名称、厂商、"
+                            "收集的信息类型与使用目的")
+            else:
+                f["suggested"] = "倾向符合"
+                f["evidence"] += "｜政策中已提及该 SDK"
 
-    for f in findings:
-        if f["no"] != "5.1.3.3" or f["kind"] != "sdk":
-            continue
-        sid = f["source"]
-        sdk = next((s for s in sdks if (s.get("id") or "") == sid), None)
-        if sdk is None:
-            continue
-        if sdk in missing_sdks:
-            f["suggested"] = "倾向不符合"
-            f["confidence"] = "high"
-            f["evidence"] += "｜政策全文未出现该 SDK 的名称或厂商"
-            f["ask"] = ("在政策「第三方SDK」章节补充该 SDK 的名称、厂商、"
-                        "收集的信息类型与使用目的")
-        else:
-            f["suggested"] = "倾向符合"
-            f["evidence"] += "｜政策中已提及该 SDK"
+        total_count = len(sdks) + len(tps)
+        missing_count = len(missing_sdks) + len(missing_tps)
+        present_count = len(present_sdks) + len(present_tps)
+        if sdks and findings and missing_count:
+            miss_names = [s.get("name") or s.get("id") for s in missing_sdks]
+            miss_names += [str(t.get("name") or t.get("signature")) for t in missing_tps]
+            names = "、".join(str(x) for x in miss_names[:8])
+            findings.append(_ev(
+                "sdk", "5.8.4.3",
+                "包内共检出 %d 个第三方 SDK/服务商，其中 %d 个未在政策中出现：%s"
+                % (total_count, missing_count, names),
+                "核对「已收集个人信息清单」与「与第三方共享个人信息清单」是否覆盖上述 SDK",
+                "倾向不符合", "high", source="sdk-coverage",
+            ))
+        elif sdks and findings and present_count:
+            findings.append(_ev(
+                "sdk", "5.8.4.3",
+                "包内检出的 %d 个第三方 SDK/服务商均能在政策中找到对应披露" % total_count,
+                "抽查披露内容与实际采集行为是否一致（信息类型、目的）",
+                "倾向符合", "medium", source="sdk-coverage",
+            ))
 
-    total_count = len(sdks) + len(tps)
-    missing_count = len(missing_sdks) + len(missing_tps)
-    present_count = len(present_sdks) + len(present_tps)
-    if sdks and findings and missing_count:
-        miss_names = [s.get("name") or s.get("id") for s in missing_sdks]
-        miss_names += [str(t.get("name") or t.get("signature")) for t in missing_tps]
-        names = "、".join(str(x) for x in miss_names[:8])
-        findings.append(_ev(
-            "sdk", "5.8.4.3",
-            "包内共检出 %d 个第三方 SDK/服务商，其中 %d 个未在政策中出现：%s"
-            % (total_count, missing_count, names),
-            "核对「已收集个人信息清单」与「与第三方共享个人信息清单」是否覆盖上述 SDK",
-            "倾向不符合", "high", source="sdk-coverage",
-        ))
-    elif sdks and findings and present_count:
-        findings.append(_ev(
-            "sdk", "5.8.4.3",
-            "包内检出的 %d 个第三方 SDK/服务商均能在政策中找到对应披露" % total_count,
-            "抽查披露内容与实际采集行为是否一致（信息类型、目的）",
-            "倾向符合", "medium", source="sdk-coverage",
-        ))
+    # v2.1：包内提取的网络域名与政策文本交叉比对
+    domains = [str(d).lower() for d in _as_list(_as_dict(pkg.get("endpoints")).get("domains")) if isinstance(d, str) and d]
+    if domains and policy:
+        pol_low = policy.lower()
+        multi_tlds = ("com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn", "co.uk", "org.uk", "co.jp", "com.hk", "com.tw")
+        unmentioned = []
+        for dom in domains:
+            if dom in pol_low:
+                continue
+            parts = dom.split(".")
+            if len(parts) >= 2 and not all(p.isdigit() for p in parts):
+                suffix2 = ".".join(parts[-2:])
+                reg_dom = ".".join(parts[-3:]) if (len(parts) >= 3 and suffix2 in multi_tlds) else suffix2
+                if reg_dom and reg_dom in pol_low:
+                    continue
+            unmentioned.append(dom)
+        if unmentioned:
+            findings.append(_ev(
+                "endpoint", "5.1.3.3",
+                "包内检出未在隐私政策正文中直接出现的网络域名（前 %d 个）：%s"
+                % (min(6, len(unmentioned)), "、".join(unmentioned[:6])),
+                "抓包核对这些域名归属（自有业务域还是第三方 SDK 域名），若属第三方需确认是否已披露",
+                "需实测", "medium", source="endpoint:domains",
+            ))
 
 
 # ---------------------------------------------------------------------------

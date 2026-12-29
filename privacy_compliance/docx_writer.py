@@ -572,8 +572,8 @@ class ReportBuilder:
             raise FileNotFoundError("找不到报告模板：" + self.template)
 
     def build(self, out_path: str, findings, rules_by_no: Dict, info: Optional[Dict] = None,
-              product_name: str = "") -> str:
-        """findings: List[Finding]（97 项）；rules_by_no: 编号→Rule；info: 2.1 表内容。"""
+              product_name: str = "", artifact: Optional[Dict] = None) -> str:
+        """findings: List[Finding]（97 项）；rules_by_no: 编号→Rule；info: 2.1 表内容；artifact: 可选包解析静态证据附录。"""
         info = dict(info) if isinstance(info, dict) else {}
         shutil.copyfile(self.template, out_path)
         doc = docx.Document(out_path)
@@ -588,9 +588,127 @@ class ReportBuilder:
         self._build_policies(doc, p)
         self._build_summary_table(doc, findings, rules_by_no)
         self._build_details(doc, findings, rules_by_no)
+        if isinstance(artifact, dict) and artifact:
+            self._build_package_appendix(doc, artifact, findings, rules_by_no)
 
         doc.save(out_path)
         return out_path
+
+    def _build_package_appendix(self, doc, artifact: Dict, findings, rules_by_no: Dict):
+        """追加《附录：代码侧静态证据核查清单》（仅在用户显式勾选时生成，不影响正文结论）。"""
+        doc.add_page_break()
+        doc.add_heading(_xml_safe("附录：代码侧静态证据核查清单"), level=1)
+        doc.add_paragraph(_xml_safe(
+            "说明：本附录由安装包静态解析自动生成，仅用于辅助人工实测与抓包复核。"
+            "静态证据只能证明安装包内存在相应声明、代码引用或配置，不能替代运行时抓包结论。"
+        ))
+        man = artifact.get("manifest") if isinstance(artifact.get("manifest"), dict) else {}
+        ident = artifact.get("bundleId") or man.get("package") or artifact.get("appId") or artifact.get("name") or "-"
+        ver = artifact.get("versionFull") or artifact.get("versionName") or man.get("versionName") or "-"
+        fmt = str(artifact.get("format") or "-")
+        meta_rows = [
+            ("安装包名称", str(artifact.get("name") or "-")),
+            ("格式 / 口径", f"{fmt} / {artifact.get('platform') or self.platform}"),
+            ("包名 / Bundle ID / AppID", str(ident)),
+            ("版本 / 大小", f"{ver} / {artifact.get('appSize') or artifact.get('size') or '-'}"),
+        ]
+        if artifact.get("decrypted") and artifact.get("encryptionType"):
+            meta_rows.append(("加密与解密状态", f"{artifact.get('encryptionType')}（已离线解密）"))
+        t0 = doc.add_table(rows=1, cols=2)
+        t0.rows[0].cells[0].text = "项目"
+        t0.rows[0].cells[1].text = "内容"
+        for k, v in meta_rows:
+            rc = t0.add_row().cells
+            rc[0].text = _xml_safe(k)
+            rc[1].text = _xml_safe(v)
+
+        def _as_list(v):
+            return v if isinstance(v, list) else []
+
+        p_findings = [f for f in _as_list(artifact.get("findings")) if isinstance(f, dict)]
+        if p_findings:
+            doc.add_heading(_xml_safe("一、重点复核与矛盾线索清单"), level=2)
+            t1 = doc.add_table(rows=1, cols=5)
+            for idx, title in enumerate(("规则编号", "检测项", "静态方向", "包内证据摘要", "实测/抓包核查动作")):
+                t1.rows[0].cells[idx].text = title
+            for pf in p_findings[:80]:
+                rc = t1.add_row().cells
+                rc[0].text = _xml_safe(str(pf.get("no") or ""))
+                rc[1].text = _xml_safe(str(pf.get("title") or ""))
+                rc[2].text = _xml_safe(str(pf.get("suggested") or "需实测"))
+                evs = [str(e) for e in _as_list(pf.get("evidence"))[:3] if e]
+                rc[3].text = _xml_safe("；".join(evs)[:500])
+                rc[4].text = _xml_safe(str(pf.get("ask") or ""))[:300]
+
+        dg = artifact.get("dexGraph") if isinstance(artifact.get("dexGraph"), dict) else {}
+        chains = [c for c in _as_list(dg.get("callChains")) if isinstance(c, dict)]
+        ast = artifact.get("autoStart") if isinstance(artifact.get("autoStart"), dict) else {}
+        mc = artifact.get("macho") if isinstance(artifact.get("macho"), dict) else {}
+        msyms = [s for s in _as_list(mc.get("sensitiveSymbols")) if isinstance(s, dict)]
+        pcfg = artifact.get("privacyConfig") if isinstance(artifact.get("privacyConfig"), dict) else {}
+        if chains or ast.get("hasSignals") or msyms or pcfg:
+            doc.add_heading(_xml_safe("二、调用链、自启动与二进制深度线索"), level=2)
+            t2 = doc.add_table(rows=1, cols=4)
+            for idx, title in enumerate(("线索类别", "归属/来源", "调用链/符号/配置", "关联规则")):
+                t2.rows[0].cells[idx].text = title
+            for ch in chains[:50]:
+                rc = t2.add_row().cells
+                rc[0].text = "敏感调用链"
+                rc[1].text = _xml_safe(str(ch.get("owner") or "app"))
+                rc[2].text = _xml_safe(f"{ch.get('chain') or ''}（{ch.get('label') or ''}）")
+                rc[3].text = _xml_safe("、".join(str(r) for r in _as_list(ch.get("rules")) if r))
+            if ast.get("hasSignals"):
+                rc = t2.add_row().cells
+                rc[0].text = "自启动/调度"
+                rc[1].text = "Manifest/DEX"
+                parts = []
+                perms = [str(p).rsplit(".", 1)[-1] for p in _as_list(ast.get("permissions"))[:6] if p]
+                if perms:
+                    parts.append("权限:" + "、".join(perms))
+                comps = [str(c.get("name") or "") for c in _as_list(ast.get("components"))[:5] if isinstance(c, dict) and c.get("name")]
+                if comps:
+                    parts.append("组件:" + "、".join(comps))
+                scheds = [str(s.get("api") or s.get("target") or "") for s in _as_list(ast.get("schedulingCalls"))[:5] if isinstance(s, dict) and (s.get("api") or s.get("target"))]
+                if scheds:
+                    parts.append("调度:" + "、".join(scheds))
+                rc[2].text = _xml_safe("；".join(parts))
+                rc[3].text = "5.4.6.1、5.3.3.2"
+            for sym in msyms[:50]:
+                rc = t2.add_row().cells
+                rc[0].text = "Mach-O符号"
+                rc[1].text = _xml_safe(f"{sym.get('binary') or 'main'}/{sym.get('source') or ''}")
+                rc[2].text = _xml_safe(f"{sym.get('symbol') or ''}（{sym.get('label') or ''}）")
+                rc[3].text = _xml_safe("、".join(str(r) for r in _as_list(sym.get("rules")) if r))
+            if pcfg:
+                rc = t2.add_row().cells
+                rc[0].text = "小程序隐私配置"
+                rc[1].text = "app-config/WXML"
+                upc = pcfg.get("usePrivacyCheck")
+                rc[2].text = _xml_safe(
+                    f"__usePrivacyCheck__={'未配置' if upc is None else str(upc).lower()}，"
+                    f"agreePrivacyAuthorization={'有' if pcfg.get('hasAgreeButton') else '无'}，"
+                    f"privacy.json={'有' if pcfg.get('hasPrivacyJson') else '无'}"
+                )
+                rc[3].text = "5.2.1.7"
+
+        eps = artifact.get("endpoints") if isinstance(artifact.get("endpoints"), dict) else {}
+        http_urls = [str(u) for u in _as_list(eps.get("httpUrls")) if isinstance(u, str) and u]
+        domains = [str(d) for d in _as_list(eps.get("domains")) if isinstance(d, str) and d]
+        if http_urls or domains:
+            doc.add_heading(_xml_safe("三、包内网络端点与域名核查表"), level=2)
+            t3 = doc.add_table(rows=1, cols=3)
+            for idx, title in enumerate(("类型", "内容", "风险/核查说明")):
+                t3.rows[0].cells[idx].text = title
+            for u in http_urls[:40]:
+                rc = t3.add_row().cells
+                rc[0].text = "明文HTTP"
+                rc[1].text = _xml_safe(u)
+                rc[2].text = "倾向不符合（5.8.6.1）：请抓包确认是否传输个人信息"
+            for d in domains[:50]:
+                rc = t3.add_row().cells
+                rc[0].text = "网络域名"
+                rc[1].text = _xml_safe(d)
+                rc[2].text = "核对是否属自有域或已在第三方SDK清单披露"
 
     # -- 封面 ------------------------------------------------------------
     def _build_cover(self, doc, name, p):
