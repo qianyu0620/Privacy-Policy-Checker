@@ -94,6 +94,7 @@ _KNOWN_SDK_VENDORS = (
     "智齿", "sobot", "udesk", "七陌", "合合", "intsig", "旷视", "megvii",
     "商汤", "sensetime", "慧眼", "讯飞", "iflytek", "银联", "unionpay",
     "荣耀推送", "hihonor",
+    "易道博识", "exocr", "梆梆", "everisk", "mpaas",
 )
 _SDK_FUNC_WORDS = (
     "推送", "统计", "定位", "地图", "崩溃", "风控", "埋点", "广告",

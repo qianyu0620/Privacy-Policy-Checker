@@ -53,6 +53,8 @@ _PRIVACY_IN_URL = re.compile(rb"privac|yinsi|personal[-_]?info", re.I)
 
 _CHUNK = 4 * 1024 * 1024
 _OVERLAP = 512
+_MAX_SO_POLICY_FILE = 2 * 1024 * 1024
+_MAX_SO_POLICY_TOTAL = 4 * 1024 * 1024
 
 
 class _Acc:
@@ -231,21 +233,30 @@ def scan_zip(zf: zipfile.ZipFile, max_bytes: int = 64 * 1024 * 1024) -> Dict[str
     acc = _Acc()
     actual_scanned: List[str] = []
     budget = max_bytes
+    so_budget = min(max_bytes, _MAX_SO_POLICY_TOTAL)
     for name in targets:
-        if budget <= 0:
-            break
+        is_so = name.lower().endswith(".so")
         try:
             info = zf.getinfo(name)
         except KeyError:
             continue
+        if is_so:
+            if so_budget <= 0 or info.file_size <= 0 or info.file_size > _MAX_SO_POLICY_FILE:
+                continue
+        elif budget <= 0:
+            continue
         try:
             with zf.open(info) as f:
                 actual_scanned.append(name)
-                while budget > 0:
-                    b = f.read(min(_CHUNK, budget))
+                while (so_budget if is_so else budget) > 0:
+                    cur = so_budget if is_so else budget
+                    b = f.read(min(_CHUNK, cur))
                     if not b:
                         break
-                    budget -= len(b)
+                    if is_so:
+                        so_budget -= len(b)
+                    else:
+                        budget -= len(b)
                     acc.feed(b)
         except ZIP_ERRORS:
             pass
@@ -267,4 +278,4 @@ def scan_bytes(data: bytes, max_bytes: int = 64 * 1024 * 1024) -> Dict[str, obje
     return dict(scan_chunks(_gen()), scanned=["<bytes>"], skipped="")
 
 
-__all__ = ["scan_chunks", "scan_zip", "scan_bytes"]
+__all__ = ["scan_chunks", "scan_zip", "scan_bytes", "_MAX_SO_POLICY_FILE", "_MAX_SO_POLICY_TOTAL"]

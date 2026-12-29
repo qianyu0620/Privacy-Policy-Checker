@@ -950,7 +950,7 @@
       ],
       "packages": [
         "com.google.firebase",
-        "com.google.android.gms"
+        "com.google.android.gms.gcm"
       ],
       "classes": [
         "com.google.firebase.messaging.FirebaseMessagingService",
@@ -3012,7 +3012,8 @@
       "assets": [],
       "so": [
         "libwebviewuc.so",
-        "libu4script.so"
+        "libu4script.so",
+        "libwebviewcore_*_uc.so"
       ],
       "collects": [
         "设备信息（IMEI/Android ID）",
@@ -3590,7 +3591,10 @@
       ],
       "assets": [],
       "so": [
-        "libmsc.so"
+        "libmsc.so",
+        "liblocal_ivw.so",
+        "libvad_jni.so",
+        "libwvad.so"
       ],
       "collects": [
         "麦克风音频（语音识别）",
@@ -4738,9 +4742,15 @@
         "com.mpaas.MPLogger"
       ],
       "assets": [
-        "mpaas.properties"
+        "mpaas.properties",
+        "mpaas_baseline.config",
+        "mpaas_netconfig.properties"
       ],
-      "so": [],
+      "so": [
+        "libmpaascpu.so",
+        "libmpaas_crypto.so",
+        "libantssm.so"
+      ],
       "collects": [
         "设备信息",
         "网络状态",
@@ -5554,7 +5564,9 @@
       "classes": [
         "com.baidu.ocr.sdk.OCR"
       ],
-      "assets": [],
+      "assets": [
+        "idl_license_ocr"
+      ],
       "so": [],
       "frameworks": [
         "AipOcrSdk"
@@ -5881,7 +5893,10 @@
       ],
       "so": [
         "libsgmain.so",
-        "libsgsecuritybody.so"
+        "libsgsecuritybody.so",
+        "libsgmisc.so",
+        "libsgnocaptcha.so",
+        "libsgmiddletier.so"
       ],
       "frameworks": [
         "SecurityGuardSDK"
@@ -5901,6 +5916,209 @@
       ],
       "sdkType": "第三方SDK",
       "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.bangcle.everisk",
+      "name": "梆梆安全威胁感知 / 风控 SDK（Everisk）",
+      "vendor": "北京梆梆安全科技有限公司",
+      "category": "风控安全",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.bangcle.everisk",
+        "com.coralline.sea"
+      ],
+      "classes": [
+        "com.bangcle.everisk.Agent"
+      ],
+      "assets": [
+        "RiskStub.dex",
+        "fake_bs.dat"
+      ],
+      "so": [
+        "libRiskStub.so"
+      ],
+      "frameworks": [],
+      "collects": [
+        "设备信息（IMEI/IMSI/MAC/Android ID/序列号）",
+        "设备指纹与运行环境信息（Root/模拟器/Hook检测）",
+        "应用安装列表与运行进程",
+        "位置信息（GPS/基站/伪基站特征）",
+        "网络状态"
+      ],
+      "permissions": [
+        "android.permission.READ_PHONE_STATE",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_WIFI_STATE"
+      ],
+      "purposes": [
+        "终端威胁感知",
+        "设备指纹与反欺诈风控"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "常见于加壳金融与政务应用，即使主 DEX 被加固，辅助 DEX RiskStub.dex 仍可能暴露采集链路。",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.baidu.idl.face",
+      "name": "百度大脑人脸实名认证 / 活体检测 SDK（IDL Face）",
+      "vendor": "北京百度网讯科技有限公司",
+      "category": "风控安全",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.baidu.idl.face",
+        "com.baidu.aip.face"
+      ],
+      "classes": [
+        "com.baidu.idl.face.platform.FaceSDKManager"
+      ],
+      "assets": [
+        "idl-license.face-android",
+        "idl-license-2.face-android",
+        "facedetect.binary"
+      ],
+      "so": [
+        "libbdface_sdk.so"
+      ],
+      "frameworks": [
+        "IDLFaceSDK"
+      ],
+      "iosClasses": [
+        "IDLFaceDetectionManager",
+        "IDLFaceLivenessManager"
+      ],
+      "collects": [
+        "人脸生物识别信息",
+        "活体检测图像/视频帧",
+        "摄像头画面",
+        "设备基础信息"
+      ],
+      "permissions": [
+        "android.permission.CAMERA"
+      ],
+      "purposes": [
+        "人脸核身",
+        "活体检测与实人认证"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "涉及敏感人脸生物特征，需取得单独同意并明确告知处理目的、保存期限与删除方式。",
+      "confidence": 0.92
+    },
+    {
+      "id": "com.exocr.exidcard",
+      "name": "易道博识证件/银行卡 OCR 识别 SDK（ExOCR）",
+      "vendor": "北京易道博识科技有限公司",
+      "category": "其他",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "exocr.exidcard",
+        "exocr.bankcard",
+        "com.exocr"
+      ],
+      "classes": [
+        "exocr.exidcard.EXIDCardResult"
+      ],
+      "assets": [
+        "zocr0.lib"
+      ],
+      "so": [
+        "libexidcard.so",
+        "libexbankcard.so"
+      ],
+      "frameworks": [
+        "ExCardSDK"
+      ],
+      "collects": [
+        "摄像头画面",
+        "拍摄/扫描的身份证与银行卡图像及识别文字信息"
+      ],
+      "permissions": [
+        "android.permission.CAMERA"
+      ],
+      "purposes": [
+        "身份证与银行卡 OCR 识别"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "常见于金融、支付、开户类应用，需确认离线本地识别或云端上传并明示告知。",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.alipay.pushsdk",
+      "name": "蚂蚁 mPaaS 消息推送 SDK（MPS）",
+      "vendor": "蚂蚁集团",
+      "category": "推送通知",
+      "platforms": [
+        "android"
+      ],
+      "packages": [
+        "com.alipay.pushsdk",
+        "alipay.yunpushcore"
+      ],
+      "classes": [
+        "com.alipay.pushsdk.AliPushInterface",
+        "com.alipay.pushsdk.thirdparty.MPaaSNcActivity"
+      ],
+      "assets": [],
+      "so": [],
+      "frameworks": [],
+      "collects": [
+        "设备信息（Android ID/UTDID/机型）",
+        "推送 token",
+        "网络状态"
+      ],
+      "permissions": [
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.POST_NOTIFICATIONS"
+      ],
+      "purposes": [
+        "消息推送"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "蚂蚁 mPaaS 移动开发平台的推送子组件。",
+      "confidence": 0.9
+    },
+    {
+      "id": "tv.danmaku.ijk.media",
+      "name": "ijkplayer 音视频播放器（开源组件）",
+      "vendor": "Bilibili（开源）",
+      "category": "其他",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "tv.danmaku.ijk.media"
+      ],
+      "classes": [
+        "tv.danmaku.ijk.media.player.IjkMediaPlayer"
+      ],
+      "assets": [],
+      "so": [
+        "libijkplayer.so",
+        "libijksdl.so",
+        "libijkffmpeg.so"
+      ],
+      "frameworks": [
+        "IJKMediaFramework"
+      ],
+      "collects": [
+        "本身不采集（音视频解码与播放组件）"
+      ],
+      "permissions": [],
+      "purposes": [
+        "音视频播放"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "开源播放器底层组件，本身不直接采集个人信息。",
       "confidence": 0.9
     }
   ]

@@ -1386,6 +1386,66 @@
         "5.8.7.1"
       ],
       "note": ""
+    },
+    {
+      "permission": "android.permission.READ_PRIVILEGED_PHONE_STATE",
+      "label": "读取特权电话状态",
+      "group": "PHONE",
+      "dangerous": false,
+      "special": true,
+      "infoTypes": [
+        "IMEI / MEID / IMSI 硬件级持久设备标识符",
+        "SIM 卡 ICCID 序列号"
+      ],
+      "personalInfoCategory": "设备信息",
+      "ruleNos": [
+        "5.7.3.1",
+        "5.4.1.1"
+      ],
+      "note": "signature|privileged 系统特权权限，常见于定制 POS 机/行业终端或违规越权声明"
+    },
+    {
+      "permission": "android.permission.READ_SETTINGS",
+      "label": "读取系统设置",
+      "group": "NONE",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "系统设置与桌面快捷配置项"
+      ],
+      "personalInfoCategory": "其他",
+      "ruleNos": [
+        "5.7.3.1"
+      ],
+      "note": ""
+    },
+    {
+      "permission": "android.permission.REORDER_TASKS",
+      "label": "调整运行任务顺序",
+      "group": "NONE",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "调整应用前后台任务栈顺序"
+      ],
+      "personalInfoCategory": "其他",
+      "ruleNos": [
+        "5.4.1.1"
+      ],
+      "note": "可将后台任务切至前台，需核实是否存在强制弹窗或界面干扰"
+    },
+    {
+      "permission": "android.permission.FLASHLIGHT",
+      "label": "控制闪光灯",
+      "group": "NONE",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "无（仅扫码/拍摄补光控制）"
+      ],
+      "personalInfoCategory": "其他",
+      "ruleNos": [],
+      "note": "仅补光控制，不直接采集个人信息"
     }
   ]
 }

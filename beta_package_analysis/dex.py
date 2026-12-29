@@ -47,6 +47,8 @@ def _record_match(m, counts: Dict[str, int], seg_len: int, keep_noise: bool,
                   max_seg_len: int = 5) -> None:
     desc = m.group(1).decode("ascii", "replace")
     parts = desc.split("/")
+    if parts and len(parts[0]) >= 3 and parts[0][0] == "L" and parts[0][1:].islower():
+        parts[0] = parts[0][1:]
     base_prefix = "/".join(parts[:seg_len])
     if not keep_noise and _is_noise(base_prefix):
         return

@@ -51,17 +51,28 @@ ANDROID_NS = "http://schemas.android.com/apk/res/android"
 # 资源映射表（RES_XML_RESOURCE_MAP）给出「属性在池里的下标 → 资源 id」，
 # 这里的表把资源 id 翻译回可读名，避免只靠字符串池里那个空名字。
 _ANDROID_ATTR_IDS = {
+    0x01010000: "theme",
+    0x01010001: "label",
+    0x01010002: "icon",
     0x01010003: "name",
     0x01010006: "permission",
     0x01010007: "readPermission",
     0x01010008: "writePermission",
+    0x01010009: "protectionLevel",
+    0x0101000B: "sharedUserId",
+    0x0101000E: "enabled",
     0x0101000F: "debuggable",
     0x01010010: "exported",
     0x01010011: "process",
+    0x01010012: "taskAffinity",
+    0x01010013: "multiprocess",
     0x01010018: "authorities",
-    0x0101001D: "enabled",
-    0x0101001E: "targetActivity",
-    0x01010020: "protectionLevel",
+    0x01010019: "syncable",
+    0x0101001A: "initOrder",
+    0x0101001B: "grantUriPermissions",
+    0x0101001D: "launchMode",
+    0x0101001E: "screenOrientation",
+    0x0101001F: "configChanges",
     0x01010024: "value",
     0x01010025: "resource",
     0x01010026: "mimeType",
@@ -71,29 +82,33 @@ _ANDROID_ATTR_IDS = {
     0x0101002A: "path",
     0x0101002B: "pathPrefix",
     0x0101002C: "pathPattern",
+    0x01010202: "targetActivity",
     0x0101020C: "minSdkVersion",
     0x0101021B: "versionCode",
     0x0101021C: "versionName",
     0x01010270: "targetSdkVersion",
     0x01010271: "maxSdkVersion",
-    0x010102B0: "allowBackup",
-    0x010102CE: "required",
-    0x0101032F: "installLocation",
-    0x01010347: "usesCleartextTraffic",
-    0x0101035A: "networkSecurityConfig",
-    0x0101036B: "extractNativeLibs",
-    0x010103FB: "usesPermissionFlags",
-    0x010104EA: "requestLegacyExternalStorage",
-    0x0101055B: "fullBackupContent",
+    0x01010280: "allowBackup",
+    0x0101028E: "required",
+    0x010102B7: "installLocation",
+    0x010102D3: "hardwareAccelerated",
+    0x0101035A: "largeHeap",
+    0x010103AF: "supportsRtl",
+    0x010104EA: "extractNativeLibs",
+    0x010104EB: "fullBackupContent",
+    0x010104EC: "usesCleartextTraffic",
+    0x01010527: "networkSecurityConfig",
+    0x0101052C: "roundIcon",
+    0x01010572: "compileSdkVersion",
+    0x01010573: "compileSdkVersionCodename",
     0x0101057A: "appComponentFactory",
-    0x01010572: "roundIcon",
-    0x01010573: "icon",
-    0x01010001: "label",
-    0x01010000: "theme",
-    0x01010002: "identifier",
-    0x01010095: "isSplitRequired",
-    0x0101021E: "sharedUserId",
-    0x010104EE: "dataExtractionRules",
+    0x01010591: "isSplitRequired",
+    0x01010599: "foregroundServiceType",
+    0x01010603: "requestLegacyExternalStorage",
+    0x01010614: "preserveLegacyExternalStorage",
+    0x0101063E: "dataExtractionRules",
+    0x01010644: "usesPermissionFlags",
+    0x0101065B: "localeConfig",
 }
 
 
@@ -110,6 +125,7 @@ class AxmlAttr:
     # 解析后的值：字符串 / 整数 / 布尔 / None（引用未解析）
     value: object = None
     type: int = TYPE_NULL
+    data: int = 0
 
     def as_text(self) -> str:
         """归一成字符串，供关键词比对与报告展示。"""
@@ -144,6 +160,17 @@ class AxmlNode:
     def value(self, name: str, default: str = "", ns: Optional[str] = ANDROID_NS) -> str:
         a = self.attr(name, ns)
         return a.as_text() if a is not None else default
+
+    def ref_or_value(self, name: str, default: str = "", ns: Optional[str] = ANDROID_NS) -> str:
+        a = self.attr(name, ns)
+        if a is None:
+            return default
+        txt = a.as_text()
+        if txt:
+            return txt
+        if a.type == TYPE_REFERENCE and a.data:
+            return "@0x%08x" % a.data
+        return default
 
     def flag(self, name: str, default: bool = False) -> bool:
         a = self.attr(name)
@@ -380,7 +407,7 @@ def _read_start_element(buf: bytes, off: int, hsize: int, csize: int,
         raw = pool.get(a_raw) if a_raw != 0xFFFFFFFF else ""
         value = _typed_value(vtype, vdata, pool)
         node.attrs.append(AxmlAttr(ns=a_ns, name=a_name, resource_id=rid,
-                                   raw=raw, value=value, type=vtype))
+                                   raw=raw, value=value, type=vtype, data=vdata))
     return node
 
 
@@ -510,7 +537,7 @@ def read_manifest(buf: bytes) -> Manifest:
             m.allow_backup = app.flag("allowBackup", True)
         if app.attr("usesCleartextTraffic") is not None:
             m.uses_cleartext = app.flag("usesCleartextTraffic", False)
-        m.network_security_config = app.value("networkSecurityConfig")
+        m.network_security_config = app.ref_or_value("networkSecurityConfig")
         raw_app_name = _coerce_str(app.value("name")).strip()
         if raw_app_name.startswith(".") and m.package:
             raw_app_name = m.package + raw_app_name

@@ -24,6 +24,7 @@ SDK，政策里完全没提这个名字，那 5.1.3.3（未告知所集成第三
 """
 from __future__ import annotations
 
+import fnmatch
 import json
 import re
 from pathlib import Path
@@ -64,6 +65,7 @@ SDK_CATEGORY_RULES: Dict[str, List[str]] = {
 # 这里的短语全部取自 sdk_fingerprints.json 的实际取值，是受控词表，不是自然语言。
 COLLECT_RULES: List[tuple] = [
     ("设备信息", ["5.2.1.4", "5.2.1.6", "5.7.3.1"]),
+    ("设备指纹", ["5.7.3.1"]),
     ("应用安装列表", ["5.2.1.4", "5.7.2.1"]),
     ("位置信息", ["5.7.7.1"]),
     ("摄像头", ["5.7.9.1"]),
@@ -87,6 +89,8 @@ COLLECT_RULES: List[tuple] = [
     ("浏览与交易行为", ["5.7.13.1"]),
     ("交易", ["5.7.13.1"]),
 ]
+
+_NON_BIOMETRIC_FP_RE = re.compile(r"(?:设备|硬件|浏览器|音频|声纹|canvas)\s*指纹", re.I)
 
 # Manifest 里的危险信号 → 规则 + 说明
 MANIFEST_SIGNALS: List[tuple] = [
@@ -800,11 +804,13 @@ def _sdk_evidence(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
         if not _is_collecting_sdk(sdk):
             continue
         collects = [c for c in (sdk.get("collects") or []) if c]
+        sanitized_collects = [_NON_BIOMETRIC_FP_RE.sub("设备标识", c) for c in collects]
         name = sdk.get("name") or sdk.get("id")
         rules = list(SDK_DISCLOSURE_RULES)
         rules += SDK_CATEGORY_RULES.get(sdk.get("category") or "", [])
         for token, hit_rules in COLLECT_RULES:
-            if any(token in c for c in collects):
+            hay = sanitized_collects if token == "指纹" else collects
+            if any(token in c for c in hay):
                 rules += hit_rules
         for r in dict.fromkeys(rules):
             out.append(_ev(
@@ -817,6 +823,20 @@ def _sdk_evidence(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
                 "需实测", "high", source=sdk.get("id") or name,
             ))
     return out
+
+
+def _so_match(so_name: str, key: str) -> bool:
+    if not so_name or not key:
+        return False
+    if so_name == key:
+        return True
+    if "*" in key:
+        return fnmatch.fnmatchcase(so_name, key)
+    if key.endswith(".so") and so_name.endswith(".so"):
+        stem = key[:-3]
+        if len(stem) >= 6 and so_name.startswith((stem + "-", stem + "_", stem + "so-", stem + "so_")):
+            return True
+    return False
 
 
 def _seg_match(hay: str, key: str) -> bool:
@@ -924,7 +944,7 @@ def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
         elif kind == "ohpm":
             hit = (key in ohpm_names)
         else:  # so
-            hit = any(n == key for n in so_names)
+            hit = any(_so_match(n, key) for n in so_names)
         if hit:
             found[sdk.get("id") or key] = sdk
     return list(found.values())

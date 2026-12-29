@@ -151,7 +151,14 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
         from .dex import _CHUNK as _DEX_CHUNK, _OVERLAP as _DEX_OVERLAP, _TYPE_DESC, _record_match, packages_from_counts
         from .dex_graph import analyze_dex_bytes, extract_autostart_signals, merge_dex_graph_results
         from .features import _UNIAPP_API_TOKENS
-        from .policy_scan import _Acc as PolicyAcc, _TEXTY, _looks_binary_entry, finalize_policy_acc
+        from .policy_scan import (
+            _Acc as PolicyAcc,
+            _MAX_SO_POLICY_FILE,
+            _MAX_SO_POLICY_TOTAL,
+            _TEXTY,
+            _looks_binary_entry,
+            finalize_policy_acc,
+        )
 
         m_dict = out.get("manifest") if isinstance(out.get("manifest"), dict) else {}
         app_cls = str(m_dict.get("applicationName") or "")
@@ -163,6 +170,7 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
 
         policy_acc = PolicyAcc()
         policy_budget = 64 * 1024 * 1024
+        so_policy_budget = _MAX_SO_POLICY_TOTAL
         policy_scanned = []
 
         api_acc = ApiAcc()
@@ -189,7 +197,12 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
                 continue
             low = name.lower()
             is_dex = low.endswith(".dex")
-            need_pol = (low.endswith(_TEXTY) or _looks_binary_entry(name)) and policy_budget > 0
+            is_so = low.endswith(".so")
+            need_pol = (
+                (0 < info.file_size <= _MAX_SO_POLICY_FILE and so_policy_budget > 0)
+                if is_so
+                else ((low.endswith(_TEXTY) or _looks_binary_entry(name)) and policy_budget > 0)
+            )
             need_uni = (
                 name.startswith("assets/apps/")
                 and name.endswith(("/www/app-service.js", "/www/app-view.js"))
@@ -294,17 +307,21 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
                             policy_scanned.append(name)
                         uni_buf = [] if need_uni else None
                         uni_read = 0
-                        while (need_pol and policy_budget > 0) or (need_uni and uni_read < uni_max_file and uni_budget > 0):
+                        while (need_pol and (so_policy_budget if is_so else policy_budget) > 0) or (need_uni and uni_read < uni_max_file and uni_budget > 0):
+                            rem_pol = (so_policy_budget if is_so else policy_budget) if need_pol else 0
                             rem_uni = min(uni_max_file - uni_read, uni_budget) if need_uni else 0
-                            to_read = min(chunk_sz, max(policy_budget if need_pol else 0, rem_uni))
+                            to_read = min(chunk_sz, max(rem_pol, rem_uni))
                             if to_read <= 0:
                                 break
                             b = fh.read(to_read)
                             if not b:
                                 break
-                            if need_pol and policy_budget > 0:
-                                ps = b if len(b) <= policy_budget else b[:policy_budget]
-                                policy_budget -= len(ps)
+                            if need_pol and rem_pol > 0:
+                                ps = b if len(b) <= rem_pol else b[:rem_pol]
+                                if is_so:
+                                    so_policy_budget -= len(ps)
+                                else:
+                                    policy_budget -= len(ps)
                                 policy_acc.feed(ps)
                             if uni_buf is not None and rem_uni > 0:
                                 us = b if len(b) <= rem_uni else b[:rem_uni]

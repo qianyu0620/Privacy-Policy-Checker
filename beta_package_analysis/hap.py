@@ -106,7 +106,14 @@ def _scan_hap_bytecode_and_policy(
 ) -> Tuple[Dict[str, Any], List[str], Dict[str, List[str]], Dict[str, Any]]:
     """单次 ZIP 解压同步完成鸿蒙字节码/rawfile（API + OHPM + 端点）与隐私政策入口扫描。"""
     from .api_scan import Acc
-    from .policy_scan import _Acc as PolicyAcc, _TEXTY, _looks_binary_entry, finalize_policy_acc
+    from .policy_scan import (
+        _Acc as PolicyAcc,
+        _MAX_SO_POLICY_FILE,
+        _MAX_SO_POLICY_TOTAL,
+        _TEXTY,
+        _looks_binary_entry,
+        finalize_policy_acc,
+    )
 
     acc = Acc(markers=HARMONY_MARKERS)
     policy_acc = PolicyAcc()
@@ -116,13 +123,20 @@ def _scan_hap_bytecode_and_policy(
     ep_parts: List[Dict[str, List[str]]] = []
     budget = _MAX_ABC_BYTES
     policy_budget = policy_max_bytes
+    so_policy_budget = min(policy_max_bytes, _MAX_SO_POLICY_TOTAL)
 
     for info in infos:
         fn = info.filename
         if fn.endswith("/") or info.file_size <= 0:
             continue
+        low = fn.lower()
+        is_so = low.endswith(".so")
         need_abc = (fn.endswith(".abc") or fn.startswith("resources/rawfile/")) and budget > 0
-        need_pol = (fn.lower().endswith(_TEXTY) or _looks_binary_entry(fn)) and policy_budget > 0
+        need_pol = (
+            (0 < info.file_size <= _MAX_SO_POLICY_FILE and so_policy_budget > 0)
+            if is_so
+            else ((low.endswith(_TEXTY) or _looks_binary_entry(fn)) and policy_budget > 0)
+        )
         if not need_abc and not need_pol:
             continue
         try:
@@ -132,10 +146,11 @@ def _scan_hap_bytecode_and_policy(
                 if need_pol:
                     policy_scanned.append(fn)
                 carry = b""
-                while (need_abc and budget > 0) or (need_pol and policy_budget > 0):
+                while (need_abc and budget > 0) or (need_pol and (so_policy_budget if is_so else policy_budget) > 0):
+                    rem_pol = (so_policy_budget if is_so else policy_budget) if need_pol else 0
                     read_sz = min(
                         _CHUNK,
-                        max(budget if need_abc else 0, policy_budget if need_pol else 0),
+                        max(budget if need_abc else 0, rem_pol),
                     )
                     if read_sz <= 0:
                         break
@@ -158,9 +173,12 @@ def _scan_hap_bytecode_and_policy(
                         if b"http://" in blob or b"https://" in blob:
                             ep_parts.append(endpoints_mod.extract_endpoints([blob]))
                         carry = blob[-128:]
-                    if need_pol and policy_budget > 0:
-                        psub = chunk if len(chunk) <= policy_budget else chunk[:policy_budget]
-                        policy_budget -= len(psub)
+                    if need_pol and rem_pol > 0:
+                        psub = chunk if len(chunk) <= rem_pol else chunk[:rem_pol]
+                        if is_so:
+                            so_policy_budget -= len(psub)
+                        else:
+                            policy_budget -= len(psub)
                         policy_acc.feed(psub)
         except ZIP_ERRORS:
             continue

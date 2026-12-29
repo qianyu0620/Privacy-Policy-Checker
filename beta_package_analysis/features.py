@@ -27,7 +27,7 @@ _PACKER_SIGNS: List[Tuple[str, Tuple[str, ...], Tuple[str, ...], Tuple[str, ...]
     ("爱加密", ("s.h.e.l.l.S", "com.ijiami", "com.shell.SuperApplication"), ("libexec.so", "libexecmain.so"), ("ijiami.dat", "ijiami.ajm"), ("com.ijiami",)),
     ("百度应用加固", ("com.baidu.protect",), ("libbaiduprotect.so",), (), ("com.baidu.protect",)),
     ("网易易盾加固", ("com.netease.nis.wrapper",), ("libnesec.so",), (), ()),
-    ("阿里聚安全", ("com.ali.mobisecenhance",), ("libmobisec.so", "libsgmain.so"), (), ()),
+    ("阿里聚安全", ("com.ali.mobisecenhance",), ("libmobisec.so", "libzumain.so"), (), ()),
     ("顶象加固", ("com.dx.mobile",), ("libdxbase.so",), (), ()),
 ]
 
@@ -116,7 +116,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
     {
         "id": "push_autostart",
         "name": "消息推送与后台关联唤醒",
-        "sdkIds": ("cn.jpush", "com.igexin", "com.umeng.push", "com.tencent.tpush", "com.coloros.mcs", "com.vivo.push", "com.xiaomi.push", "com.huawei.hms", "com.meizu.push", "com.alibaba.push", "com.hihonor.push", "com.google.firebase"),
+        "sdkIds": ("cn.jpush", "com.igexin", "com.umeng.push", "com.tencent.tpush", "com.coloros.mcs", "com.vivo.push", "com.xiaomi.push", "com.huawei.hms", "com.meizu.push", "com.alibaba.push", "com.hihonor.push", "com.google.firebase", "com.alipay.pushsdk"),
         "sdkCats": ("推送通知",),
         "perms": ("RECEIVE_BOOT_COMPLETED", "SCHEDULE_EXACT_ALARM", "USE_EXACT_ALARM", "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS", "POST_NOTIFICATIONS"),
         "apis": ("JPushInterface", "JPUSHService", "GeTuiSdk", "PushManager", "PushAgent", "XGPushManager", "MiPushClient", "HeytapPushManager", "startForegroundService", "setExactAndAllowWhileIdle", "jpush_flutter"),
@@ -155,7 +155,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
     {
         "id": "device_id_antifraud",
         "name": "设备标识（OAID/指纹）与反欺诈风控",
-        "sdkIds": ("com.bun.miitmdid", "com.gzuliyujiang.oaid", "com.alibaba.utdid", "com.tongdun", "com.geetest", "com.ishumei", "com.dingxiang", "com.tencent.captcha", "com.netease.nis", "com.shuzilm", "com.zx.sdk", "com.alibaba.wireless.security"),
+        "sdkIds": ("com.bun.miitmdid", "com.gzuliyujiang.oaid", "com.alibaba.utdid", "com.tongdun", "com.geetest", "com.ishumei", "com.dingxiang", "com.tencent.captcha", "com.netease.nis", "com.shuzilm", "com.zx.sdk", "com.alibaba.wireless.security", "com.bangcle.everisk"),
         "sdkCats": ("风控安全",),
         "perms": ("READ_PHONE_STATE", "APP_TRACKING_CONSENT"),
         "apis": ("getDeviceId", "getImei", "getMeid", "getSubscriberId", "getMacAddress", "getSerial", "getOAID", "ANDROID_ID", "MdidSdkHelper", "AdvertisingIdClient", "IdentifierManager", "UTDevice", "SmAntiFraud", "FMAgent", "FMDeviceManager", "DXRisk", "MediaDrm", "SystemProperties", "ZXManager", "/sys/class/net/wlan0/address", "identifierForVendor", "advertisingIdentifier", "ASIdentifierManager", "SecItemCopyMatching", "plus.device", "dev.fluttercommunity.plus/device_info", "@ohos.identifier.oaid", "deviceInfo.ODID"),
@@ -168,7 +168,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
     {
         "id": "biometric_kyc",
         "name": "实人认证与生物识别核身",
-        "sdkIds": ("com.megvii", "com.sensetime", "com.tencent.youtu", "com.alibaba.security", "com.tencent.wbcloud"),
+        "sdkIds": ("com.megvii", "com.sensetime", "com.tencent.youtu", "com.alibaba.security", "com.tencent.wbcloud", "com.baidu.idl.face"),
         "sdkCats": (),
         "perms": ("USE_BIOMETRIC", "USE_FINGERPRINT", "BODY_SENSORS"),
         "apis": ("BiometricPrompt", "FaceID", "LAContext", "WbCloudFaceVerifySdk", "WBFaceVerifyCustomerService", "ZIMFacade", "wx.startFacialRecognitionVerify", "wx.startFacialRecognitionVerifyAndUploadVideo", "wx.startSoterAuthentication"),
@@ -181,7 +181,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
     {
         "id": "media_av_voice",
         "name": "扫码拍摄、音视频通话与语音识别",
-        "sdkIds": ("com.tencent.trtc", "io.agora", "im.zego", "com.aliyun.player", "com.ksyun", "com.alibaba.livecloud", "com.iflytek", "com.baidu.speech", "com.ezviz", "com.lechange"),
+        "sdkIds": ("com.tencent.trtc", "io.agora", "im.zego", "com.aliyun.player", "com.ksyun", "com.alibaba.livecloud", "com.iflytek", "com.baidu.speech", "com.ezviz", "com.lechange", "tv.danmaku.ijk.media"),
         "sdkCats": ("音视频", "直播"),
         "perms": ("CAMERA", "RECORD_AUDIO"),
         "apis": ("openCamera", "takePicture", "MediaRecorder", "AVCaptureDevice", "AVAudioRecorder", "wx.createCameraContext", "wx.scanCode", "wx.getRecorderManager", "uni.scanCode"),
@@ -259,7 +259,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
     {
         "id": "ocr_identity",
         "name": "证件/银行卡/图像 OCR 识别",
-        "sdkIds": ("com.intsig.ocr", "com.baidu.ocr", "com.tencent.ocr"),
+        "sdkIds": ("com.intsig.ocr", "com.baidu.ocr", "com.tencent.ocr", "com.exocr.exidcard"),
         "sdkCats": (),
         "perms": (),
         "apis": (),
@@ -270,6 +270,16 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
         "crossCheck": True,
     },
 ]
+
+_AD_API_TOKENS = frozenset({
+    "TTAdSdk",
+    "GDTAdSdk",
+    "KsAdSDK",
+    "ATSDK",
+    "BUAdSDKManager",
+    "GDTSDKConfig",
+    "KSAdSDKManager",
+})
 
 _SHAKE_SENSOR_TOKENS = frozenset({
     "getDefaultSensor",
@@ -341,10 +351,15 @@ def detect_packer_and_frameworks(pkg: Dict[str, Any], platform: str = "android",
 
     packers: List[str] = []
     if platform in ("android", "app", ""):
+        from .judge import _so_match
+
         for pname, app_toks, so_toks, asset_toks, p_sdk_ids in _PACKER_SIGNS:
             hit = (
                 any(tok in app_name for tok in app_toks)
-                or any(tok.lower() in sn for tok in so_toks for sn in so_names)
+                or any(
+                    _so_match(sn, tok.lower()) if tok.lower().endswith(".so") else (tok.lower() in sn)
+                    for tok in so_toks for sn in so_names
+                )
                 or any(tok.lower() in a for tok in asset_toks for a in assets)
                 or any(sid in sdk_ids for sid in p_sdk_ids)
             )
@@ -456,6 +471,15 @@ def extract_business_features(pkg: Dict[str, Any], platform: str = "android",
         if not (hit_sdks or hit_perms or hit_apis or hit_usage):
             continue
 
+        if fdef["id"] == "ads_shake":
+            has_ad_signal = (
+                bool(hit_sdks)
+                or bool(api_tokens & _AD_API_TOKENS)
+                or ("NSUserTrackingUsageDescription" in hit_usage)
+            )
+            if not has_ad_signal:
+                continue
+
         item: Dict[str, Any] = {
             "id": fdef["id"],
             "name": fdef["name"],
@@ -467,9 +491,8 @@ def extract_business_features(pkg: Dict[str, Any], platform: str = "android",
             "crossCheck": bool(fdef["crossCheck"]),
         }
         if fdef["id"] == "ads_shake":
-            has_ad_sdk = bool(hit_sdks)
             has_sensor = bool(api_tokens & _SHAKE_SENSOR_TOKENS) or ("NSMotionUsageDescription" in hit_usage)
-            item["hasShakeSignal"] = bool(has_ad_sdk and has_sensor)
+            item["hasShakeSignal"] = bool(has_ad_signal and has_sensor)
         parts = []
         if hit_sdks:
             parts.append("SDK：" + "、".join(hit_sdks[:3]))
