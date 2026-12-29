@@ -2,38 +2,46 @@
 
 > 公众号、服务号、支付宝生活号、小程序、鸿蒙元服务与 APP 的隐私政策文本检测、现场复核与模板化报告导出。
 
-[![Version](https://img.shields.io/badge/version-2.0.3--beta-1f2937.svg)](https://github.com/qianyu0620/Privacy-Policy-Checker/releases)
+[![Version](https://img.shields.io/badge/version-2.7.0-0071e3.svg)](https://github.com/qianyu0620/Privacy-Policy-Checker/releases)
 [![Python](https://img.shields.io/badge/python-3.8%2B-3776ab.svg)](https://www.python.org/)
-[![License](https://img.shields.io/badge/license-see%20PRIVACY.md-6b7280.svg)](PRIVACY.md)
+[![License](https://img.shields.io/badge/license-MIT-6b7280.svg)](LICENSE)
 
 ## 这是什么
 
 把一份隐私政策导入工作台，工具按对应平台的检测清单逐项分析，输出：
 
-- **符合 / 不符合 / 待核实 / 不适用** 四态结论；
-- 政策原文证据、完整自然段或所属章节；
+- **符合 / 不符合 / 待核实 / 不适用** 四态结论与 7 平台规则口径（97 / 182 / 184 项）；
+- 政策原文证据、完整自然段或所属章节，以及政策内含 **SDK / 应用链接主动核验**；
 - 每个需要人工操作的检测项：操作入口、步骤、判定要点和留证位置；
-- 测试过程与整改建议的手工编辑；
-- 测试过程、整改建议的截图粘贴或上传；
+- 测试过程、整改建议的手工编辑及 PNG/JPEG 截图粘贴/上传；
+- **Apple HIG 浅色/深色双主题**、**输入内容与选项实时本地保存/刷新自动恢复**、**GitHub 新版本自动检查提醒**；
+- **深度静态安装包解析**（可选 Beta：APK / IPA / 鸿蒙 HAP / WXAPKG，四通道静态破壳穿透、600 MiB 零拷贝流式内存、国内主流 SDK 合规门禁、调用链回溯与 Word/Excel 静态附录）；
 - 与现有模板结构对齐的 Word 报告和 Excel 汇总表。
 
 抓包、页面操作、权限弹窗、历史信息和真实功能验证仍由检测人员完成。工具不会把“待核实”伪装成“符合”。
 
+## 核心交互与快捷体验
+
+- **实时本地保存与自动恢复**：填写项目信息、报告 2.1 表元信息、SDK 清单、小程序 AppID、政策正文以及切换平台/口径/模型/开关选项时，自动按 `150~200ms` 防抖实时缓存至浏览器 `localStorage`（不含 API Key）；页面刷新或误关浏览器重开后自动恢复（若关联服务端项目则优先加载完整磁盘项目并叠加本地较新的未保存草稿）。点击「新建项目」会干净清空本地草稿并重置默认口径，不会误复活旧数据。
+- **高效研判交互**：顶部 7 格 KPI 指标卡支持一键点击筛选并与分段 Tab 双向联动高亮；政策输入区实时显示字数并支持一键清空；搜索框支持一键清除；检测项列表支持「展开全部 / 收起全部」（大列表按前 30 项保护性能）；右下角提供悬浮返回顶部按钮；分析与包解析均支持 NDJSON 实时进度条与中途取消。
+- **快捷键**：`⌘K` / `Ctrl+K`（有结果时聚焦搜索框，否则打开项目库）、`⌘Enter` / `Ctrl+Enter`（开始检测）、`Esc`（在搜索框有内容时清空搜索，否则关闭项目库抽屉）。
+- **GitHub 新版本自动提醒**：启动时异步只读检查 `api.github.com` / `raw.githubusercontent.com`（结果本地缓存 6 小时，离线/限流平滑降级，不发送任何用户数据）；检测到新版本时在顶部标题旁显示胶囊标签与横幅摘要，支持「忽略此版本」与页脚手动「检查更新」。如需禁用自动检查，可设置环境变量 `PRIVACY_DISABLE_UPDATE_CHECK=1`。
+
 ## 界面预览
 
-**① 工作台首页**：填检测对象、选平台口径和判定标准，导入政策。
+**① 工作台首页（Apple HIG 浅色主题）**：毛玻璃顶栏与步骤导航、大圆角卡片、胶囊拨动开关，支持实时字数统计、本地自动保存状态与拖拽上传。
 
 ![工作台首页](assets/screenshot-01-workbench-home.png)
 
-**② 检测结论**：顶部是计数汇总，下面是逐项列表；每一项都带结论、问题/建议类型、判定档位和人工操作标记。
+**② 检测结论**：顶部 7 格 KPI 指标卡可直接点击筛选，分段控制器切换状态；展开检测项即可查看政策原文依据、判定标准并直接编辑结论与建议。
 
 ![检测结论](assets/screenshot-02-workbench-results.png)
 
-**③ 需人工操作清单**：把必须你亲手抓包或实测的项单独筛出来，每项都给操作入口、步骤、判定要点和留证位置。
+**③ 需人工操作清单**：把必须亲手抓包或实测的项单独筛出，每项均给出操作入口、操作步骤、判定要点和留证位置。
 
 ![需人工操作](assets/screenshot-03-workbench-manual.png)
 
-**④ 导出报告**：可先让模型复核整改建议再导出，导出格式与模板逐格对齐。
+**④ 导出报告**：支持两步确认（先复核补全整改建议，再导出 Word 与 Excel），页脚内置手动「检查更新」入口。
 
 ![导出报告](assets/screenshot-04-workbench-export.png)
 
@@ -43,11 +51,15 @@
 |:---:|:---:|
 | ![Word 报告封面](assets/screenshot-05-report-cover.png) | ![Excel 汇总表](assets/screenshot-06-summary-table.png) |
 
-**APK 解析辅助验证**（可选 Beta 功能）：导入安装包后，权限声明、敏感 API 引用点等静态事实会逐条挂到对应检测项，AI 给出建议结论、置信度、引用事实和「怎么测 / 怎么改」，再由检测人员抓包或实测定案。静态证据只能证明「包里具备这个能力」，证明不了「运行时真这么干」。
+**⑦ 安装包深度静态解析（Beta）**：支持 APK / IPA / 鸿蒙 HAP / WXAPKG（最高 600 MiB 零拷贝流式内存），概览呈现本地化应用名、跨端架构、静态破壳穿透摘要、SDK 合规门禁与网络安全配置风险，并逐项挂接调用链静态证据。
 
 ![APK 解析辅助验证](assets/screenshot-07-apk-artifact.png)
 
-前六张截图由仓库内置的虚构示例政策生成（检测对象名「示例银行信用卡服务号」为虚构）；APK 截图由虚构演示安装包（`com.example.mobilebank`）在 Android（184 项）口径下解析生成。所有截图均不包含客户名称、真实政策正文、真实 SDK 私有链接或账号信息。
+**⑧ 深色模式、GitHub 更新提醒与项目库**：完整 True Black 深色主题，顶部版本胶囊与新版本提示横幅支持暂关/忽略，右侧毛玻璃项目库抽屉支持随时切换与新建项目。
+
+![深色模式与更新提醒](assets/screenshot-08-dark-mode-and-update.png)
+
+所有截图均由仓库内置虚构示例政策（`examples/demo_policy.txt`）与合成演示安装包（`com.example.demoapp`）及本地模拟版本缓存生成，不包含任何客户名称、真实政策正文、真实 SDK 私有链接或账号信息。
 
 ## 快速开始
 
@@ -292,6 +304,13 @@ BETA_PACKAGE_ANALYSIS_ENABLED=true python3 -m beta_package_analysis.worker
 
 | 版本 | 主要修改 |
 |---|---|
+| **v2.7.0** | **Apple HIG 工作台重做、实时本地防丢失与 GitHub 自动更新**：按 Apple HIG（macOS Sequoia / apple.com）重做浅色/深色双主题（毛玻璃顶栏/抽屉、大圆角卡片、胶囊开关、分段控制器），新增实时字数/一键清空、KPI 卡片点击筛选、搜索清除、展开/收起全部、悬浮返回顶部与 `⌘K`/`⌘Enter`/`Esc` 快捷键；新增表单与选项实时本地草稿保存及刷新/重开自动恢复（`pc-workspace-draft-v1`，兼容容量超限回退，`新建项目` 干净清空不复活）；新增 `privacy_compliance/updater.py` 与 `/api/check-update` 自动检测 GitHub 新版本（SemVer 2.0 对比、6 小时本地缓存、忽略此版本与手动检查，离线平滑降级，支持 `PRIVACY_DISABLE_UPDATE_CHECK=1` 禁用）。 |
+| **v2.6.0** | **性能与流式内存优化**：`dex_graph.py` 新增关注字段/字符串预索引、`uint16 memoryview` 零分配字节码扫描、内联 ULEB128 与 `O(1)` 合规门禁查表（超大 22~33 DEX APK 端到端提速约 1.19×~1.29×，结果 100% 零差异）；`api.py` 新增 `_MemViewReader` 配合 `server.py` `readinto` 预分配与 `release_raw` 释放，消除 450~600 MiB 上传双倍内存峰值；WebUI `paintBetaResult` 补齐本地化应用名、包体积、跨端架构、静态破壳穿透、SDK 合规门禁与网络安全配置展示。 |
+| **v2.5.x** | **四通道静态破壳穿透与超大包适配**：新增 `beta_package_analysis/pierce.py`（ARSC 字符串与 `@0x` 引用解析、Manifest `<meta-data>` SDK 还原、伪装/嵌套 DEX 与加固 SO JNI 切片提取）；全链路支持 600 MiB 超大安装包与磁盘流式读取；扩充 SDK 指纹至 191 个、权限映射 119 项；修复 ARSC `headerSize=284` / `FLAG_WEAK` / `FLAG_COMPACT`、端点清洗、模板 URL 过滤、同名重载调用链去重、`V1MMWX` 解密与 Fat Mach-O 大小端兼容等多轮审计缺陷。 |
+| **v2.4.x** | 单次 ZIP 解压流式多路复用与 C 层紧凑多模式扫描加速；支持 `network_security_config.xml` 明文流量与用户证书信任解析、Flutter 快照与插件通道识别；抑制 `dex_graph` 误报并强化真实加固包 Manifest SDK 还原。 |
+| **v2.3.0** | 新增 HarmonyOS NEXT `.hap` / `.hsp` 只读解析（Stage/FA 模型、敏感权限与 `reason` 核查、`.abc` 敏感 Kit API）；补强摇一摇传感器、隐蔽绕过对抗规则与六大国内 SDK 合规前置门禁。 |
+| **v2.2.0** | 扩展国内主流 SDK（高德/百度/腾讯定位、OAID/风控、统计/崩溃/推送/广告、三大运营商一键登录等）深度 API 提取、合规前置门禁检查与业务功能画像。 |
+| **v2.1.0** | 深度静态分析与报告附录闭环：新增 `dex_graph.py` 1~2 层敏感调用链回溯、自启动/关联启动线索提取、网络端点提取与导出 Word/Excel 静态核查附录。 |
 | **v2.0.4-beta** | 阶段 2（P1）AI 研判稳定性与实时流式进度升级：`DeepSeekClient` 新增 `429`/`5xx`/瞬时网络异常指数退避与 `Retry-After` 自适应限速、`<think>` 思考块剥离、推理模型 `max_completion_tokens` 与并发上限适配、Token 与耗时统计；打通 `privacy_cli.py`、`webui/server.py` 与 `index.js` 的 NDJSON 实时进度流及中途取消（含断连终止子进程）；前端新增分析/包解析实时进度条与取消按钮、修复跨项目防抖存档竞态；新增 `scripts/benchmark_ai.py` 基准脚本。 |
 | **v2.0.3-beta** | 新增政策内含 SDK/应用链接主动核验：解析 docx 超链接（含表格单元格）与 PDF 链接注解；`fetch.py` 增加每跳重定向公网校验与 gzip/deflate/gb18030 解码；新增 `privacy_compliance/links.py` 并发探测可达性、区分 401/403/429 与 JS 空壳页（不误判死链）、提取对端隐私政策/SDK 清单摘要并比对上下文高敏类别披露线索；接入政策侧/包侧 AI 研判、`/api/probe-links` 与结果页链接核验面板。 |
 | **v2.0.2-beta** | 修复包侧 AI 交叉核对 6,000 字硬截断盲区（改为按本批检测项动态召回完整章节与自然段）；修复政策侧 AI 原文摘录与过程说明中途断句；补齐 `package.json` 打包白名单（纳入 `beta_package_analysis/` 与 `PRIVACY.md`）、DSH 面板 `/ui/chrome.js` 路由及版本号单源读取；新增 `scripts/sync_runtime.py` 单源化软链垫片与 macOS 双击 `启动工作台.command`；重截并替换 Android 184 项口径的 APK 预览图。 |

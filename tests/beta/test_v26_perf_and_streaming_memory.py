@@ -347,6 +347,13 @@ class V26PerfAndStreamingMemoryTests(unittest.TestCase):
         self.assertEqual(api.parse_bytes(ipa_ba, "zc.ipa")["format"], "ipa")
         ipa_ba.clear()
 
+        # Corrupt Flutter NOTICES.Z should degrade cleanly without raising TypeError from nested ZIP_ERRORS
+        corrupt_flutter = io.BytesIO()
+        with zipfile.ZipFile(corrupt_flutter, "w") as zf:
+            zf.writestr("AndroidManifest.xml", _build_axml_with_meta("com.demo.flt", "com.demo.flt.App"))
+            zf.writestr("assets/flutter_assets/NOTICES.Z", b"not-valid-gzip")
+        self.assertEqual(api.parse_bytes(corrupt_flutter.getvalue(), "flt.apk")["format"], "apk")
+
         # HAP via bytearray
         hap_buf = io.BytesIO()
         with zipfile.ZipFile(hap_buf, "w") as zf:

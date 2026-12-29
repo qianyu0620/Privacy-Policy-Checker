@@ -487,7 +487,7 @@ def _parse_apk_zf(zf: zipfile.ZipFile, total_size: int) -> Dict[str, Any]:
                                 if ch:
                                     extra_flutter_channels.add(ch)
                                 break
-                except (ZIP_ERRORS, zlib.error):
+                except (*ZIP_ERRORS, zlib.error):
                     pass
             elif is_dex:
                 need_api = api_budget > 0
