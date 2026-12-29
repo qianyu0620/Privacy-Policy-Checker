@@ -2,7 +2,7 @@
 
 > 公众号、服务号、支付宝生活号、小程序、鸿蒙元服务与 APP 的隐私政策文本检测、现场复核与模板化报告导出。
 
-[![Version](https://img.shields.io/badge/version-2.7.0-0071e3.svg)](https://github.com/qianyu0620/Privacy-Policy-Checker/releases)
+[![Version](https://img.shields.io/badge/version-2.7.1-0071e3.svg)](https://github.com/qianyu0620/Privacy-Policy-Checker/releases)
 [![Python](https://img.shields.io/badge/python-3.8%2B-3776ab.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-6b7280.svg)](LICENSE)
 
@@ -25,6 +25,7 @@
 - **实时本地保存与自动恢复**：填写项目信息、报告 2.1 表元信息、SDK 清单、小程序 AppID、政策正文以及切换平台/口径/模型/开关选项时，自动按 `150~200ms` 防抖实时缓存至浏览器 `localStorage`（不含 API Key）；页面刷新或误关浏览器重开后自动恢复（若关联服务端项目则优先加载完整磁盘项目并叠加本地较新的未保存草稿）。点击「新建项目」会干净清空本地草稿并重置默认口径，不会误复活旧数据。
 - **高效研判交互**：顶部 7 格 KPI 指标卡支持一键点击筛选并与分段 Tab 双向联动高亮；政策输入区实时显示字数并支持一键清空；搜索框支持一键清除；检测项列表支持「展开全部 / 收起全部」（大列表按前 30 项保护性能）；右下角提供悬浮返回顶部按钮；分析与包解析均支持 NDJSON 实时进度条与中途取消。
 - **快捷键**：`⌘K` / `Ctrl+K`（有结果时聚焦搜索框，否则打开项目库）、`⌘Enter` / `Ctrl+Enter`（开始检测）、`Esc`（在搜索框有内容时清空搜索，否则关闭项目库抽屉）。
+- **项目库按天归类与批量管理**：项目库抽屉按日历日期倒序分大类（`今天` / `昨天` / `YYYY-MM-DD · 周X`），带吸顶毛玻璃日期头、数量徽章与折叠/展开；存在自定义分组时顶部自动出现胶囊筛选（`全部` / `未分组` / 自定义分组）。支持开启「多选」模式、按天/全局全选（含半选状态）、**批量删除**与**批量移动到…**（改日期大类、一键「今天」、恢复「原日期」或新建/清除分组标签，移动不篡改原时间戳）。
 - **GitHub 新版本自动提醒**：启动时异步只读检查 `api.github.com` / `raw.githubusercontent.com`（结果本地缓存 6 小时，离线/限流平滑降级，不发送任何用户数据）；检测到新版本时在顶部标题旁显示胶囊标签与横幅摘要，支持「忽略此版本」与页脚手动「检查更新」。如需禁用自动检查，可设置环境变量 `PRIVACY_DISABLE_UPDATE_CHECK=1`。
 
 ## 界面预览
@@ -304,6 +305,7 @@ BETA_PACKAGE_ANALYSIS_ENABLED=true python3 -m beta_package_analysis.worker
 
 | 版本 | 主要修改 |
 |---|---|
+| **v2.7.1** | **项目库按天分大类、多选与批量删除/移动**：`projects.py` 新增 `groupDate`（`YYYY-MM-DD` 严格校验）与 `folder`（最长 40 字）白名单字段，局部自动保存保留归类信息，`list_projects` 默认上限提至 `200`；新增 `POST /api/projects/batch-delete` 与 `POST /api/projects/batch-move`（先校验后原子写入，移动不篡改 `createdAt`/`updatedAt`）；项目库抽屉按日期倒序折叠分组、支持分组胶囊筛选、多选模式、按天/全局全选（含半选 `indeterminate`）、批量删除与内联「移动到…」（改日期、一键今天/原日期、预设/新建/清除分组标签），`Esc` 优先关闭移动面板。 |
 | **v2.7.0** | **Apple HIG 工作台重做、实时本地防丢失与 GitHub 自动更新**：按 Apple HIG（macOS Sequoia / apple.com）重做浅色/深色双主题（毛玻璃顶栏/抽屉、大圆角卡片、胶囊开关、分段控制器），新增实时字数/一键清空、KPI 卡片点击筛选、搜索清除、展开/收起全部、悬浮返回顶部与 `⌘K`/`⌘Enter`/`Esc` 快捷键；新增表单与选项实时本地草稿保存及刷新/重开自动恢复（`pc-workspace-draft-v1`，兼容容量超限回退，`新建项目` 干净清空不复活）；新增 `privacy_compliance/updater.py` 与 `/api/check-update` 自动检测 GitHub 新版本（SemVer 2.0 对比、6 小时本地缓存、忽略此版本与手动检查，离线平滑降级，支持 `PRIVACY_DISABLE_UPDATE_CHECK=1` 禁用）。 |
 | **v2.6.0** | **性能与流式内存优化**：`dex_graph.py` 新增关注字段/字符串预索引、`uint16 memoryview` 零分配字节码扫描、内联 ULEB128 与 `O(1)` 合规门禁查表（超大 22~33 DEX APK 端到端提速约 1.19×~1.29×，结果 100% 零差异）；`api.py` 新增 `_MemViewReader` 配合 `server.py` `readinto` 预分配与 `release_raw` 释放，消除 450~600 MiB 上传双倍内存峰值；WebUI `paintBetaResult` 补齐本地化应用名、包体积、跨端架构、静态破壳穿透、SDK 合规门禁与网络安全配置展示。 |
 | **v2.5.x** | **四通道静态破壳穿透与超大包适配**：新增 `beta_package_analysis/pierce.py`（ARSC 字符串与 `@0x` 引用解析、Manifest `<meta-data>` SDK 还原、伪装/嵌套 DEX 与加固 SO JNI 切片提取）；全链路支持 600 MiB 超大安装包与磁盘流式读取；扩充 SDK 指纹至 191 个、权限映射 119 项；修复 ARSC `headerSize=284` / `FLAG_WEAK` / `FLAG_COMPACT`、端点清洗、模板 URL 过滤、同名重载调用链去重、`V1MMWX` 解密与 Fat Mach-O 大小端兼容等多轮审计缺陷。 |

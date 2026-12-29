@@ -415,6 +415,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_command("beta", self._read_json())
         if path in ("/api/projects", "/api/projects/save"):
             return self._handle_project_save(self._read_json())
+        if path == "/api/projects/batch-delete":
+            result = privacy_cli.cmd_project_batch_delete(self._read_json())
+            return self._json(result, 200 if result.get("ok", True) else 400)
+        if path == "/api/projects/batch-move":
+            result = privacy_cli.cmd_project_batch_move(self._read_json())
+            return self._json(result, 200 if result.get("ok", True) else 400)
         if path == "/api/projects/delete" or (
             path.startswith("/api/projects/") and path.endswith("/delete")
         ):

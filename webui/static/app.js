@@ -101,6 +101,11 @@ const state = {
     busyToken: null,
     project: { id: "", name: "" },  // 当前项目（自动保存的目标）
     projects: [],                    // 项目栏列表
+    projBatchMode: false,
+    projSelected: new Set(),
+    projFolderFilter: "__all__",
+    projCollapsedDays: new Set(),
+    projMoveOpen: false,
     saveTimer: null,
     saveSeq: 0,
     expandedOnsite: {},
@@ -800,6 +805,209 @@ const state = {
       " " + p(d.getHours()) + ":" + p(d.getMinutes());
   }
 
+  const PROJ_PRESET_FOLDERS = ["待复核", "已归档"];
+  const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+  const WEEK_NAMES = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+  function localDateKey(ms) {
+    if (!ms) return "";
+    const d = new Date(ms);
+    if (Number.isNaN(d.getTime())) return "";
+    const p = (n) => String(n).padStart(2, "0");
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+  }
+
+  function todayDateKey() {
+    return localDateKey(Date.now());
+  }
+
+  function shiftDateKey(dayKey, deltaDays) {
+    if (!DATE_KEY_RE.test(dayKey)) return "";
+    const [y, m, d] = dayKey.split("-").map(Number);
+    const dt = new Date(y, m - 1, d + deltaDays);
+    return localDateKey(dt.getTime());
+  }
+
+  function projectDayKey(p) {
+    const custom = typeof (p && p.groupDate) === "string" ? p.groupDate.trim() : "";
+    if (DATE_KEY_RE.test(custom)) return custom;
+    return localDateKey((p && (p.updatedAt || p.createdAt)) || 0) || "未知日期";
+  }
+
+  function formatDayGroupTitle(dayKey) {
+    if (dayKey === "未知日期" || !DATE_KEY_RE.test(dayKey)) return "未知日期";
+    const today = todayDateKey();
+    if (dayKey === today) return "今天 · " + dayKey;
+    if (dayKey === shiftDateKey(today, -1)) return "昨天 · " + dayKey;
+    const [y, m, d] = dayKey.split("-").map(Number);
+    const dt = new Date(y, m - 1, d);
+    return dayKey + " · " + WEEK_NAMES[dt.getDay()];
+  }
+
+  function filteredProjects() {
+    const f = state.projFolderFilter || "__all__";
+    if (f === "__all__") return state.projects;
+    if (f === "__none__") return state.projects.filter((p) => !(p.folder || "").trim());
+    return state.projects.filter((p) => (p.folder || "").trim() === f);
+  }
+
+  function collectProjectFolders() {
+    const counts = new Map();
+    let noneCount = 0;
+    state.projects.forEach((p) => {
+      const f = (p.folder || "").trim();
+      if (!f) {
+        noneCount += 1;
+      } else {
+        counts.set(f, (counts.get(f) || 0) + 1);
+      }
+    });
+    return { counts, noneCount };
+  }
+
+  function resetMovePanelState() {
+    state.projMoveOpen = false;
+    const panel = $("pmovePanel");
+    if (panel) panel.classList.add("hidden");
+    const dateInp = $("pmoveDate");
+    if (dateInp) {
+      dateInp.value = "";
+      if (dateInp.dataset) delete dateInp.dataset.resetAuto;
+    }
+    const sel = $("pmoveFolderSel");
+    if (sel) sel.value = "__keep__";
+    const custom = $("pmoveFolderCustom");
+    if (custom) {
+      custom.value = "";
+      custom.classList.add("hidden");
+    }
+    const hint = $("pmoveHint");
+    if (hint) hint.textContent = "可只改日期、只改分组或同时移动";
+  }
+
+  function populateMoveFolderSelect() {
+    const sel = $("pmoveFolderSel");
+    if (!sel) return;
+    const { counts } = collectProjectFolders();
+    const names = [];
+    PROJ_PRESET_FOLDERS.forEach((n) => { if (!names.includes(n)) names.push(n); });
+    Array.from(counts.keys()).sort((a, b) => a.localeCompare(b, "zh-CN")).forEach((n) => {
+      if (!names.includes(n)) names.push(n);
+    });
+    sel.innerHTML = "";
+    const addOpt = (val, label) => {
+      const opt = el("option", "", label);
+      opt.value = val;
+      sel.appendChild(opt);
+    };
+    addOpt("__keep__", "不改变分组");
+    addOpt("__clear__", "未分组（清除分组）");
+    names.forEach((n) => addOpt("folder:" + n, n));
+    addOpt("__new__", "+ 新建分组…");
+    sel.value = "__keep__";
+    const custom = $("pmoveFolderCustom");
+    if (custom) {
+      custom.value = "";
+      custom.classList.add("hidden");
+    }
+  }
+
+  function toggleProjSelected(pid, force) {
+    if (!pid) return;
+    const want = force === undefined ? !state.projSelected.has(pid) : Boolean(force);
+    if (want) state.projSelected.add(pid);
+    else state.projSelected.delete(pid);
+  }
+
+  function setBatchMode(on) {
+    state.projBatchMode = Boolean(on);
+    if (!state.projBatchMode) {
+      state.projSelected.clear();
+      resetMovePanelState();
+    }
+    renderProjectList();
+  }
+
+  function renderFolderBar() {
+    const bar = $("pfolderBar");
+    if (!bar) return;
+    const { counts, noneCount } = collectProjectFolders();
+    if (counts.size === 0) {
+      state.projFolderFilter = "__all__";
+      bar.innerHTML = "";
+      bar.classList.add("hidden");
+      return;
+    }
+    if (
+      state.projFolderFilter !== "__all__" &&
+      state.projFolderFilter !== "__none__" &&
+      !counts.has(state.projFolderFilter)
+    ) {
+      state.projFolderFilter = "__all__";
+    }
+    bar.innerHTML = "";
+    bar.classList.remove("hidden");
+    const addChip = (key, label) => {
+      const btn = el("button", "pfolder-chip" + (state.projFolderFilter === key ? " on" : ""), label);
+      btn.type = "button";
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("aria-selected", state.projFolderFilter === key ? "true" : "false");
+      btn.onclick = () => {
+        state.projFolderFilter = key;
+        renderFolderBar();
+        renderProjectList();
+      };
+      bar.appendChild(btn);
+    };
+    addChip("__all__", "全部 " + state.projects.length);
+    if (noneCount > 0) addChip("__none__", "未分组 " + noneCount);
+    Array.from(counts.keys()).sort((a, b) => a.localeCompare(b, "zh-CN")).forEach((name) => {
+      addChip(name, name + " " + counts.get(name));
+    });
+  }
+
+  function syncBatchUi(visibleItems) {
+    const drawer = $("drawer");
+    if (drawer && drawer.classList) {
+      drawer.classList.toggle("batch-mode", state.projBatchMode);
+    }
+    const btnMode = $("btnBatchMode");
+    if (btnMode) {
+      btnMode.textContent = state.projBatchMode ? "完成" : "多选";
+      if (btnMode.classList) {
+        btnMode.classList.toggle("primary", state.projBatchMode);
+        btnMode.classList.toggle("subtle", !state.projBatchMode);
+      }
+    }
+    const bar = $("pbatchBar");
+    if (bar && bar.classList) {
+      bar.classList.toggle("hidden", !state.projBatchMode);
+    }
+    const visible = visibleItems || filteredProjects();
+    const visibleIds = new Set(visible.map((p) => p.id));
+    let selectedVisible = 0;
+    visibleIds.forEach((id) => { if (state.projSelected.has(id)) selectedVisible += 1; });
+    const totalSel = state.projSelected.size;
+    const cnt = $("pbatchCount");
+    if (cnt) cnt.textContent = "已选 " + totalSel + " 项";
+    const chkAll = $("chkSelectAllProj");
+    if (chkAll) {
+      chkAll.checked = visible.length > 0 && selectedVisible === visible.length;
+      chkAll.indeterminate = selectedVisible > 0 && selectedVisible < visible.length;
+    }
+    const btnMove = $("btnBatchMoveToggle");
+    if (btnMove) btnMove.disabled = totalSel === 0;
+    const btnDel = $("btnBatchDelete");
+    if (btnDel) {
+      btnDel.disabled = totalSel === 0;
+      btnDel.textContent = totalSel > 0 ? ("批量删除 (" + totalSel + ")") : "批量删除";
+    }
+    const panel = $("pmovePanel");
+    if (panel && panel.classList) {
+      panel.classList.toggle("hidden", !(state.projBatchMode && state.projMoveOpen && totalSel > 0));
+    }
+  }
+
   async function openDrawer() {
     await flushPendingSave("drawer");
     $("drawer").classList.remove("hidden");
@@ -808,8 +1016,25 @@ const state = {
   }
 
   function closeDrawer() {
-    $("drawer").classList.add("hidden");
+    state.projBatchMode = false;
+    state.projSelected.clear();
+    resetMovePanelState();
+    const drawer = $("drawer");
+    if (drawer) {
+      drawer.classList.remove("batch-mode");
+      drawer.classList.add("hidden");
+    }
     $("mask").classList.add("hidden");
+    const btnMode = $("btnBatchMode");
+    if (btnMode) {
+      btnMode.textContent = "多选";
+      if (btnMode.classList) {
+        btnMode.classList.remove("primary");
+        btnMode.classList.add("subtle");
+      }
+    }
+    const bar = $("pbatchBar");
+    if (bar && bar.classList) bar.classList.add("hidden");
   }
 
   async function loadProjects() {
@@ -819,26 +1044,126 @@ const state = {
     try {
       const res = await getJson("/projects");
       state.projects = res.projects || [];
+      const liveIds = new Set(state.projects.map((p) => p.id));
+      Array.from(state.projSelected).forEach((id) => {
+        if (!liveIds.has(id)) state.projSelected.delete(id);
+      });
       $("projectDir").textContent = res.dir || "";
-      box.innerHTML = "";
-      if (!state.projects.length) {
-        box.appendChild(el("p", "mini", "还没有项目。填好政策开始检测，进度会自动存到这里。"));
-        return;
-      }
-      state.projects.forEach((p) => box.appendChild(renderProjectRow(p)));
+      renderFolderBar();
+      renderProjectList();
     } catch (err) {
       box.innerHTML = "";
       box.appendChild(el("p", "mini bad", "读取项目失败：" + err.message));
+      syncBatchUi([]);
     }
   }
 
+  function renderProjectList() {
+    const box = $("plist");
+    if (!box) return;
+    const badge = $("projTotalBadge");
+    if (badge) {
+      badge.textContent = String(state.projects.length);
+      if (badge.classList) badge.classList.toggle("hidden", state.projects.length === 0);
+    }
+    box.innerHTML = "";
+    if (!state.projects.length) {
+      box.appendChild(el("p", "mini", "还没有项目。填好政策开始检测，进度会自动存到这里。"));
+      syncBatchUi([]);
+      return;
+    }
+    const visible = filteredProjects();
+    if (!visible.length) {
+      box.appendChild(el("p", "mini", "当前分组下没有项目。"));
+      syncBatchUi(visible);
+      return;
+    }
+
+    const groups = new Map();
+    visible.forEach((p) => {
+      const key = projectDayKey(p);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(p);
+    });
+    const keys = Array.from(groups.keys()).sort((a, b) => {
+      if (a === "未知日期" && b !== "未知日期") return 1;
+      if (b === "未知日期" && a !== "未知日期") return -1;
+      return a < b ? 1 : a > b ? -1 : 0;
+    });
+
+    keys.forEach((dayKey) => {
+      const items = groups.get(dayKey).slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      const collapsed = state.projCollapsedDays.has(dayKey);
+      const sec = el("section", "pday" + (collapsed ? " collapsed" : ""));
+      sec.setAttribute("data-day", dayKey);
+
+      const hd = el("div", "pday-hd");
+      const dayChk = el("input", "pday-chk");
+      dayChk.type = "checkbox";
+      dayChk.setAttribute("aria-label", "全选 " + dayKey + " 的项目");
+      const daySelCount = items.filter((p) => state.projSelected.has(p.id)).length;
+      dayChk.checked = items.length > 0 && daySelCount === items.length;
+      dayChk.indeterminate = daySelCount > 0 && daySelCount < items.length;
+      dayChk.onclick = (e) => e.stopPropagation();
+      dayChk.onchange = () => {
+        const want = Boolean(dayChk.checked);
+        items.forEach((p) => toggleProjSelected(p.id, want));
+        renderProjectList();
+      };
+      hd.appendChild(dayChk);
+
+      const toggle = el("button", "pday-toggle");
+      toggle.type = "button";
+      toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+      const chev = el("span", "pday-chev", "▾");
+      chev.setAttribute("aria-hidden", "true");
+      toggle.appendChild(chev);
+      toggle.appendChild(el("span", "pday-title", formatDayGroupTitle(dayKey)));
+      toggle.appendChild(el("span", "pday-cnt", String(items.length)));
+      toggle.onclick = () => {
+        if (state.projCollapsedDays.has(dayKey)) state.projCollapsedDays.delete(dayKey);
+        else state.projCollapsedDays.add(dayKey);
+        renderProjectList();
+      };
+      hd.appendChild(toggle);
+      sec.appendChild(hd);
+
+      const body = el("div", "pday-body");
+      items.forEach((p) => body.appendChild(renderProjectRow(p)));
+      sec.appendChild(body);
+      box.appendChild(sec);
+    });
+
+    syncBatchUi(visible);
+  }
+
   function renderProjectRow(p) {
-    const row = el("div", "prow" + (p.id === state.project.id ? " on" : ""));
+    const isSel = state.projSelected.has(p.id);
+    const row = el("div", "prow" + (p.id === state.project.id ? " on" : "") + (isSel ? " sel" : ""));
+    row.setAttribute("data-id", p.id);
     const top = el("div", "prow-top");
+    const chk = el("input", "prow-chk");
+    chk.type = "checkbox";
+    chk.checked = isSel;
+    chk.setAttribute("aria-label", "选择项目 " + (p.name || p.productName || p.id));
+    chk.onclick = (e) => e.stopPropagation();
+    chk.onchange = () => {
+      toggleProjSelected(p.id, chk.checked);
+      renderProjectList();
+    };
+    top.appendChild(chk);
     top.appendChild(el("span", "prow-name", p.name || p.productName || "未命名项目"));
-    top.appendChild(el("span", "tag " + platformMeta(p.platform).cls,
+
+    const tags = el("div", "prow-tags");
+    tags.appendChild(el("span", "tag " + platformMeta(p.platform).cls,
       platformMeta(p.platform).short));
-    if (p.standard === "lenient") top.appendChild(el("span", "tag gray", "宽松"));
+    if (p.standard === "lenient") tags.appendChild(el("span", "tag gray", "宽松"));
+    if ((p.folder || "").trim()) tags.appendChild(el("span", "tag folder", p.folder.trim()));
+    const origDate = localDateKey(p.updatedAt || p.createdAt);
+    if (p.groupDate && DATE_KEY_RE.test(p.groupDate) && origDate && p.groupDate !== origDate) {
+      tags.appendChild(el("span", "tag moved-date", "已移期"));
+    }
+    top.appendChild(tags);
     row.appendChild(top);
 
     const st = p.stats || {};
@@ -870,6 +1195,7 @@ const state = {
       try {
         const res = await postJson("/projects/delete", { id: p.id });
         if (res && res.ok === false) throw new Error(res.error || "删除失败");
+        state.projSelected.delete(p.id);
         if (state.project.id === p.id) {
           newProject({ silent: true, keepDrawer: true });
           toast("已删除当前项目");
@@ -880,8 +1206,84 @@ const state = {
     bot.appendChild(open);
     bot.appendChild(del);
     row.appendChild(bot);
-    row.onclick = () => open.onclick(new Event("click"));
+    row.onclick = () => {
+      if (state.projBatchMode) {
+        toggleProjSelected(p.id);
+        renderProjectList();
+        return;
+      }
+      open.onclick(new Event("click"));
+    };
     return row;
+  }
+
+  async function doBatchDeleteProjects() {
+    const ids = Array.from(state.projSelected);
+    if (!ids.length) return;
+    if (!confirm("确认删除选中的 " + ids.length + " 个项目？该操作不可恢复。")) return;
+    try {
+      const res = await postJson("/projects/batch-delete", { ids });
+      if (!res || res.ok === false) throw new Error((res && res.error) || "批量删除失败");
+      const deleted = Array.isArray(res.deleted) ? res.deleted : [];
+      if (state.project.id && deleted.includes(state.project.id)) {
+        newProject({ silent: true, keepDrawer: true });
+      }
+      state.projSelected.clear();
+      resetMovePanelState();
+      await loadProjects();
+      const extra = (res.failed && res.failed.length) ? ("（" + res.failed.length + " 项失败）") : "";
+      toast("已删除 " + deleted.length + " 个项目" + extra);
+    } catch (err) {
+      toast("批量删除失败：" + err.message, true);
+    }
+  }
+
+  async function doConfirmBatchMove() {
+    const ids = Array.from(state.projSelected);
+    if (!ids.length) return;
+    const payload = { ids };
+    const dateInp = $("pmoveDate");
+    const resetAuto = Boolean(dateInp && dateInp.dataset && dateInp.dataset.resetAuto === "1");
+    const pickedDate = dateInp ? (dateInp.value || "").trim() : "";
+    if (resetAuto) {
+      payload.groupDate = "";
+    } else if (pickedDate) {
+      payload.groupDate = pickedDate;
+    }
+
+    const sel = $("pmoveFolderSel");
+    const selVal = sel ? sel.value : "__keep__";
+    if (selVal === "__clear__") {
+      payload.folder = "";
+    } else if (selVal === "__new__") {
+      const customName = $("pmoveFolderCustom") ? ($("pmoveFolderCustom").value || "").trim() : "";
+      if (!customName) {
+        toast("请输入新分组名称", true);
+        if ($("pmoveFolderCustom")) $("pmoveFolderCustom").focus();
+        return;
+      }
+      payload.folder = customName;
+    } else if (selVal && selVal.startsWith("folder:")) {
+      payload.folder = selVal.slice("folder:".length);
+    }
+
+    if (!("groupDate" in payload) && !("folder" in payload)) {
+      toast("请选择目标日期或目标分组", true);
+      return;
+    }
+
+    try {
+      const res = await postJson("/projects/batch-move", payload);
+      if (!res || res.ok === false) throw new Error((res && res.error) || "移动失败");
+      const movedCount = typeof res.count === "number" ? res.count : (res.moved || []).length;
+      if (payload.groupDate) state.projCollapsedDays.delete(payload.groupDate);
+      state.projSelected.clear();
+      resetMovePanelState();
+      await loadProjects();
+      toast("已移动 " + movedCount + " 个项目");
+    } catch (err) {
+      toast("移动失败：" + err.message, true);
+    }
   }
 
   /* ── 模型接入 ──────────────────────────────────────── */
@@ -2786,8 +3188,83 @@ const state = {
     $("btnCloseDrawer").onclick = closeDrawer;
     $("mask").onclick = closeDrawer;
     $("btnNewProject").onclick = newProject;
+    if ($("btnBatchMode")) {
+      $("btnBatchMode").onclick = () => setBatchMode(!state.projBatchMode);
+    }
+    if ($("chkSelectAllProj")) {
+      $("chkSelectAllProj").onchange = (e) => {
+        const want = Boolean(e.target.checked);
+        filteredProjects().forEach((p) => toggleProjSelected(p.id, want));
+        renderProjectList();
+      };
+    }
+    if ($("btnBatchDelete")) {
+      $("btnBatchDelete").onclick = doBatchDeleteProjects;
+    }
+    if ($("btnBatchMoveToggle")) {
+      $("btnBatchMoveToggle").onclick = () => {
+        if (!state.projSelected.size) return;
+        state.projMoveOpen = !state.projMoveOpen;
+        if (state.projMoveOpen) populateMoveFolderSelect();
+        syncBatchUi();
+      };
+    }
+    if ($("btnCancelBatchMove")) {
+      $("btnCancelBatchMove").onclick = () => {
+        resetMovePanelState();
+        syncBatchUi();
+      };
+    }
+    if ($("btnMoveToday")) {
+      $("btnMoveToday").onclick = () => {
+        const d = $("pmoveDate");
+        if (d) {
+          d.value = todayDateKey();
+          if (d.dataset) delete d.dataset.resetAuto;
+        }
+        if ($("pmoveHint")) $("pmoveHint").textContent = "将移至今天（" + todayDateKey() + "）";
+      };
+    }
+    if ($("btnMoveAutoDate")) {
+      $("btnMoveAutoDate").onclick = () => {
+        const d = $("pmoveDate");
+        if (d) {
+          d.value = "";
+          if (d.dataset) d.dataset.resetAuto = "1";
+        }
+        if ($("pmoveHint")) $("pmoveHint").textContent = "将恢复按各项目原更新时间自动归类";
+      };
+    }
+    if ($("pmoveDate")) {
+      $("pmoveDate").onchange = () => {
+        const d = $("pmoveDate");
+        if (d && d.dataset) delete d.dataset.resetAuto;
+        if ($("pmoveHint")) {
+          $("pmoveHint").textContent = d && d.value ? ("目标日期：" + d.value) : "可只改日期、只改分组或同时移动";
+        }
+      };
+    }
+    if ($("pmoveFolderSel")) {
+      $("pmoveFolderSel").onchange = () => {
+        const custom = $("pmoveFolderCustom");
+        if (!custom) return;
+        const isNew = $("pmoveFolderSel").value === "__new__";
+        custom.classList.toggle("hidden", !isNew);
+        if (isNew) custom.focus();
+      };
+    }
+    if ($("btnConfirmBatchMove")) {
+      $("btnConfirmBatchMove").onclick = doConfirmBatchMove;
+    }
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") closeDrawer();
+      if (e.key === "Escape") {
+        if (state.projMoveOpen) {
+          resetMovePanelState();
+          syncBatchUi();
+          return;
+        }
+        closeDrawer();
+      }
     });
     window.addEventListener("beforeunload", flushOnUnload);
     window.addEventListener("pagehide", flushOnUnload);

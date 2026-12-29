@@ -1193,6 +1193,22 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
     writeJson(res, statusForResult(result), result);
   });
 
+  const projectBatchDelete = guard(async (req, res) => {
+    if (!requirePost(req, res)) return;
+    const body = await readBody(req);
+    const cfg = runtimeConfig({});
+    const result = await runCli("project_batch_delete", sanitizeHttpPayload(body), cfg, { timeoutMs: 60000 });
+    writeJson(res, statusForResult(result), result);
+  });
+
+  const projectBatchMove = guard(async (req, res) => {
+    if (!requirePost(req, res)) return;
+    const body = await readBody(req);
+    const cfg = runtimeConfig({});
+    const result = await runCli("project_batch_move", sanitizeHttpPayload(body), cfg, { timeoutMs: 60000 });
+    writeJson(res, statusForResult(result), result);
+  });
+
   const projects = guard(async (req, res) => {
     if (req.method === "POST") {
       return projectSave(req, res);
@@ -1455,6 +1471,8 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
     { kind: "exact", path: `${API_PREFIX}/projects`, handler: projects },
     { kind: "exact", path: `${API_PREFIX}/projects/save`, handler: projectSave },
     { kind: "exact", path: `${API_PREFIX}/projects/delete`, handler: projectDelete },
+    { kind: "exact", path: `${API_PREFIX}/projects/batch-delete`, handler: projectBatchDelete },
+    { kind: "exact", path: `${API_PREFIX}/projects/batch-move`, handler: projectBatchMove },
     { kind: "exact", path: `${API_PREFIX}/ui`, handler: uiIndex },
     { kind: "exact", path: `${API_PREFIX}/ui/`, handler: uiIndex },
     { kind: "exact", path: `${API_PREFIX}/ui/app.js`, handler: uiApp },

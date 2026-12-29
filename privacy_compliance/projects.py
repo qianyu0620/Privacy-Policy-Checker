@@ -17,6 +17,7 @@
   这样单个项目文件在几百 KB 量级，恢复时再重算一次即可。
 - **自动清理**：只保留最近 `MAX_PROJECTS` 个，超出按 `updatedAt` 淘汰。
 """
+import datetime
 import json
 import math
 import os
@@ -36,7 +37,8 @@ _STORE_LOCK = threading.RLock()
 FIELDS = ("id", "name", "platform", "standard", "productName", "info",
           "serviceType", "sdkUrl", "sdkText", "betaWxid",
           "policyText", "policyName", "policySummary", "policyHyperlinks", "overrides",
-          "exported", "stats", "createdAt", "updatedAt", "aiUsed")
+          "exported", "stats", "createdAt", "updatedAt", "aiUsed",
+          "groupDate", "folder")
 
 
 def _now():
@@ -74,6 +76,38 @@ def _opt_str_field(val) -> str:
     return val if isinstance(val, str) else ""
 
 
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _normalize_group_date(val) -> str:
+    if val is None or val == "":
+        return ""
+    if not isinstance(val, str):
+        raise ValueError("非法日期格式，需为 YYYY-MM-DD")
+    s = val.strip()
+    if not s:
+        return ""
+    if not _DATE_RE.match(s):
+        raise ValueError("非法日期格式，需为 YYYY-MM-DD")
+    try:
+        datetime.date.fromisoformat(s)
+    except ValueError:
+        raise ValueError("非法日期格式，需为 YYYY-MM-DD")
+    return s
+
+
+def _normalize_folder(val) -> str:
+    if val is None or val == "":
+        return ""
+    if not isinstance(val, str):
+        raise ValueError("分组名称必须是字符串")
+    cleaned = "".join(" " if (ord(c) < 32 or ord(c) == 127) else c for c in val)
+    s = re.sub(r"\s+", " ", cleaned).strip()
+    if len(s) > 40:
+        raise ValueError("分组名称过长（最多 40 字）")
+    return s
+
+
 def _write_atomic(path: str, payload: str):
     tmp = "%s.%d.%s.tmp" % (path, os.getpid(), uuid.uuid4().hex[:8])
     try:
@@ -97,6 +131,10 @@ def save(project: Dict) -> Dict:
         if not isinstance(project, dict):
             raise ValueError("项目数据必须是对象")
         rec = {k: project.get(k) for k in FIELDS if k in project}
+        if "groupDate" in rec:
+            rec["groupDate"] = _normalize_group_date(rec.get("groupDate"))
+        if "folder" in rec:
+            rec["folder"] = _normalize_folder(rec.get("folder"))
         ov_raw = rec.get("overrides")
         if ov_raw is not None and not isinstance(ov_raw, dict):
             raise ValueError("overrides 必须是对象")
@@ -190,7 +228,100 @@ def delete(pid: str) -> bool:
         return False
 
 
-def list_projects(limit: int = 100) -> List[Dict]:
+def batch_delete(pids: List[str]) -> Dict:
+    """批量删除多个项目，返回删除/未找到/非法 id 统计。"""
+    with _STORE_LOCK:
+        _ensure_dir()
+        deleted: List[str] = []
+        not_found: List[str] = []
+        failed: List[str] = []
+        seen = set()
+        for raw in (pids or []):
+            key = raw.strip() if isinstance(raw, str) else repr(raw)
+            if key in seen:
+                continue
+            seen.add(key)
+            if not isinstance(raw, str):
+                failed.append(key)
+                continue
+            pid = raw.strip()
+            try:
+                p = _path(pid)
+            except ValueError:
+                failed.append(pid)
+                continue
+            if os.path.exists(p):
+                os.remove(p)
+                deleted.append(pid)
+            else:
+                not_found.append(pid)
+        return {
+            "deleted": deleted,
+            "notFound": not_found,
+            "failed": failed,
+            "count": len(deleted),
+        }
+
+
+def batch_move(
+    pids: List[str],
+    *,
+    group_date: Optional[str] = None,
+    folder: Optional[str] = None,
+) -> Dict:
+    """批量移动项目到指定日期大类或分组标签，不修改 createdAt/updatedAt。"""
+    if group_date is None and folder is None:
+        raise ValueError("请至少指定目标日期或目标分组")
+    norm_date = _normalize_group_date(group_date) if group_date is not None else None
+    norm_folder = _normalize_folder(folder) if folder is not None else None
+    with _STORE_LOCK:
+        _ensure_dir()
+        moved: List[str] = []
+        not_found: List[str] = []
+        failed: List[str] = []
+        seen = set()
+        for raw in (pids or []):
+            key = raw.strip() if isinstance(raw, str) else repr(raw)
+            if key in seen:
+                continue
+            seen.add(key)
+            if not isinstance(raw, str):
+                failed.append(key)
+                continue
+            pid = raw.strip()
+            try:
+                p = _path(pid)
+            except ValueError:
+                failed.append(pid)
+                continue
+            if not os.path.exists(p):
+                not_found.append(pid)
+                continue
+            try:
+                with open(p, encoding="utf-8") as f:
+                    rec = json.load(f)
+                if not isinstance(rec, dict):
+                    failed.append(pid)
+                    continue
+                if norm_date is not None:
+                    rec["groupDate"] = norm_date
+                if norm_folder is not None:
+                    rec["folder"] = norm_folder
+                _write_atomic(p, json.dumps(rec, ensure_ascii=False))
+                moved.append(pid)
+            except Exception:
+                failed.append(pid)
+        return {
+            "moved": moved,
+            "notFound": not_found,
+            "failed": failed,
+            "count": len(moved),
+            "groupDate": norm_date,
+            "folder": norm_folder,
+        }
+
+
+def list_projects(limit: int = 200) -> List[Dict]:
     """项目栏数据：按最近更新倒序，只回列表需要的字段（不回政策全文）。"""
     _ensure_dir()
     out = []
@@ -219,6 +350,8 @@ def list_projects(limit: int = 100) -> List[Dict]:
             "stats": {k: st.get(k) for k in ("total", "conform", "nonconform", "pending", "na", "issue", "suggest")},
             "exported": bool(rec.get("exported")),
             "aiUsed": bool(rec.get("aiUsed")),
+            "groupDate": _opt_str_field(rec.get("groupDate")),
+            "folder": _opt_str_field(rec.get("folder")),
             "createdAt": _finite_ts(rec.get("createdAt")),
             "updatedAt": _finite_ts(rec.get("updatedAt")),
         })

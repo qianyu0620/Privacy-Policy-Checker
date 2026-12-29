@@ -1323,6 +1323,33 @@ def cmd_project_delete(req):
     return {"ok": True, "deleted": store.delete(pid) if pid else False}
 
 
+def cmd_project_batch_delete(req):
+    from privacy_compliance import projects as store
+    ids = req.get("ids") if isinstance(req, dict) else None
+    if not isinstance(ids, list) or not ids:
+        return _err("请选择要删除的项目")
+    res = store.batch_delete(ids)
+    out = {"ok": True}
+    out.update(res)
+    return out
+
+
+def cmd_project_batch_move(req):
+    from privacy_compliance import projects as store
+    ids = req.get("ids") if isinstance(req, dict) else None
+    if not isinstance(ids, list) or not ids:
+        return _err("请选择要移动的项目")
+    group_date = req.get("groupDate") if "groupDate" in req else None
+    folder = req.get("folder") if "folder" in req else None
+    try:
+        res = store.batch_move(ids, group_date=group_date, folder=folder)
+    except ValueError as exc:
+        return _err(str(exc))
+    out = {"ok": True}
+    out.update(res)
+    return out
+
+
 def cmd_fetch_url(req):
     """把一个公网网页抓成纯文本（用于第三方 SDK 清单网址）。"""
     from privacy_compliance.fetch import fetch_text
@@ -1373,6 +1400,8 @@ COMMANDS = {
     "project_get": cmd_project_get,
     "project_save": cmd_project_save,
     "project_delete": cmd_project_delete,
+    "project_batch_delete": cmd_project_batch_delete,
+    "project_batch_move": cmd_project_batch_move,
     "export": cmd_export,
     "policy": cmd_policy,
     "probe": cmd_probe,
