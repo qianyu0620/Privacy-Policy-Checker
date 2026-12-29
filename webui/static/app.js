@@ -8,8 +8,37 @@
   "use strict";
 
   const API = (typeof window !== "undefined" && window.__PC_API_BASE__) || "/api";
-  const LS_MODEL = "pc-model-settings"; // 只持久化模型连接信息，不含政策内容
-  const AUTOSAVE_MS = 800;             // 打字停顿多久落一次盘
+  const LS_MODEL = "pc-model-settings"; // 只持久化模型连接与界面选项，不含政策内容
+  const LS_DRAFT = "pc-workspace-draft-v1"; // 本地实时草稿（不含 API Key），用于刷新/重开自动恢复
+  const DRAFT_MAX_POLICY_CHARS = 500000;
+  const DRAFT_SAVE_MS = 150;
+  const MODEL_SAVE_MS = 200;
+  const AUTOSAVE_MS = 800;             // 打字停顿多久落盘服务端项目
+
+  function lsGet(key) {
+    try {
+      if (typeof localStorage === "undefined" || !localStorage || typeof localStorage.getItem !== "function") return null;
+      return localStorage.getItem(key);
+    } catch (e) {
+      return null;
+    }
+  }
+  function lsSet(key, val) {
+    try {
+      if (typeof localStorage === "undefined" || !localStorage || typeof localStorage.setItem !== "function") return false;
+      localStorage.setItem(key, val);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  function lsDel(key) {
+    try {
+      if (typeof localStorage === "undefined" || !localStorage) return;
+      if (typeof localStorage.removeItem === "function") localStorage.removeItem(key);
+      else if (typeof localStorage.setItem === "function") localStorage.setItem(key, "");
+    } catch (e) { /* ignore storage errors */ }
+  }
 
   // 平台 → 展示名/标签样式。新增平台只改这里，避免各处散落 if/else。
 // Android / iOS 必须分开列：两端的规则库措辞不同（设备标识用 IDFV/IDFA 还是
@@ -332,6 +361,8 @@ const state = {
   /* ── 项目栏 + 自动保存 ─────────────────────────────── */
 
   let saveState = "idle";   // idle | saving | saved | error
+  let draftTimer = null;
+  let modelSaveTimer = null;
 
   function setSaveFlag(txt, cls) {
     const n = $("saveFlag");
@@ -355,8 +386,138 @@ const state = {
       replaceOverrides: true,
       info: readInfoFields(),
       serviceType: $("i_svc").value,
+      sdkUrl: ($("i_sdk_url") && $("i_sdk_url").value.trim()) || "",
       sdkText: $("i_sdk").value,
+      betaWxid: ($("betaWxid") && $("betaWxid").value.trim()) || "",
     };
+  }
+
+  function hasAnyDraftContent(d) {
+    if (!d || typeof d !== "object") return false;
+    if (d.projectId || d.name || d.productName || d.policyText || d.policyName || d.sdkUrl || d.sdkText || d.betaWxid) return true;
+    if (d.platform && d.platform !== "weixin") return true;
+    if (d.standard && d.standard !== "strict") return true;
+    if (d.serviceType && d.serviceType !== "auto") return true;
+    const info = d.info && typeof d.info === "object" ? d.info : {};
+    return Object.values(info).some((v) => String(v || "").trim().length > 0);
+  }
+
+  function buildLocalDraft() {
+    const policyText = $("policyText").value || (state.policy && state.policy.text) || "";
+    const omitted = policyText.length > DRAFT_MAX_POLICY_CHARS;
+    return {
+      v: 1,
+      savedAt: Date.now(),
+      projectId: (state.project && state.project.id) || "",
+      name: $("projectName").value,
+      productName: $("productName").value,
+      platform: $("platform").value || "weixin",
+      standard: $("standard").value || "strict",
+      info: readInfoFields(),
+      serviceType: $("i_svc").value || "auto",
+      sdkUrl: ($("i_sdk_url") && $("i_sdk_url").value) || "",
+      sdkText: $("i_sdk").value || "",
+      betaWxid: ($("betaWxid") && $("betaWxid").value) || "",
+      policyName: (state.policy && state.policy.fileName) || "",
+      policyText: omitted ? "" : policyText,
+      policyOmitted: omitted,
+    };
+  }
+
+  function cancelPendingDraft() {
+    if (draftTimer) {
+      clearTimeout(draftTimer);
+      draftTimer = null;
+    }
+  }
+
+  function clearLocalDraft() {
+    cancelPendingDraft();
+    lsDel(LS_DRAFT);
+  }
+
+  function saveLocalDraft(opts = {}) {
+    cancelPendingDraft();
+    const draft = buildLocalDraft();
+    if (!hasAnyDraftContent(draft)) {
+      lsDel(LS_DRAFT);
+      return;
+    }
+    let ok = false;
+    try {
+      ok = lsSet(LS_DRAFT, JSON.stringify(draft));
+    } catch (e) { ok = false; }
+    if (!ok && draft.policyText) {
+      draft.policyText = "";
+      draft.policyOmitted = true;
+      try { ok = lsSet(LS_DRAFT, JSON.stringify(draft)); } catch (e) { ok = false; }
+    }
+    if (ok && !opts.quiet && saveState !== "saving" && !state.saveTimer) {
+      setSaveFlag("本地已保存 " + new Date().toLocaleTimeString(), "ok");
+    }
+  }
+
+  function scheduleLocalDraft() {
+    cancelPendingDraft();
+    draftTimer = setTimeout(() => {
+      draftTimer = null;
+      saveLocalDraft({ quiet: false });
+    }, DRAFT_SAVE_MS);
+  }
+
+  function applyDraftFields(d, opts = {}) {
+    if (!d || typeof d !== "object") return;
+    if ($("projectName")) $("projectName").value = d.name || "";
+    if ($("productName")) $("productName").value = d.productName || "";
+    if ($("platform") && d.platform) $("platform").value = normalizePlatformUi(d.platform);
+    if ($("standard") && d.standard) $("standard").value = d.standard === "lenient" ? "lenient" : "strict";
+    if (d.info && typeof d.info === "object") writeInfoFields(d.info);
+    if ($("i_svc") && d.serviceType) $("i_svc").value = d.serviceType;
+    if ($("i_sdk_url")) $("i_sdk_url").value = d.sdkUrl || "";
+    if ($("i_sdk")) $("i_sdk").value = d.sdkText || "";
+    if ($("betaWxid")) $("betaWxid").value = d.betaWxid || "";
+    if (!(opts.preserveExistingPolicy && d.policyOmitted)) {
+      if ($("policyText")) $("policyText").value = d.policyText || "";
+      if ($("fileName")) $("fileName").textContent = d.policyName ? d.policyName + "（已恢复）" : "";
+      if (d.policyName) {
+        state.policy = { fileName: d.policyName, fileBase64: "", text: d.policyText || "", hyperlinks: [] };
+      } else if (d.policyText) {
+        state.policy = null;
+      }
+    }
+    updatePolicyMeta();
+  }
+
+  async function restoreLocalDraft() {
+    const raw = lsGet(LS_DRAFT);
+    if (!raw) return;
+    let draft = null;
+    try { draft = JSON.parse(raw); } catch (e) { return; }
+    if (!draft || typeof draft !== "object" || !hasAnyDraftContent(draft)) return;
+    const gen = viewGeneration;
+    if (draft.projectId) {
+      try {
+        const r = await getJson("/projects?id=" + encodeURIComponent(draft.projectId));
+        if (gen !== viewGeneration) return;
+        if (r && r.ok && r.project) {
+          applyProject(r.project, { silent: true });
+          if (Number(draft.savedAt || 0) > Number(r.project.updatedAt || 0)) {
+            applyDraftFields(draft, { preserveExistingPolicy: Boolean(draft.policyOmitted) });
+            saveLocalDraft({ quiet: true });
+          }
+          setSaveFlag("已恢复上次项目", "ok");
+          toast("已自动恢复上次未完成的进度与选项");
+          return;
+        }
+      } catch (e) { /* 服务端项目不可用时回退到本地草稿 */ }
+    }
+    if (gen !== viewGeneration) return;
+    applyDraftFields(draft);
+    if ($("policyText") && $("policyText").value.trim()) {
+      $("analyzeNote").textContent = "已自动恢复上次输入内容，可直接继续编辑或点「开始检测」";
+    }
+    setSaveFlag("已恢复本地草稿", "ok");
+    toast("已自动恢复上次未完成的输入与选项");
   }
 
   function allocProjectId() {
@@ -369,13 +530,17 @@ const state = {
   async function flushSave(reason) {
     const form = currentFormState();
     const hasThing = form.policyText || form.policyName || state.result;
-    if (!hasThing) return;
+    if (!hasThing) {
+      saveLocalDraft({ quiet: false });
+      return;
+    }
     // 还没 id 且有实质内容 → 客户端预分配 12 位 hex id，避免并发保存建出重复孤儿项目
     if (!state.project.id) state.project.id = allocProjectId();
     const payload = Object.assign({}, form, { id: state.project.id });
     if (state.exported) payload.exported = true;
     if (state.result && state.result.ai) payload.aiUsed = !!(state.result.ai || {}).used;
     const seq = ++state.saveSeq;
+    saveState = "saving";
     setSaveFlag("保存中…", "busy");
     try {
       const res = await postJson("/projects/save", payload);
@@ -384,12 +549,14 @@ const state = {
       state.project.id = res.id;
       if (!state.project.name && form.name) state.project.name = form.name;
       const t = new Date();
-      setSaveFlag("已保存 " + t.toLocaleTimeString(), "ok");
       saveState = "saved";
+      setSaveFlag("已保存 " + t.toLocaleTimeString(), "ok");
+      saveLocalDraft({ quiet: true });
     } catch (err) {
       if (seq !== state.saveSeq) return;
-      setSaveFlag("保存失败：" + err.message, "bad");
       saveState = "error";
+      saveLocalDraft({ quiet: true });
+      setSaveFlag("保存失败：" + err.message, "bad");
     }
   }
 
@@ -407,9 +574,10 @@ const state = {
     }
   }
 
-  /** 防抖：输入后 AUTOSAVE_MS 落盘一次。 */
+  /** 防抖：输入后立即防抖写本地草稿，并按 AUTOSAVE_MS 同步服务端项目。 */
   function scheduleSave(reason) {
     if (["file", "form", "sdk"].includes(reason)) invalidateReview();
+    scheduleLocalDraft();
     cancelPendingSave();
     setSaveFlag("待保存…", "busy");
     state.saveTimer = setTimeout(() => {
@@ -418,8 +586,16 @@ const state = {
     }, AUTOSAVE_MS);
   }
 
-  /** 页面要关/切走时强制落一次（用 keepalive 保证请求发出）。 */
+  /** 页面要关/切走时强制落盘（本地草稿与模型选项同步落盘，服务端用 sendBeacon）。 */
   function flushOnUnload() {
+    if (modelSaveTimer) {
+      clearTimeout(modelSaveTimer);
+      modelSaveTimer = null;
+    }
+    if (state.providers && Object.keys(state.providers).length) {
+      saveModelSettings();
+    }
+    saveLocalDraft({ quiet: true });
     const form = currentFormState();
     if (!(form.policyText || form.policyName || state.result)) return;
     const payload = Object.assign({}, form, { id: state.project.id || undefined });
@@ -469,7 +645,7 @@ const state = {
   }
 
   let viewGeneration = 0, reviewRevision = 0, overridePlatform = "";
-  function applyProject(p) {
+  function applyProject(p, opts = {}) {
     abortActiveRequest();
     resetBusyState();
     cancelPendingSave();
@@ -484,7 +660,9 @@ const state = {
     $("policyText").value = p.policyText || "";
     writeInfoFields(p.info || {});
     $("i_svc").value = p.serviceType || "auto";
+    if ($("i_sdk_url")) $("i_sdk_url").value = p.sdkUrl || "";
     $("i_sdk").value = p.sdkText || "";
+    if ($("betaWxid")) $("betaWxid").value = p.betaWxid || "";
     state.overrides = p.overrides || {};
     state.exported = null;
     state.result = null;
@@ -504,14 +682,18 @@ const state = {
     }
     setSaveFlag("已载入项目", "ok");
     updatePolicyMeta();
-    closeDrawer();
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    saveLocalDraft({ quiet: true });
+    if (!opts.silent) {
+      closeDrawer();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
   }
 
   function newProject(opts = {}) {
     abortActiveRequest();
     resetBusyState();
     cancelPendingSave();
+    clearLocalDraft();
     ++viewGeneration; ++state.saveSeq; invalidateReview(); overridePlatform = "";
     state.project = { id: "", name: "" };
     state.result = null;
@@ -519,10 +701,11 @@ const state = {
     state.exported = null;
     state.expanded = {};
     state.policy = null;
-    ["projectName", "productName", "policyText", "i_sdk", "i_sdk_url"]
+    ["projectName", "productName", "policyText", "i_sdk", "i_sdk_url", "betaWxid"]
       .concat(INFO_FIELDS.map((f) => f.id))
-      .forEach((id) => { $(id).value = ""; });
+      .forEach((id) => { if ($(id)) $(id).value = ""; });
     $("fileName").textContent = "";
+    if ($("platform")) $("platform").value = "weixin";
     $("standard").value = "strict";
     resetArtifactUi("");
     $("i_svc").value = "auto";
@@ -631,16 +814,16 @@ const state = {
 
   function loadModelSettings() {
     let saved = {};
-    try { saved = JSON.parse(localStorage.getItem(LS_MODEL) || "{}"); } catch (e) { saved = {}; }
+    try { saved = JSON.parse(lsGet(LS_MODEL) || "{}"); } catch (e) { saved = {}; }
     return {
       provider: saved.provider || "deepseek",
       baseUrl: saved.baseUrl || "",
       apiKey: saved.apiKey || "",
       model: saved.model || "",
-      // Beta 区块的「解析后让 AI 研判」也跟着记住：
-      // 每次打开面板都要重新勾一遍是很烦的事，而且容易漏勾导致以为 AI 跑过了。
+      useAi: saved.useAi === undefined ? true : Boolean(saved.useAi),
       betaUseAi: Boolean(saved.betaUseAi),
       probeLinks: saved.probeLinks === undefined ? true : Boolean(saved.probeLinks),
+      includePkgAppendix: saved.includePkgAppendix === undefined ? true : Boolean(saved.includePkgAppendix),
     };
   }
 
@@ -658,15 +841,25 @@ const state = {
   }
 
   function saveModelSettings() {
-    localStorage.setItem(LS_MODEL, JSON.stringify({
+    lsSet(LS_MODEL, JSON.stringify({
       provider: $("provider").value,
       baseUrl: $("baseUrl").value,
       apiKey: $("apiKey").value,
       model: $("model").value,
+      useAi: $("useAi") ? Boolean($("useAi").checked) : true,
       betaUseAi: Boolean($("betaUseAi") && $("betaUseAi").checked),
       probeLinks: $("probeLinks") ? Boolean($("probeLinks").checked) : true,
+      includePkgAppendix: $("includePkgAppendix") ? Boolean($("includePkgAppendix").checked) : true,
     }));
     updateModelBadge();
+  }
+
+  function scheduleModelSave() {
+    if (modelSaveTimer) clearTimeout(modelSaveTimer);
+    modelSaveTimer = setTimeout(() => {
+      modelSaveTimer = null;
+      saveModelSettings();
+    }, MODEL_SAVE_MS);
   }
 
   function canUseKeylessAi() {
@@ -2371,16 +2564,25 @@ const state = {
       if (saved.model) $("model").value = saved.model;
       else if (sel.value === "custom") $("model").value = "";
       $("baseUrl").onchange = saveModelSettings;
-      $("baseUrl").oninput = updateModelBadge;
+      $("baseUrl").oninput = () => { updateModelBadge(); scheduleModelSave(); };
       $("model").onchange = saveModelSettings;
+      $("model").oninput = scheduleModelSave;
       $("apiKey").onchange = saveModelSettings;
-      $("apiKey").oninput = updateModelBadge;
+      $("apiKey").oninput = () => { updateModelBadge(); scheduleModelSave(); };
       // 恢复上次的勾选，并让勾选本身也持久化
+      if ($("useAi")) {
+        $("useAi").checked = saved.useAi !== false;
+        $("useAi").onchange = saveModelSettings;
+      }
       $("betaUseAi").checked = Boolean(saved.betaUseAi);
       $("betaUseAi").onchange = saveModelSettings;
       if ($("probeLinks")) {
         $("probeLinks").checked = saved.probeLinks !== false;
         $("probeLinks").onchange = saveModelSettings;
+      }
+      if ($("includePkgAppendix")) {
+        $("includePkgAppendix").checked = saved.includePkgAppendix !== false;
+        $("includePkgAppendix").onchange = saveModelSettings;
       }
       saveModelSettings();
 
@@ -2435,9 +2637,9 @@ const state = {
       readFile(f);
     });
 
-    // 任意表单项变化 → 防抖自动保存（政策正文/项目名/检测对象/元信息/判定档位）
+    // 任意表单项变化 → 实时防抖写本地草稿 + 同步服务端项目
     ["projectName", "productName", "platform", "standard", "policyText",
-     "i_svc", "i_sdk"].concat(INFO_FIELDS.map((f) => f.id)).forEach((id) => {
+     "i_svc", "i_sdk_url", "i_sdk", "betaWxid"].concat(INFO_FIELDS.map((f) => f.id)).forEach((id) => {
       const n = $(id);
       if (!n) return;
       n.addEventListener("input", () => scheduleSave("form"));
@@ -2514,6 +2716,10 @@ const state = {
       if (e.key === "Escape") closeDrawer();
     });
     window.addEventListener("beforeunload", flushOnUnload);
+    window.addEventListener("pagehide", flushOnUnload);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") flushOnUnload();
+    });
 
     $("search").oninput = (e) => {
       state.keyword = e.target.value;
@@ -2563,6 +2769,7 @@ const state = {
     $("onlyEdited").onchange = (e) => { state.onlyEdited = e.target.checked; renderItems(); };
     updatePolicyMeta();
     syncSearchClear();
+    await restoreLocalDraft();
   }
 
   document.addEventListener("DOMContentLoaded", boot);

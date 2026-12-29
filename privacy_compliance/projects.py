@@ -34,7 +34,7 @@ _STORE_LOCK = threading.RLock()
 
 # 项目里允许持久化的字段（白名单，防止将来误把 apiKey 之类写进去）
 FIELDS = ("id", "name", "platform", "standard", "productName", "info",
-          "serviceType", "sdkText",
+          "serviceType", "sdkUrl", "sdkText", "betaWxid",
           "policyText", "policyName", "policySummary", "policyHyperlinks", "overrides",
           "exported", "stats", "createdAt", "updatedAt", "aiUsed")
 
