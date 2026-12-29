@@ -179,7 +179,7 @@ async function testIndexJs() {
       head.writeUInt32BE(opts.length, 0);
       const headerBytes = 4 + opts.length;
       const chunk1 = Buffer.concat([head, opts, Buffer.alloc(64)]);
-      const declared = headerBytes + 200 * 1024 * 1024 + 1;
+      const declared = headerBytes + 600 * 1024 * 1024 + 1;
       const rHuge = mockRes();
       await routes.get(P + "/artifact/parse-stream")(mockReq({
         method: "POST",

@@ -839,14 +839,31 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
                 if not hop2_list:
                     continue
             if hop2_list:
+                added_2hop = False
                 for hop2 in hop2_list:
                     h2_cls, h2_m = reader.get_method(hop2)
                     if not h2_cls or not h2_m:
                         continue
+                    # 同名重载跳板（A.init -> A.init -> sink）：尝试再上溯 1 跳至外部调用方，否则跳过避免冗余叠词
+                    if (h2_cls, h2_m) == (h1_cls, h1_m):
+                        ext_h3 = None
+                        for h3 in reverse_edges.get(hop2, [])[:4]:
+                            if h3 in (hop2, hop1, sink_idx):
+                                continue
+                            h3_cls, h3_m = reader.get_method(h3)
+                            if not h3_cls or not h3_m or _is_support_wrapper(h3_cls):
+                                continue
+                            if (h3_cls, h3_m) != (h1_cls, h1_m):
+                                ext_h3 = (h3_cls, h3_m)
+                                break
+                        if ext_h3 is None:
+                            continue
+                        h2_cls, h2_m = ext_h3
                     chain_str = f"{h2_cls}.{h2_m} → {h1_cls}.{h1_m} → {sink_api}"
                     if chain_str in seen_chain or len(chains) >= _MAX_CALL_CHAINS:
                         continue
                     seen_chain.add(chain_str)
+                    added_2hop = True
                     owner = _attribute_caller(h2_cls)
                     if owner == "app":
                         owner = _attribute_caller(h1_cls)
@@ -861,6 +878,21 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
                         "owner": owner,
                         "dex": dex_name,
                     })
+                if not added_2hop:
+                    chain_str = f"{h1_cls}.{h1_m} → {sink_api}"
+                    if chain_str not in seen_chain and len(chains) < _MAX_CALL_CHAINS:
+                        seen_chain.add(chain_str)
+                        chains.append({
+                            "chain": chain_str,
+                            "hops": 1,
+                            "api": sink_api,
+                            "label": label,
+                            "info": info,
+                            "rules": list(rules),
+                            "suggested": suggested,
+                            "owner": _attribute_caller(h1_cls),
+                            "dex": dex_name,
+                        })
             else:
                 chain_str = f"{h1_cls}.{h1_m} → {sink_api}"
                 if chain_str in seen_chain or len(chains) >= _MAX_CALL_CHAINS:

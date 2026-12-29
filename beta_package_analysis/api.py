@@ -193,6 +193,8 @@ def _parse_apk_zf(zf: zipfile.ZipFile, total_size: int) -> Dict[str, Any]:
         for mv in meta_data.values():
             _add_res_ref(mv)
 
+        arsc_policy_acc = PolicyAcc()
+        arsc_scanned_ok = False
         arsc_info_res: Dict[str, Any] = {
             "stringCount": 0, "resolvedIds": {}, "arscSdkIds": [],
             "arscShakeHints": False, "endpoints": {"urls": [], "httpsUrls": [], "httpUrls": [], "domains": []},
@@ -203,8 +205,8 @@ def _parse_apk_zf(zf: zipfile.ZipFile, total_size: int) -> Dict[str, Any]:
                 with zf.open(arsc_zi) as fh:
                     arsc_raw = fh.read(_MAX_ARSC_ENTRY + 1)
                 if len(arsc_raw) <= _MAX_ARSC_ENTRY:
-                    arsc_info_res = parse_arsc_bytes(arsc_raw, want_res_ids=want_res_ids, policy_acc=policy_acc)
-                    policy_scanned.append("resources.arsc")
+                    arsc_info_res = parse_arsc_bytes(arsc_raw, want_res_ids=want_res_ids, policy_acc=arsc_policy_acc)
+                    arsc_scanned_ok = True
                     arsc_ep = arsc_info_res.get("endpoints")
                     if isinstance(arsc_ep, dict) and (arsc_ep.get("urls") or arsc_ep.get("domains")):
                         extra_ep_parts.append(arsc_ep)
@@ -568,6 +570,9 @@ def _parse_apk_zf(zf: zipfile.ZipFile, total_size: int) -> Dict[str, Any]:
         np_ep = native_pierce.get("endpoints")
         if isinstance(np_ep, dict) and (np_ep.get("urls") or np_ep.get("domains")):
             extra_ep_parts.append(np_ep)
+        for sname in native_pierce.get("apiScanned") or []:
+            if sname not in api_scanned:
+                api_scanned.append(sname)
 
         pierce_sdk_ids = sorted(
             set(meta_pierce.get("sdkIds") or [])
@@ -586,6 +591,9 @@ def _parse_apk_zf(zf: zipfile.ZipFile, total_size: int) -> Dict[str, Any]:
         }
 
         policy_acc.flush()
+        if arsc_scanned_ok:
+            policy_acc.merge_from(arsc_policy_acc)
+            policy_scanned.append("resources.arsc")
         api_acc.flush()
         out["policyEntry"] = finalize_policy_acc(policy_acc, scanned=policy_scanned, skipped="")
         out["apiRefs"] = {
@@ -673,11 +681,12 @@ def parse_bytes(data: bytes, name: str = "artifact", wxid: str = "") -> Dict[str
     if _looks_like_wxapkg(data):
         result = _parse_wxapkg(data, wxid=wxid)
         result.setdefault("name", name)
-        try:
-            from .policy_scan import scan_bytes
-            result["policyEntry"] = scan_bytes(data)
-        except Exception as exc:
-            result["policyEntry"] = {"hasEntry": False, "error": str(exc)[:200]}
+        if "policyEntry" not in result:
+            try:
+                from .policy_scan import scan_bytes
+                result["policyEntry"] = scan_bytes(data)
+            except Exception as exc:
+                result["policyEntry"] = {"hasEntry": False, "error": str(exc)[:200]}
         return result
 
     if _looks_like_zip(data):

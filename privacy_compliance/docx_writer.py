@@ -728,12 +728,28 @@ class ReportBuilder:
                 rc[3].text = _xml_safe("、".join(str(x) for x in _as_list(ft.get("rules")) if x))
 
         packer = artifact.get("packer") if isinstance(artifact.get("packer"), dict) else {}
+        pierce = artifact.get("pierce") if isinstance(artifact.get("pierce"), dict) else {}
+        p_parts = []
+        if isinstance(pierce.get("realApplication"), str) and pierce.get("realApplication"):
+            p_parts.append(f"原始Application：{pierce['realApplication']}")
+        p_sdks = [str(x) for x in _as_list(pierce.get("sdkIds"))[:10] if x]
+        if p_sdks:
+            p_parts.append("破壳还原SDK：" + "、".join(p_sdks))
+        p_hdex = [str(x) for x in _as_list(pierce.get("hiddenDex"))[:6] if x]
+        if p_hdex:
+            p_parts.append("伪装/嵌套DEX：" + "、".join(p_hdex))
+        try:
+            nd_cnt = int(pierce.get("nativeDomainsCount") or 0)
+        except (TypeError, ValueError):
+            nd_cnt = 0
+        if nd_cnt > 0:
+            p_parts.append(f"原生SO域名：{nd_cnt}个")
         gates = [
             g for g in (_as_list(dg.get("sdkComplianceGates")) + _as_list(mc.get("sdkComplianceGates")))
             if isinstance(g, dict)
         ]
         early = [e for e in _as_list(dg.get("earlyInitRisks")) if isinstance(e, dict)]
-        if packer.get("packed") or _as_list(packer.get("frameworks")) or gates or early:
+        if packer.get("packed") or _as_list(packer.get("frameworks")) or p_parts or gates or early:
             doc.add_heading(_xml_safe("五、加固壳、跨端框架与国内 SDK 合规前置门禁"), level=2)
             t5 = doc.add_table(rows=1, cols=4)
             for idx, title in enumerate(("核查项", "状态/方向", "详情与调用入口", "关联规则")):
@@ -752,6 +768,12 @@ class ReportBuilder:
                 fw_txt = "、".join(str(x) for x in _as_list(packer.get("frameworks"))[:6] if x)
                 rc[2].text = _xml_safe(fw_txt + ("；敏感通道：" + cp if cp else ""))
                 rc[3].text = "5.1.3.1"
+            if p_parts:
+                rc = t5.add_row().cells
+                rc[0].text = "静态破壳线索"
+                rc[1].text = "需动态复核"
+                rc[2].text = _xml_safe("；".join(p_parts)[:500])
+                rc[3].text = "5.1.3.3、5.8.4.4"
             for g in gates[:15]:
                 rc = t5.add_row().cells
                 rc[0].text = _xml_safe(str(g.get("sdkName") or g.get("sdkId") or "SDK门禁"))

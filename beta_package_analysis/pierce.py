@@ -173,11 +173,23 @@ def parse_arsc_bytes(
 
     gpool: Optional[_StringPool] = None
     resolved: Dict[int, str] = {}
+    ref_aliases: Dict[int, int] = {}
     arsc_sdk_ids: Set[str] = set()
     arsc_shake = False
     umeng_hits = 0
     ep_parts: List[Dict[str, Any]] = []
     str_count = 0
+
+    def _has_cjk(s: str) -> bool:
+        return any("\u4e00" <= ch <= "\u9fff" for ch in s)
+
+    def _store_resolved(rid: int, val: str) -> None:
+        prev = resolved.get(rid)
+        if prev is None:
+            resolved[rid] = val
+            return
+        if not prev.startswith("res/") and prev.isascii() and _has_cjk(val):
+            resolved[rid] = val
 
     off = hsize0
     while off + 8 <= total:
@@ -224,10 +236,10 @@ def parse_arsc_bytes(
                     policy_acc.flush()
             except (AxmlError, struct.error, IndexError):
                 pass
-        elif ctype == RES_TABLE_PACKAGE_TYPE and chsize >= 288 and gpool is not None:
+        elif ctype == RES_TABLE_PACKAGE_TYPE and chsize >= 284 and gpool is not None:
             pkg_id = struct.unpack_from("<I", raw, off + 8)[0]
             key_strings_off = struct.unpack_from("<I", raw, off + 276)[0]
-            type_id_off = struct.unpack_from("<I", raw, off + 284)[0]
+            type_id_off = struct.unpack_from("<I", raw, off + 284)[0] if chsize >= 288 else 0
             pend = off + csize
 
             if key_strings_off and off + key_strings_off + 28 <= pend:
@@ -266,7 +278,8 @@ def parse_arsc_bytes(
                             tend = poff + t_size
                             for eidx in want_entries:
                                 rid = (pkg_id << 24) | (tid << 16) | eidx
-                                if rid in resolved:
+                                prev_val = resolved.get(rid)
+                                if prev_val is not None and (prev_val.startswith("res/") or not prev_val.isascii()):
                                     continue
                                 e_rel: Optional[int] = None
                                 if t_flags & 0x01:  # FLAG_SPARSE
@@ -292,13 +305,15 @@ def parse_arsc_bytes(
                                 if epos < poff or epos + 8 > tend:
                                     continue
                                 e_sz, e_flags = struct.unpack_from("<HH", raw, epos)
-                                if e_flags & 0x0004:  # AAPT2 FLAG_COMPACT
+                                if e_flags & 0x0008:  # AAPT2 FLAG_COMPACT (0x0008; 0x0004 is FLAG_WEAK)
                                     dtype = (e_flags >> 8) & 0xFF
                                     dval = struct.unpack_from("<I", raw, epos + 4)[0]
                                     if dtype == 0x03:
                                         val = gpool.get(dval)
                                         if val:
-                                            resolved[rid] = val
+                                            _store_resolved(rid, val)
+                                    elif dtype == 0x01 and dval and dval != rid and rid not in ref_aliases:
+                                        ref_aliases[rid] = dval
                                 elif not (e_flags & 0x0001):  # not FLAG_COMPLEX
                                     vpos = epos + e_sz
                                     if vpos + 8 <= tend:
@@ -307,9 +322,95 @@ def parse_arsc_bytes(
                                         if dtype == 0x03:
                                             val = gpool.get(dval)
                                             if val:
-                                                resolved[rid] = val
+                                                _store_resolved(rid, val)
+                                        elif dtype == 0x01 and dval and dval != rid and rid not in ref_aliases:
+                                            ref_aliases[rid] = dval
                     poff += t_size
         off += csize
+
+    # 1 跳 TYPE_REFERENCE 别名解析（严格防环；若目标不在初始 want_res_ids 中则补扫一次）
+    missing_targets = {
+        dst_rid for src_rid, dst_rid in ref_aliases.items()
+        if src_rid not in resolved and dst_rid not in resolved and dst_rid != src_rid and dst_rid > 0
+    }
+    if missing_targets and gpool is not None:
+        m_by_pt: Dict[Tuple[int, int], Set[int]] = {}
+        for rid in missing_targets:
+            m_by_pt.setdefault(((rid >> 24) & 0xFF, (rid >> 16) & 0xFF), set()).add(rid & 0xFFFF)
+        off2 = hsize0
+        while off2 + 8 <= total:
+            ctype2, chsize2, csize2 = struct.unpack_from("<HHI", raw, off2)
+            if chsize2 < 8 or csize2 < chsize2 or off2 + csize2 > total:
+                break
+            if ctype2 == RES_TABLE_PACKAGE_TYPE and chsize2 >= 284:
+                pkg_id2 = struct.unpack_from("<I", raw, off2 + 8)[0]
+                type_id_off2 = struct.unpack_from("<I", raw, off2 + 284)[0] if chsize2 >= 288 else 0
+                poff2 = off2 + chsize2
+                pend2 = off2 + csize2
+                while poff2 + 8 <= pend2:
+                    t_type2, t_hsize2, t_size2 = struct.unpack_from("<HHI", raw, poff2)
+                    if t_hsize2 < 8 or t_size2 < t_hsize2 or poff2 + t_size2 > pend2:
+                        break
+                    if t_type2 == RES_TABLE_TYPE_TYPE and t_hsize2 >= 20:
+                        raw_tid2 = raw[poff2 + 8]
+                        tid2 = (raw_tid2 + type_id_off2) if raw_tid2 else 0
+                        w_ent2 = m_by_pt.get((pkg_id2, tid2))
+                        if w_ent2:
+                            t_flags2 = raw[poff2 + 9]
+                            ecount2, estart2 = struct.unpack_from("<II", raw, poff2 + 12)
+                            arr_off2 = poff2 + t_hsize2
+                            tend2 = poff2 + t_size2
+                            for eidx2 in w_ent2:
+                                rid2 = (pkg_id2 << 24) | (tid2 << 16) | eidx2
+                                prev2 = resolved.get(rid2)
+                                if prev2 is not None and (prev2.startswith("res/") or not prev2.isascii()):
+                                    continue
+                                e_rel2: Optional[int] = None
+                                if t_flags2 & 0x01:
+                                    n_pairs2 = min(ecount2, max(0, (tend2 - arr_off2) // 4))
+                                    for si2 in range(n_pairs2):
+                                        s_idx2, s_off162 = struct.unpack_from("<HH", raw, arr_off2 + si2 * 4)
+                                        if s_idx2 == eidx2:
+                                            e_rel2 = s_off162 * 4
+                                            break
+                                elif t_flags2 & 0x02:
+                                    if eidx2 < ecount2 and arr_off2 + (eidx2 + 1) * 2 <= tend2:
+                                        v162 = struct.unpack_from("<H", raw, arr_off2 + eidx2 * 2)[0]
+                                        if v162 != 0xFFFF:
+                                            e_rel2 = v162 * 4
+                                else:
+                                    if eidx2 < ecount2 and arr_off2 + (eidx2 + 1) * 4 <= tend2:
+                                        v322 = struct.unpack_from("<I", raw, arr_off2 + eidx2 * 4)[0]
+                                        if v322 != 0xFFFFFFFF:
+                                            e_rel2 = v322
+                                if e_rel2 is None:
+                                    continue
+                                epos2 = poff2 + estart2 + e_rel2
+                                if epos2 < poff2 or epos2 + 8 > tend2:
+                                    continue
+                                e_sz2, e_flags2 = struct.unpack_from("<HH", raw, epos2)
+                                if e_flags2 & 0x0008:
+                                    dtype2 = (e_flags2 >> 8) & 0xFF
+                                    dval2 = struct.unpack_from("<I", raw, epos2 + 4)[0]
+                                    if dtype2 == 0x03:
+                                        val2 = gpool.get(dval2)
+                                        if val2:
+                                            _store_resolved(rid2, val2)
+                                elif not (e_flags2 & 0x0001):
+                                    vpos2 = epos2 + e_sz2
+                                    if vpos2 + 8 <= tend2:
+                                        dtype2 = raw[vpos2 + 3]
+                                        dval2 = struct.unpack_from("<I", raw, vpos2 + 4)[0]
+                                        if dtype2 == 0x03:
+                                            val2 = gpool.get(dval2)
+                                            if val2:
+                                                _store_resolved(rid2, val2)
+                    poff2 += t_size2
+            off2 += csize2
+
+    for src_rid, dst_rid in ref_aliases.items():
+        if src_rid not in resolved and dst_rid in resolved and dst_rid != src_rid:
+            resolved[src_rid] = resolved[dst_rid]
 
     if umeng_hits >= 3:
         arsc_sdk_ids.add("com.umeng")
@@ -404,6 +505,7 @@ def pierce_disguised_dex_and_native(
 ) -> Dict[str, Any]:
     """探测 assets/ 伪装与嵌套 DEX，以及加固/VMP 场景下的原生 JNI .so 切片。"""
     hidden_dex: List[str] = []
+    api_scanned_extra: List[str] = []
     jni_counts: Dict[str, int] = {}
     ep_parts: List[Dict[str, Any]] = []
     native_domains: Set[str] = set()
@@ -421,20 +523,24 @@ def pierce_disguised_dex_and_native(
     for info in asset_cands:
         if inspected >= _MAX_HIDDEN_DEX_CANDIDATES or hidden_budget <= 0:
             break
+        cap = min(_MAX_HIDDEN_DEX_ENTRY, hidden_budget)
+        if cap <= 4 or info.file_size > cap:
+            continue
         inspected += 1
         try:
             with zf.open(info) as fh:
                 head = fh.read(4)
                 if head == b"dex\n":
-                    rest = fh.read(min(_MAX_HIDDEN_DEX_ENTRY, hidden_budget))
+                    rest = fh.read(cap - 4 + 1)
                     raw = head + rest
-                    if len(raw) > _MAX_HIDDEN_DEX_ENTRY:
+                    if len(raw) > cap or len(raw) < 0x70:
                         continue
                     hidden_budget -= len(raw)
                     hidden_dex.append(info.filename)
                     if api_acc is not None:
                         api_acc.feed(raw)
                         api_acc.flush()
+                        api_scanned_extra.append(info.filename)
                     _scan_raw_dex_into_counts(raw, dex_counts)
                     if analyze_dex_fn is not None and dg_results is not None:
                         try:
@@ -450,26 +556,27 @@ def pierce_disguised_dex_and_native(
                         except Exception:
                             pass
                 elif head == b"PK\x03\x04":
-                    rest = fh.read(min(_MAX_HIDDEN_DEX_ENTRY, hidden_budget))
+                    rest = fh.read(cap - 4 + 1)
                     raw_zip = head + rest
-                    if len(raw_zip) > _MAX_HIDDEN_DEX_ENTRY:
+                    if len(raw_zip) > cap:
                         continue
                     try:
                         with warnings.catch_warnings():
                             warnings.simplefilter("ignore", UserWarning)
                             with zipfile.ZipFile(io.BytesIO(raw_zip)) as inner_zf:
                                 for inner in inner_zf.infolist():
+                                    inner_cap = min(_MAX_HIDDEN_DEX_ENTRY, hidden_budget)
                                     if (
-                                        hidden_budget <= 0
+                                        inner_cap < 0x70
                                         or not safe_name(inner.filename)
                                         or not inner.filename.lower().endswith(".dex")
                                         or inner.file_size <= 0
-                                        or inner.file_size > _MAX_HIDDEN_DEX_ENTRY
+                                        or inner.file_size > inner_cap
                                     ):
                                         continue
                                     with inner_zf.open(inner) as ifh:
-                                        idraw = ifh.read(min(_MAX_HIDDEN_DEX_ENTRY, hidden_budget))
-                                    if len(idraw) < 0x70 or idraw[:4] != b"dex\n":
+                                        idraw = ifh.read(inner_cap + 1)
+                                    if len(idraw) > inner_cap or len(idraw) < 0x70 or idraw[:4] != b"dex\n":
                                         continue
                                     hidden_budget -= len(idraw)
                                     label = f"{info.filename}!{inner.filename}"
@@ -477,6 +584,7 @@ def pierce_disguised_dex_and_native(
                                     if api_acc is not None:
                                         api_acc.feed(idraw)
                                         api_acc.flush()
+                                        api_scanned_extra.append(label)
                                     _scan_raw_dex_into_counts(idraw, dex_counts)
                                     if analyze_dex_fn is not None and dg_results is not None:
                                         try:
@@ -513,6 +621,7 @@ def pierce_disguised_dex_and_native(
             if api_acc is not None:
                 api_acc.feed(raw)
                 api_acc.flush()
+                api_scanned_extra.append(info.filename)
             ep_s = endpoints_mod.extract_endpoints([raw])
             if ep_s.get("urls") or ep_s.get("domains"):
                 ep_parts.append(ep_s)
@@ -533,6 +642,7 @@ def pierce_disguised_dex_and_native(
     }
     return {
         "hiddenDex": hidden_dex[:20],
+        "apiScanned": api_scanned_extra[:80],
         "jniPackages": jni_pkgs,
         "nativeDomainsCount": len(native_domains),
         "endpoints": merged_ep,

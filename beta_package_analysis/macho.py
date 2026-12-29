@@ -197,13 +197,14 @@ def _select_macho_slices(data: bytes) -> List[Tuple[int, int]]:
     if n < 28:
         return []
     magic_be = struct.unpack_from(">I", data, 0)[0]
-    if magic_be in (FAT_MAGIC, 0xCAFEBABF):
+    if magic_be in (FAT_MAGIC, FAT_MAGIC_64, FAT_CIGAM, 0xBFBAFECA):
         if n < 8:
             return []
-        nfat = struct.unpack_from(">I", data, 4)[0]
+        f_endian = ">" if magic_be in (FAT_MAGIC, FAT_MAGIC_64) else "<"
+        is_64 = magic_be in (FAT_MAGIC_64, 0xBFBAFECA)
+        nfat = struct.unpack_from(f_endian + "I", data, 4)[0]
         if nfat == 0 or nfat > _MAX_FAT_ARCH:
             return []
-        is_64 = (magic_be == 0xCAFEBABF)
         entry_sz = 32 if is_64 else 20
         if 8 + nfat * entry_sz > n:
             return []
@@ -211,11 +212,11 @@ def _select_macho_slices(data: bytes) -> List[Tuple[int, int]]:
         arm64_slices = []
         for i in range(nfat):
             off = 8 + i * entry_sz
-            cputype = struct.unpack_from(">I", data, off)[0]
+            cputype = struct.unpack_from(f_endian + "I", data, off)[0]
             if is_64:
-                s_off, s_size = struct.unpack_from(">QQ", data, off + 8)
+                s_off, s_size = struct.unpack_from(f_endian + "QQ", data, off + 8)
             else:
-                s_off, s_size = struct.unpack_from(">II", data, off + 8)
+                s_off, s_size = struct.unpack_from(f_endian + "II", data, off + 8)
             if s_off < 8 or s_size < 28 or s_off + s_size > n:
                 continue
             slices.append((s_off, s_size))

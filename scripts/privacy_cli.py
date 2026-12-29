@@ -219,7 +219,8 @@ def _artifact_has_raw_facts(art):
                   "capabilities", "thirdPartyFrameworks", "assets", "nativeLibs",
                   "apiRefs", "policyPages", "appConfig", "privacyCollected",
                   "requiredReasonAPIs", "trackingDomains",
-                  "harmonyPermissions", "ohpmPackages", "dexGraph", "macho")
+                  "harmonyPermissions", "ohpmPackages", "dexGraph", "macho",
+                  "pierce", "endpoints", "features", "packer")
     )
 
 
@@ -312,6 +313,7 @@ def cmd_analyze(req, progress_cb=None, cancel_event=None):
                 artifact = dict(artifact)
                 artifact["findings"] = _judge_mod.evaluate(
                     artifact, platform, policy=policy_text or None)
+                artifact["judgeStats"] = _judge_mod.summarize(artifact["findings"])
                 artifact["crossChecked"] = bool(policy_text)
                 artifact["crossPolicySig"] = cur_sig
                 pkg_platform = platform

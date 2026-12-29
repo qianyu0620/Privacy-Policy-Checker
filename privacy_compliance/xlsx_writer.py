@@ -319,6 +319,31 @@ class XlsxBuilder:
                 ("敏感通道：" + cp) if cp else "检测到跨端运行容器",
             ])
 
+        pierce = artifact.get("pierce") if isinstance(artifact.get("pierce"), dict) else {}
+        p_parts = []
+        if isinstance(pierce.get("realApplication"), str) and pierce.get("realApplication"):
+            p_parts.append(f"原始Application：{pierce['realApplication']}")
+        p_sdks = [str(x) for x in _as_list(pierce.get("sdkIds"))[:10] if x]
+        if p_sdks:
+            p_parts.append("破壳还原SDK：" + "、".join(p_sdks))
+        p_hdex = [str(x) for x in _as_list(pierce.get("hiddenDex"))[:6] if x]
+        if p_hdex:
+            p_parts.append("伪装/嵌套DEX：" + "、".join(p_hdex))
+        try:
+            nd_cnt = int(pierce.get("nativeDomainsCount") or 0)
+        except (TypeError, ValueError):
+            nd_cnt = 0
+        if nd_cnt > 0:
+            p_parts.append(f"原生SO域名：{nd_cnt}个")
+        if p_parts:
+            _append([
+                "静态破壳线索",
+                "5.1.3.3、5.8.4.4",
+                "静态多通道破壳",
+                "需实测",
+                "；".join(p_parts)[:600],
+            ])
+
         gates = [
             g for g in (_as_list(dg.get("sdkComplianceGates")) + _as_list(mc.get("sdkComplianceGates")))
             if isinstance(g, dict)

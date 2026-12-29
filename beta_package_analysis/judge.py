@@ -1740,11 +1740,16 @@ def evaluate(pkg: Dict[str, Any], platform: str = "android",
 
     known = _known_rules(platform)
     order = {"high": 3, "medium": 2, "low": 1}
+    rank = {"倾向不符合": 3, "需实测": 2, "倾向符合": 1}
     grouped: Dict[str, Dict[str, Any]] = {}
+    bad_evs: Dict[str, List[str]] = {}
+    other_evs: Dict[str, List[str]] = {}
     for item in raw:
         no = item["no"]
         if known is not None and no not in known:
             continue          # 该平台口径没有这条，丢掉不硬套
+        ev_text = item["evidence"]
+        is_bad = item["suggested"] == "倾向不符合"
         g = grouped.get(no)
         if g is None:
             grouped[no] = {
@@ -1754,21 +1759,38 @@ def evaluate(pkg: Dict[str, Any], platform: str = "android",
                 "conclusion": "待核实",
                 "suggested": item["suggested"],
                 "confidence": item["confidence"],
-                "evidence": [item["evidence"]],
+                "evidence": [],
                 "ask": item["ask"],
                 "sources": [item["source"]] if item.get("source") else [],
             }
+            bad_evs[no] = [ev_text] if is_bad else []
+            other_evs[no] = [] if is_bad else [ev_text]
             continue
-        if item["evidence"] not in g["evidence"]:
-            g["evidence"].append(item["evidence"])
+        if is_bad:
+            if ev_text not in bad_evs[no]:
+                bad_evs[no].append(ev_text)
+        else:
+            if ev_text not in other_evs[no] and ev_text not in bad_evs[no]:
+                other_evs[no].append(ev_text)
         if item.get("source") and item["source"] not in g["sources"]:
             g["sources"].append(item["source"])
-        # 组内取最强方向：倾向不符合 > 需实测 > 倾向符合
-        rank = {"倾向不符合": 3, "需实测": 2, "倾向符合": 1}
+        # 组内取最强方向：倾向不符合 > 需实测 > 倾向符合；升级为倾向不符合时同步提升 kind 与 ask
         if rank.get(item["suggested"], 0) > rank.get(g["suggested"], 0):
+            if is_bad:
+                g["kind"] = item["kind"]
+                g["ask"] = item["ask"]
             g["suggested"] = item["suggested"]
         if order.get(item["confidence"], 0) > order.get(g["confidence"], 0):
             g["confidence"] = item["confidence"]
+
+    for no, g in grouped.items():
+        merged_ev: List[str] = []
+        seen_ev = set()
+        for e in bad_evs[no] + other_evs[no]:
+            if e not in seen_ev:
+                seen_ev.add(e)
+                merged_ev.append(e)
+        g["evidence"] = merged_ev
 
     out = sorted(grouped.values(), key=lambda x: _no_key(x["no"]))
     for g in out:

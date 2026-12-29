@@ -171,8 +171,9 @@ def _scan_hap_bytecode_and_policy(
                             if ext in blob:
                                 ohpm_hits.add(ext.decode("ascii", "ignore").lower())
                         if b"http://" in blob or b"https://" in blob:
-                            ep_parts.append(endpoints_mod.extract_endpoints([blob]))
-                        carry = blob[-128:]
+                            if len(blob) > 256:
+                                ep_parts.append(endpoints_mod.extract_endpoints([blob[:-256]]))
+                        carry = blob[-256:]
                     if need_pol and rem_pol > 0:
                         psub = chunk if len(chunk) <= rem_pol else chunk[:rem_pol]
                         if is_so:
@@ -180,6 +181,8 @@ def _scan_hap_bytecode_and_policy(
                         else:
                             policy_budget -= len(psub)
                         policy_acc.feed(psub)
+                if need_abc and carry and (b"http://" in carry or b"https://" in carry):
+                    ep_parts.append(endpoints_mod.extract_endpoints([carry]))
         except ZIP_ERRORS:
             continue
         if need_abc:

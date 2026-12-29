@@ -386,11 +386,16 @@ def _infer_subject(url: str, anchor: str, context: str, role: str) -> str:
         return ""
 
 
+_TEMPLATE_URL_RE = re.compile(r"%(?:\d+\$)?s(?![A-Za-z0-9])|%\d+\$[sdioxXf]|\{[A-Za-z0-9_]+\}")
+
+
 def _add_candidate(items: List[Dict], seen: Dict[str, int], raw_url: str, *,
                    anchor: str = "", context: str = "", heading: str = "",
                    source: str = "policy_text") -> None:
     url = _clean_url(raw_url)
     if not url or _is_ignored_url(url):
+        return
+    if source == "artifact_entry" and _TEMPLATE_URL_RE.search(url):
         return
     key = _url_key(url)
     ctx_clean = re.sub(r"\s+", " ", (context or "").strip())[:360]
@@ -557,9 +562,13 @@ def extract_policy_links(policy, sdk_text: str = "", artifact: Optional[Dict] = 
 
     # 4) 安装包静态解析出的政策入口 URL
     if isinstance(artifact, dict):
-        entry = artifact.get("policyEntry") or {}
-        for u in (entry.get("urls") or []):
-            _add_candidate(items, seen, str(u or ""), context="安装包政策入口", source="artifact_entry")
+        entry = artifact.get("policyEntry")
+        if isinstance(entry, dict):
+            raw_urls = entry.get("urls")
+            if isinstance(raw_urls, list):
+                for u in raw_urls:
+                    if isinstance(u, str) and u:
+                        _add_candidate(items, seen, u, context="安装包政策入口", source="artifact_entry")
 
     # 优先级排序：sdk_list → sdk_policy → app_policy → vendor_home，同级保持原文顺序
     order = {"sdk_list": 0, "sdk_policy": 1, "app_policy": 2, "vendor_home": 3}

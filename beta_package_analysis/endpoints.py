@@ -8,8 +8,9 @@ from collections import Counter
 from typing import Any, Dict, Iterable, List
 from urllib.parse import urlsplit
 
-_URL_BYTES_RE = re.compile(rb"https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]{4,240}")
-_URL_STR_RE = re.compile(r"https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]{4,240}")
+_URL_BYTES_RE = re.compile(rb"https?://[A-Za-z0-9._~:/?#\[\]@!$&()*+,;=%-]{4,240}")
+_URL_STR_RE = re.compile(r"https?://[A-Za-z0-9._~:/?#\[\]@!$&()*+,;=%-]{4,240}")
+_GLUED_URL_SPLIT_RE = re.compile(r"[;,|]+(?=https?://)", re.I)
 
 _BOILERPLATE_DOMAINS = frozenset({
     "schemas.android.com",
@@ -25,6 +26,22 @@ _BOILERPLATE_DOMAINS = frozenset({
     "schemas.microsoft.com",
     "apache.org",
     "www.apache.org",
+    "maven.apache.org",
+    "opensource.org",
+    "www.opensource.org",
+    "gnu.org",
+    "www.gnu.org",
+    "creativecommons.org",
+    "eclipse.org",
+    "www.eclipse.org",
+    "mozilla.org",
+    "www.mozilla.org",
+    "slf4j.org",
+    "www.slf4j.org",
+    "loopj.com",
+    "ietf.org",
+    "tools.ietf.org",
+    "rfc-editor.org",
     "www.apple.com",
     "apple.com",
     "developer.apple.com",
@@ -36,6 +53,10 @@ _BOILERPLATE_DOMAINS = frozenset({
     "example.org",
     "example.net",
 })
+
+_DOC_URL_SUBSTRINGS = (
+    "lbs.amap.com/api/android-location-sdk/guide/",
+)
 
 _TRAILING_TRIM = ".,;:!?)>]}'\"\\`"
 MAX_URLS = 120
@@ -62,7 +83,7 @@ def _valid_host(host: str) -> bool:
         return False
     if any(h.endswith("." + b) for b in (
         "schemas.android.com", "w3.org", "ns.adobe.com", "openxmlformats.org",
-        "schemas.microsoft.com", "apple.com",
+        "schemas.microsoft.com", "apple.com", "apache.org", "gnu.org", "ietf.org",
     )):
         return False
     try:
@@ -103,28 +124,31 @@ def extract_endpoints(items: Iterable[Any], *, max_urls: int = MAX_URLS, max_dom
             cands = (m.group(0) for m in _URL_STR_RE.finditer(item))
         else:
             continue
-        for cand in cands:
-            u = _clean_url(cand)
-            if len(u) < 10:
-                continue
-            try:
-                sp = urlsplit(u)
-            except ValueError:
-                continue
-            scheme = (sp.scheme or "").lower()
-            if scheme not in ("http", "https"):
-                continue
-            host = (sp.hostname or "").strip().lower().rstrip(".")
-            if not _valid_host(host):
-                continue
-            domain_counts[host] += 1
-            if u not in urls_seen and len(urls) < max_urls:
-                urls_seen.add(u)
-                urls.append(u)
-                if scheme == "https":
-                    https_urls.append(u)
-                else:
-                    http_urls.append(u)
+        for raw_cand in cands:
+            for cand in _GLUED_URL_SPLIT_RE.split(raw_cand):
+                u = _clean_url(cand)
+                if len(u) < 10:
+                    continue
+                if any(doc_s in u.lower() for doc_s in _DOC_URL_SUBSTRINGS):
+                    continue
+                try:
+                    sp = urlsplit(u)
+                except ValueError:
+                    continue
+                scheme = (sp.scheme or "").lower()
+                if scheme not in ("http", "https"):
+                    continue
+                host = (sp.hostname or "").strip().lower().rstrip(".")
+                if not _valid_host(host):
+                    continue
+                domain_counts[host] += 1
+                if u not in urls_seen and len(urls) < max_urls:
+                    urls_seen.add(u)
+                    urls.append(u)
+                    if scheme == "https":
+                        https_urls.append(u)
+                    else:
+                        http_urls.append(u)
 
     domains = [d for d, _ in domain_counts.most_common(max_domains)]
     return {

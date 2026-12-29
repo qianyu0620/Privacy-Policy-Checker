@@ -346,7 +346,8 @@ def parse_wxapkg(data, wxid: str = "") -> dict:
         raw = data.read(MAX_FILE_SIZE + 1)
     else:
         raw = bytes(data or b"")
-    check_size(len(raw))
+    orig_size = len(raw)
+    check_size(orig_size)
 
     decrypted = False
     encryption_type = ""
@@ -394,7 +395,7 @@ def parse_wxapkg(data, wxid: str = "") -> dict:
         if decrypted:
             return {
                 "format": "wxapkg",
-                "size": len(raw),
+                "size": orig_size,
                 "files": [],
                 "fileCount": 0,
                 "header": raw[:16].hex(),
@@ -405,7 +406,7 @@ def parse_wxapkg(data, wxid: str = "") -> dict:
                 "error": "V1MMWX 解密后包头校验失败，请确认小程序 AppID（%s）是否与该包匹配" % used_wxid[:32],
             }
         # 头部像 wxapkg 但结构读不出来：如实返回，不伪造 files
-        return {"format": "wxapkg", "size": len(raw), "files": [],
+        return {"format": "wxapkg", "size": orig_size, "files": [],
                 "header": raw[:16].hex(), "error": "unrecognised wxapkg layout",
                 "variant": ""}
 
@@ -418,9 +419,14 @@ def parse_wxapkg(data, wxid: str = "") -> dict:
     app_cfg = _read_app_config(pkg)
     caps = _scan_apis(pkg)
     eps = _scan_endpoints(pkg)
+    try:
+        from .policy_scan import scan_bytes as _scan_policy_bytes
+        policy_entry = _scan_policy_bytes(raw)
+    except Exception as exc:
+        policy_entry = {"hasEntry": False, "error": str(exc)[:200]}
     out = {
         "format": "wxapkg",
-        "size": len(raw),
+        "size": orig_size,
         "header": pkg.header,
         "variant": pkg.variant,
         "encrypted": pkg.encrypted,
@@ -434,6 +440,7 @@ def parse_wxapkg(data, wxid: str = "") -> dict:
         "capabilities": caps,
         "thirdParty": _scan_third_party(pkg),
         "policyPages": _scan_policy_pages(pkg),
+        "policyEntry": policy_entry,
         "endpoints": eps,
     }
     if decrypted and used_wxid:

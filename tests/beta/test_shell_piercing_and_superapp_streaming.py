@@ -110,8 +110,8 @@ def _build_arsc(
                 sidx = g_index[sval]
                 dense.append(cur // 4 if mode == "offset16" else cur)
                 if mode == "compact":
-                    # AAPT2 FLAG_COMPACT (0x0004): keyIdx(u16) | flags(0x0004 | (TYPE_STRING << 8)) | valueData(u32)
-                    entry = struct.pack("<HHI", kidx, 0x0004 | (0x03 << 8), sidx)
+                    # AAPT2 FLAG_COMPACT (0x0008; 0x0004 is FLAG_WEAK): keyIdx(u16) | flags | valueData(u32)
+                    entry = struct.pack("<HHI", kidx, 0x0008 | (0x03 << 8), sidx)
                 else:
                     entry = struct.pack("<HHI", 8, 0, kidx) + struct.pack("<HBBI", 8, 0, 0x03, sidx)
                 body_parts.append(entry)

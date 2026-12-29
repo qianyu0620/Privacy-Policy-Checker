@@ -86,6 +86,17 @@ class _Acc:
             self._scan(self.carry, limit=None)
             self.carry = b""
 
+    def merge_from(self, other: "_Acc") -> None:
+        other.flush()
+        for ph, cnt in other.hits.items():
+            self.hits[ph] = self.hits.get(ph, 0) + cnt
+        for u in other.urls:
+            if len(self.urls) >= self.max_urls:
+                break
+            if u not in self._seen_urls:
+                self._seen_urls.add(u)
+                self.urls.append(u)
+
     def _scan(self, data: bytes, limit: Optional[int] = None) -> None:
         hits = self.hits
         if limit is None:
@@ -229,9 +240,14 @@ def scan_zip(zf: zipfile.ZipFile, max_bytes: int = 64 * 1024 * 1024) -> Dict[str
         return {"hasEntry": False, "phrases": {}, "urls": [],
                 "httpsUrls": [], "httpUrls": [], "plaintextEntry": False,
                 "scanned": [], "skipped": "读取条目失败"}
-    targets = [n for n in names
-               if (n.lower().endswith(_TEXTY) or _looks_binary_entry(n))
-               and not n.endswith("/")]
+    from .dex import dex_sort_key
+
+    all_targets = [n for n in names
+                   if (n.lower().endswith(_TEXTY) or _looks_binary_entry(n))
+                   and not n.endswith("/")]
+    dex_targets = sorted((n for n in all_targets if n.lower().endswith(".dex")), key=dex_sort_key)
+    non_dex_targets = [n for n in all_targets if not n.lower().endswith(".dex")]
+    targets = dex_targets + non_dex_targets
     acc = _Acc()
     actual_scanned: List[str] = []
     budget = max_bytes
