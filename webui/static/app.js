@@ -68,6 +68,7 @@ const state = {
     exported: null,
     review: null, // { confirmed: false, generatedAdvice: {} }
     busy: "",
+    busyToken: null,
     project: { id: "", name: "" },  // 当前项目（自动保存的目标）
     projects: [],                    // 项目栏列表
     saveTimer: null,
@@ -358,14 +359,20 @@ const state = {
     };
   }
 
+  function allocProjectId() {
+    let id = "";
+    for (let i = 0; i < 12; i += 1) id += Math.floor(Math.random() * 16).toString(16);
+    return id;
+  }
+
   /** 立刻落盘（autosave 的最终动作）。force=false 时内容没变就跳过。 */
   async function flushSave(reason) {
     const form = currentFormState();
     const hasThing = form.policyText || form.policyName || state.result;
     if (!hasThing) return;
-    // 还没 id 且有实质内容 → 先建一个项目
-    const payload = Object.assign({}, form);
-    if (state.project.id) payload.id = state.project.id;
+    // 还没 id 且有实质内容 → 客户端预分配 12 位 hex id，避免并发保存建出重复孤儿项目
+    if (!state.project.id) state.project.id = allocProjectId();
+    const payload = Object.assign({}, form, { id: state.project.id });
     if (state.exported) payload.exported = true;
     if (state.result && state.result.ai) payload.aiUsed = !!(state.result.ai || {}).used;
     const seq = ++state.saveSeq;
@@ -380,6 +387,7 @@ const state = {
       setSaveFlag("已保存 " + t.toLocaleTimeString(), "ok");
       saveState = "saved";
     } catch (err) {
+      if (seq !== state.saveSeq) return;
       setSaveFlag("保存失败：" + err.message, "bad");
       saveState = "error";
     }
@@ -436,15 +444,41 @@ const state = {
     }
   }
 
+  function resetBusyState() {
+    state.busy = "";
+    state.busyToken = null;
+    if ($("btnAnalyze")) $("btnAnalyze").disabled = false;
+    if ($("btnBetaParse")) $("btnBetaParse").disabled = false;
+    if ($("btnExport")) $("btnExport").disabled = false;
+  }
+
+  function catalogGroup(p) {
+    const v = String(p || "").trim().toLowerCase();
+    return (v === "app" || v === "android") ? "app" : v;
+  }
+
+  function normalizePlatformUi(p) {
+    let v = String(p || "").trim() || "weixin";
+    if (v === "app") v = "android";
+    const sel = $("platform");
+    if (sel && sel.options && sel.options.length) {
+      const exists = Array.from(sel.options).some((o) => o.value === v);
+      if (!exists) v = "weixin";
+    }
+    return v;
+  }
+
   let viewGeneration = 0, reviewRevision = 0, overridePlatform = "";
   function applyProject(p) {
     abortActiveRequest();
+    resetBusyState();
     cancelPendingSave();
-    ++viewGeneration; ++state.saveSeq; invalidateReview(); overridePlatform = p.platform || "weixin";
+    const uiPlat = normalizePlatformUi(p.platform);
+    ++viewGeneration; ++state.saveSeq; invalidateReview(); overridePlatform = uiPlat;
     state.project = { id: p.id, name: p.name || "" };
     $("projectName").value = p.name || "";
     $("productName").value = p.productName || "";
-    $("platform").value = p.platform || "weixin";
+    $("platform").value = uiPlat;
     // 正式报告口径是严格档；已保存项目若有明确口径则原样恢复
     $("standard").value = p.standard || "strict";
     $("policyText").value = p.policyText || "";
@@ -473,8 +507,9 @@ const state = {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  function newProject() {
+  function newProject(opts = {}) {
     abortActiveRequest();
+    resetBusyState();
     cancelPendingSave();
     ++viewGeneration; ++state.saveSeq; invalidateReview(); overridePlatform = "";
     state.project = { id: "", name: "" };
@@ -494,8 +529,8 @@ const state = {
     $("cardExport").classList.add("hidden");
     if (typeof renderLinks === "function") renderLinks(null);
     setSaveFlag("");
-    closeDrawer();
-    toast("已新建项目");
+    if (!opts.keepDrawer) closeDrawer();
+    if (!opts.silent) toast("已新建项目");
   }
 
   function fmtTime(ms) {
@@ -574,8 +609,12 @@ const state = {
       e.stopPropagation();
       if (!confirm("删除项目「" + (p.name || p.id) + "」？该操作不可恢复。")) return;
       try {
-        await postJson("/projects/delete", { id: p.id });
-        if (state.project.id === p.id) state.project = { id: "", name: "" };
+        const res = await postJson("/projects/delete", { id: p.id });
+        if (res && res.ok === false) throw new Error(res.error || "删除失败");
+        if (state.project.id === p.id) {
+          newProject({ silent: true, keepDrawer: true });
+          toast("已删除当前项目");
+        }
         await loadProjects();
       } catch (err) { toast("删除失败：" + err.message, true); }
     };
@@ -622,6 +661,7 @@ const state = {
     if (!raw) return false;
     try {
       const u = new URL(raw);
+      if (u.protocol !== "http:" && u.protocol !== "https:") return false;
       const host = (u.hostname || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
       return host === "localhost" || host === "::1" || /^127(?:\.\d{1,3}){3}$/.test(host);
     } catch (e) {
@@ -630,6 +670,9 @@ const state = {
   }
 
   function hasAiAuth() {
+    if ($("provider") && $("provider").value === "custom" && !($("baseUrl") && $("baseUrl").value.trim())) {
+      return false;
+    }
     return Boolean($("apiKey") && $("apiKey").value.trim()) || canUseKeylessAi();
   }
 
@@ -663,21 +706,30 @@ const state = {
 
   async function fetchModels() {
     const out = $("modelResult");
+    const reqProvider = $("provider").value;
+    const reqBase = $("baseUrl").value.trim();
+    if (reqProvider === "custom" && !reqBase) {
+      out.className = "mini bad";
+      out.textContent = "自定义服务商请先填写接口地址（Base URL）";
+      return;
+    }
     out.className = "mini";
     out.textContent = "正在拉取…";
     $("btnModels").disabled = true;
     try {
       const res = await postJson("/models", {
-        provider: $("provider").value,
-        baseUrl: $("baseUrl").value.trim(),
+        provider: reqProvider,
+        baseUrl: reqBase,
         apiKey: $("apiKey").value.trim(),
       }, 30000);
+      if ($("provider").value !== reqProvider || $("baseUrl").value.trim() !== reqBase) return;
       const models = (res && res.models) || [];
       if (models.length) {
         fillModelList(models);
-        // 当前填的模型不在列表里就换成第一个，免得用户拿着一个已下线的名字去测
-        if (!$("model").value.trim() || models.indexOf($("model").value.trim()) < 0) {
+        // 仅在模型名为空时自动填入推荐值，绝不覆盖用户手动填写的自定义模型名
+        if (!$("model").value.trim()) {
           $("model").value = res.defaultModel || models[0];
+          saveModelSettings();
         }
         out.className = "mini ok";
         out.textContent = (res.source === "remote" ? "已拉取 " + models.length + " 个模型" : "预置 " + models.length + " 个模型（拉取失败）")
@@ -687,6 +739,7 @@ const state = {
         out.textContent = (res && (res.note || res.error)) || "没有拿到模型列表，请直接手填模型名";
       }
     } catch (err) {
+      if ($("provider").value !== reqProvider || $("baseUrl").value.trim() !== reqBase) return;
       out.className = "mini bad";
       out.textContent = "失败：" + err.message;
     } finally {
@@ -696,6 +749,11 @@ const state = {
 
   async function testConnection() {
     const out = $("testResult");
+    if ($("provider").value === "custom" && !$("baseUrl").value.trim()) {
+      out.className = "mini bad";
+      out.textContent = "自定义服务商请先填写接口地址（Base URL）";
+      return;
+    }
     out.className = "mini";
     out.textContent = "正在连接…";
     $("btnTest").disabled = true;
@@ -793,7 +851,9 @@ const state = {
       hint.textContent = "文件超过 200MiB 上限，已拒绝解析";
       return;
     }
+    const runToken = {};
     state.busy = "beta";
+    state.busyToken = runToken;
     const generation = viewGeneration;
     const project = state.project;
     $("btnBetaParse").disabled = true;
@@ -806,7 +866,11 @@ const state = {
       // 政策原文能让「包里检出、政策没提」的 SDK 直接给出方向。
       // AI 研判直接用「AI 语义研判」那张卡的 Key/模型，不另设一套凭据——
       // 两处填不同的 Key 是纯粹的自找麻烦。
-      const useAi = $("betaUseAi").checked && hasAiAuth();
+      const useAiChecked = Boolean($("betaUseAi") && $("betaUseAi").checked);
+      if (useAiChecked && $("provider") && $("provider").value === "custom" && !$("baseUrl").value.trim()) {
+        toast("自定义服务商请先填写接口地址（Base URL），本次仅做静态解析", true);
+      }
+      const useAi = useAiChecked && hasAiAuth();
       // 政策正文优先用文本框里的；导入的是 docx/pdf 时文本框是空的，
       // 就把文件本身交给后端解成文本 —— 否则「政策 + 安装包一起分析」名存实亡。
       const rawInputText = $("policyText").value.trim();
@@ -899,8 +963,11 @@ const state = {
     } finally {
       if (state.activeCtrl === ctrl) state.activeCtrl = null;
       prog.finish();
-      if (state.busy === "beta") state.busy = "";
-      $("btnBetaParse").disabled = false;
+      if (state.busyToken === runToken) {
+        state.busy = "";
+        state.busyToken = null;
+        $("btnBetaParse").disabled = false;
+      }
     }
   }
 
@@ -1254,7 +1321,10 @@ const state = {
   /* ── 检测 ──────────────────────────────────────────── */
 
   async function analyze() {
-    if (state.busy) return;
+    if (state.busy) {
+      toast("当前有任务正在执行，请稍候", true);
+      return;
+    }
     const text = $("policyText").value.trim();
     const hasFile = state.policy && state.policy.fileBase64;
     if (!text && !hasFile) {
@@ -1265,20 +1335,26 @@ const state = {
       toast("请填检测对象名称（会出现在报告封面与文件名）", true);
       return;
     }
+    const runToken = {};
     state.busy = "analyze";
+    state.busyToken = runToken;
     $("btnAnalyze").disabled = true;
     const probeLinks = Boolean($("probeLinks") && $("probeLinks").checked);
     $("analyzeNote").textContent = (probeLinks ? "正在联网核验政策内链接并研判…" : "研判中…（97 项，未开 AI 时约 1 秒）") +
       (state.artifact ? " · 已关联安装包证据 " + ((state.artifact.findings || []).length) + " 项" : "");
+    const useAiChecked = Boolean($("useAi") && $("useAi").checked);
+    if (useAiChecked && $("provider") && $("provider").value === "custom" && !$("baseUrl").value.trim()) {
+      toast("自定义服务商请先填写接口地址（Base URL），本次仅使用规则引擎", true);
+    }
     const project = state.project;
-    const generation = ++viewGeneration;
+    const generation = viewGeneration;
     invalidateReview();
     $("cardExport").classList.add("hidden");
 
     const payload = {
       platform: $("platform").value,
       standard: $("standard").value,
-      useAi: $("useAi").checked && hasAiAuth(),
+      useAi: useAiChecked && hasAiAuth(),
       probeLinks: probeLinks,
       apiKey: $("apiKey").value.trim(),
       baseUrl: $("baseUrl").value.trim(),
@@ -1340,19 +1416,27 @@ const state = {
           },
         });
         if (refreshed && (refreshed.cancelled || refreshed.code === "cancelled")) {
-          $("analyzeNote").textContent = "已取消本次检测";
-          toast("已取消检测");
+          if (generation === viewGeneration && project === state.project) {
+            $("analyzeNote").textContent = "已取消本次检测";
+            toast("已取消检测");
+          }
           if (state.activeCtrl === analyzeCtrl) state.activeCtrl = null;
           prog.finish();
-          state.busy = "";
-          $("btnAnalyze").disabled = false;
+          if (state.busyToken === runToken) {
+            state.busy = "";
+            state.busyToken = null;
+            $("btnAnalyze").disabled = false;
+          }
           return;
         }
         if (generation !== viewGeneration || project !== state.project) {
           if (state.activeCtrl === analyzeCtrl) state.activeCtrl = null;
           prog.finish();
-          state.busy = "";
-          $("btnAnalyze").disabled = false;
+          if (state.busyToken === runToken) {
+            state.busy = "";
+            state.busyToken = null;
+            $("btnAnalyze").disabled = false;
+          }
           return;
         }
         if (refreshed && refreshed.ok !== false && Array.isArray(refreshed.findings)) {
@@ -1379,8 +1463,11 @@ const state = {
           }
           if (state.activeCtrl === analyzeCtrl) state.activeCtrl = null;
           prog.finish();
-          state.busy = "";
-          $("btnAnalyze").disabled = false;
+          if (state.busyToken === runToken) {
+            state.busy = "";
+            state.busyToken = null;
+            $("btnAnalyze").disabled = false;
+          }
           return;
         }
         // 补跑失败不阻断政策侧检测：包侧证据仍然原样参与交叉核对。
@@ -1404,7 +1491,7 @@ const state = {
         toast("已取消检测");
         return;
       }
-      if (overridePlatform && overridePlatform !== payload.platform && res.ok) state.overrides = {};
+      if (overridePlatform && catalogGroup(overridePlatform) !== catalogGroup(payload.platform) && res.ok) state.overrides = {};
       if (res.ok) overridePlatform = payload.platform;
       if (res.ok === false || res.ok === undefined) {
         toast("检测失败：" + (res.error || "未知错误"), true);
@@ -1428,6 +1515,7 @@ const state = {
       }
       renderResult();
       await flushSave("analyze");
+      if (generation !== viewGeneration || project !== state.project) return;
       $("cardResult").classList.remove("hidden");
       const stamp = $("stampDate");
       if (stamp) {
@@ -1447,10 +1535,13 @@ const state = {
     } finally {
       if (state.activeCtrl === analyzeCtrl) state.activeCtrl = null;
       prog.finish();
-      if (state.busy === "analyze") state.busy = "";
-      $("btnAnalyze").disabled = false;
-      if ($("analyzeNote").textContent !== "已取消本次检测") {
-        $("analyzeNote").textContent = "";
+      if (state.busyToken === runToken) {
+        state.busy = "";
+        state.busyToken = null;
+        $("btnAnalyze").disabled = false;
+        if ($("analyzeNote").textContent !== "已取消本次检测") {
+          $("analyzeNote").textContent = "";
+        }
       }
     }
   }
@@ -1642,6 +1733,7 @@ const state = {
     };
     const wrap = $("tabs");
     wrap.innerHTML = "";
+    if (state.filter === "na" && !map.na) state.filter = "all";
     FILTERS.forEach(([key, label]) => {
       const n = map[key] || 0;
       if (key === "na" && !n) return;
@@ -1801,8 +1893,16 @@ const state = {
       sel.appendChild(o);
     });
     sel.onchange = () => {
-      setOverride(row.no, { conclusion: sel.value });
-      renderStats(); renderTabs(); renderItems();
+      const next = sel.value;
+      const curOv = state.overrides[row.no] || {};
+      const baseRow = ((state.result && state.result.rows) || []).find((x) => x.no === row.no) || row;
+      const patch = { conclusion: next };
+      if (next === "符合" || next === "不适用") {
+        patch.advice = "无";
+      } else if (curOv.advice === "无") {
+        patch.advice = (baseRow.advice && baseRow.advice !== "无") ? baseRow.advice : "";
+      }
+      setOverride(row.no, patch);
     };
     cLabel.appendChild(sel);
     bd.appendChild(cLabel);
@@ -1864,11 +1964,16 @@ const state = {
     try {
       img.src = url;
       await img.decode();
-      if (file.size <= IMAGE_MAX) return await new Promise((resolve, reject) => {
-        const r = new FileReader(); r.onload = () => resolve(r.result); r.onerror = () => reject(Error("读取失败")); r.readAsDataURL(file);
-      });
+      if (file.size <= IMAGE_MAX && img.width > 0 && img.height > 0 && img.width * img.height <= 20000000) {
+        const rawUrl = await new Promise((resolve, reject) => {
+          const r = new FileReader(); r.onload = () => resolve(r.result); r.onerror = () => reject(Error("读取失败")); r.readAsDataURL(file);
+        });
+        const b64Part = String(rawUrl || "").split(",")[1] || "";
+        if (b64Part.startsWith("iVBORw0KGgo") || b64Part.startsWith("/9j/")) return rawUrl;
+      }
       const canvas = document.createElement("canvas");
-      for (let scale = Math.min(1, 2400 / Math.max(img.width,img.height)); ; scale *= 0.75) {
+      const initScale = Math.min(1, 2400 / Math.max(img.width, img.height), Math.sqrt(20000000 / Math.max(1, img.width * img.height)));
+      for (let scale = initScale; ; scale *= 0.75) {
         canvas.width = Math.max(1, Math.round(img.width * scale)); canvas.height = Math.max(1, Math.round(img.height * scale));
         const ctx = canvas.getContext("2d"); ctx.fillStyle = "white"; ctx.fillRect(0,0,canvas.width,canvas.height); ctx.drawImage(img,0,0,canvas.width,canvas.height);
         const data = canvas.toDataURL("image/jpeg", 0.84);
@@ -1929,7 +2034,10 @@ const state = {
     $("exportStatus").textContent = ""; $("reviewAdvice").replaceChildren(); renderExportLinks();
   }
   async function doExport(confirm = false) {
-    if (state.busy) return;
+    if (state.busy) {
+      toast("当前有任务正在执行，请稍候", true);
+      return;
+    }
     if (pendingUploads.has(viewGeneration)) { toast("截图处理中，请稍后复核或导出", true); return; }
     if (confirm && !state.review) return;
     if (!state.result || state.result.standard !== $("standard").value || state.result.platform !== $("platform").value) {
@@ -1937,7 +2045,9 @@ const state = {
       return;
     }
     const revision = reviewRevision;
+    const runToken = {};
     state.busy = "export";
+    state.busyToken = runToken;
     $("btnExport").disabled = true;
     $("exportStatus").textContent = "生成中…";
     try {
@@ -1984,8 +2094,11 @@ const state = {
       $("exportStatus").textContent = "失败：" + err.message;
       toast("导出失败：" + err.message, true);
     } finally {
-      state.busy = "";
-      $("btnExport").disabled = false;
+      if (state.busyToken === runToken) {
+        state.busy = "";
+        state.busyToken = null;
+        $("btnExport").disabled = false;
+      }
     }
   }
 
@@ -2038,6 +2151,13 @@ const state = {
   async function boot() {
     try {
       const health = await getJson("/health");
+      if (!health || health.ok === false) {
+        const envEl = $("env");
+        if (envEl) {
+          envEl.innerHTML = "";
+          envEl.appendChild(el("span", "bad", "服务未就绪：" + ((health && health.error) || "健康检查失败")));
+        }
+      } else {
       state.health = health;
       state.providers = health.providers || {};
       const sel = $("provider");
@@ -2079,6 +2199,7 @@ const state = {
         envEl.appendChild(el("span", null, "导出目录 "));
         envEl.appendChild(el("b", null, String(health.outDir || "")));
       }
+      }
     } catch (err) {
       const envEl = $("env");
       if (envEl) {
@@ -2105,7 +2226,11 @@ const state = {
     $("btnExport").onclick = () => doExport(Boolean(state.review));
     const drop = $("drop");
     drop.onclick = () => $("file").click();
-    $("file").onchange = (e) => readFile(e.target.files[0]);
+    $("file").onchange = (e) => {
+      const f = e.target.files && e.target.files[0];
+      readFile(f);
+      e.target.value = "";
+    };
     ["dragover", "dragenter"].forEach((ev) =>
       drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
     ["dragleave", "drop"].forEach((ev) =>
@@ -2145,13 +2270,29 @@ const state = {
       });
     }
 
+    ["platform", "standard"].forEach((id) => {
+      const n = $(id);
+      if (!n) return;
+      n.addEventListener("change", () => {
+        if (id === "platform" && overridePlatform && catalogGroup(overridePlatform) !== catalogGroup($("platform").value)) {
+          state.overrides = {};
+          overridePlatform = $("platform").value;
+        }
+        if (state.result && !state.busy && (state.result.platform !== $("platform").value || state.result.standard !== $("standard").value)) {
+          $("analyzeNote").textContent = "平台或判定口径已变更，请点击「开始检测」重新研判";
+        }
+      });
+    });
+
     $("btn_fetch_sdk").onclick = async () => {
       const url = $("i_sdk_url").value.trim();
       if (!url) { toast("请先填第三方 SDK 清单的网址", true); return; }
+      const gen = viewGeneration;
       $("btn_fetch_sdk").disabled = true;
-      $("analyzeNote").textContent = "抓取清单中…";
+      if (!state.busy) $("analyzeNote").textContent = "抓取清单中…";
       try {
-        const res = await postJson("/fetch-url", { url });
+        const res = await postJson("/fetch-url", { url }, 45000);
+        if (gen !== viewGeneration) return;
         if (res.ok === false || !res.text) throw new Error(res.error || "网页里没有正文");
         $("i_sdk").value = $("i_sdk").value.trim()
           ? $("i_sdk").value.trim() + "\n" + res.text
@@ -2159,10 +2300,13 @@ const state = {
         toast("已抓取清单" + (res.title ? "「" + res.title + "」" : "") + "，" + res.chars + " 字，已填入下方");
         scheduleSave("sdk");
       } catch (err) {
+        if (gen !== viewGeneration) return;
         toast("抓取失败：" + err.message, true);
       } finally {
         $("btn_fetch_sdk").disabled = false;
-        $("analyzeNote").textContent = "";
+        if (!state.busy && $("analyzeNote").textContent === "抓取清单中…") {
+          $("analyzeNote").textContent = "";
+        }
       }
     };
 

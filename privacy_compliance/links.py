@@ -18,7 +18,7 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait as futures_wait
 from typing import Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
@@ -556,14 +556,22 @@ def extract_policy_links(policy, sdk_text: str = "", artifact: Optional[Dict] = 
 # ---------------------------------------------------------------------------
 
 def _is_negated_before(text: str, idx: int) -> bool:
-    """句内否定判定：向前回溯至句界与转折连词，识别长并列否定清单。"""
+    """句内否定判定：向前回溯至句界与转折连词，识别长并列否定清单及逗号后的肯定动词重置。"""
     prefix = text[max(0, idx - 60):idx]
     parts = _SENT_BOUND_RE.split(prefix)
     clause = parts[-1] if parts else prefix
     adv = list(_ADVERSATIVE_RE.finditer(clause))
     if adv:
         clause = clause[adv[-1].end():]
+    aff_parts = re.split(r"[，,]\s*(?=(?:仅|只|会|将|需|需要)?(?:收集|获取|采集|读取|使用))", clause)
+    if aff_parts:
+        clause = aff_parts[-1]
     return bool(_NEGATION_RE.search(clause))
+
+
+def _is_excluded_after(low: str, end_idx: int) -> bool:
+    tail = low[end_idx:end_idx + 12]
+    return bool(re.match(r"^[\s)）]*(?:除外|以外)", tail))
 
 
 def _detect_categories(text: str) -> List[str]:
@@ -579,7 +587,7 @@ def _detect_categories(text: str) -> List[str]:
             if is_ascii:
                 pattern = r"(?<![a-z0-9])" + re.escape(kw_l) + r"(?![a-z0-9])"
                 for m in re.finditer(pattern, low):
-                    if not _is_negated_before(text, m.start()):
+                    if not _is_negated_before(low, m.start()) and not _is_excluded_after(low, m.end()):
                         hit = True
                         break
             else:
@@ -588,10 +596,11 @@ def _detect_categories(text: str) -> List[str]:
                     idx = low.find(kw_l, start)
                     if idx < 0:
                         break
-                    if not _is_negated_before(text, idx):
+                    end_idx = idx + len(kw_l)
+                    if not _is_negated_before(low, idx) and not _is_excluded_after(low, end_idx):
                         hit = True
                         break
-                    start = idx + len(kw_l)
+                    start = end_idx
             if hit:
                 break
         if hit:
@@ -604,7 +613,7 @@ def _clip_sentence(s: str, n: int) -> str:
     if len(s) <= n:
         return s
     lo = max(n // 2, n - 100)
-    win = s[:n + 1]
+    win = s[:n]
     for seps in (("。", "；", "！", "？", "\n"), ("，", "、", "：", ";", ",")):
         idx = max((win.rfind(ch, lo) for ch in seps), default=-1)
         if idx >= lo:
@@ -754,23 +763,39 @@ def probe_policy_links(
         workers = max(1, min(int(max_workers or 6), len(targets)))
         ordered: List[Optional[Dict]] = [None] * len(targets)
         done = 0
-        with ThreadPoolExecutor(max_workers=workers) as pool:
+        pool = ThreadPoolExecutor(max_workers=workers)
+        cancelled = False
+        try:
             fut_map = {pool.submit(_run_one, item): idx for idx, item in enumerate(targets)}
-            for fut in as_completed(fut_map):
-                idx = fut_map[fut]
+            pending_futs = set(fut_map.keys())
+            while pending_futs:
                 if cancel_event is not None and cancel_event.is_set():
-                    for f in fut_map:
+                    cancelled = True
+                    for f in pending_futs:
                         f.cancel()
                     raise AiCancelledError("已取消外链核验")
-                try:
-                    ordered[idx] = fut.result()
-                except AiCancelledError:
-                    for f in fut_map:
-                        f.cancel()
-                    raise
-                done += 1
-                if progress:
-                    progress(done, len(targets), "正在核验外链 (%d/%d)" % (done, len(targets)))
+                finished, pending_futs = futures_wait(
+                    pending_futs, timeout=0.15, return_when=FIRST_COMPLETED
+                )
+                for fut in finished:
+                    idx = fut_map[fut]
+                    if cancel_event is not None and cancel_event.is_set():
+                        cancelled = True
+                        for f in pending_futs:
+                            f.cancel()
+                        raise AiCancelledError("已取消外链核验")
+                    try:
+                        ordered[idx] = fut.result()
+                    except AiCancelledError:
+                        cancelled = True
+                        for f in pending_futs:
+                            f.cancel()
+                        raise
+                    done += 1
+                    if progress:
+                        progress(done, len(targets), "正在核验外链 (%d/%d)" % (done, len(targets)))
+        finally:
+            pool.shutdown(wait=not cancelled, cancel_futures=cancelled)
         results = [x for x in ordered if x is not None]
 
     counts = {
@@ -968,7 +993,7 @@ def apply_link_notes(findings, rules, report: Optional[Dict], ai_used: bool = Fa
     from .ai import _is_ai_note
 
     touched: List[str] = []
-    by_rule = {f.no: r for r, f in zip(rules, findings)}
+    by_rule = {r.no: r for r in rules}
     for f in findings:
         if not getattr(f, "auto", True):
             continue
@@ -980,6 +1005,9 @@ def apply_link_notes(findings, rules, report: Optional[Dict], ai_used: bool = Fa
         r = by_rule.get(f.no)
         if r is None:
             continue
+        is_access_rule = _is_policy_access_rule(r)
+        if getattr(r, "mode", "") == "manual" and not is_access_rule:
+            continue
         if sdk_mod.is_sdk_rule(r):
             if not sdk_broken:
                 continue
@@ -988,7 +1016,7 @@ def apply_link_notes(findings, rules, report: Optional[Dict], ai_used: bool = Fa
                 f.conclusion = "待核实"
                 f.note = (f_note + "+links").strip("+")
             touched.append(f.no)
-        elif _is_policy_access_rule(r):
+        elif is_access_rule:
             f.process = (f.process or "").rstrip() + (" " if f.process else "") + all_note
             touched.append(f.no)
     return touched

@@ -194,7 +194,7 @@ class Masker:
                  "个人信息保护影响评估", "个人信息保护政策", "个人信息收集清单",
                  "个人信息共享清单", "第三方共享信息清单", "已建立双清单制度",
                  "必要个人信息", "最小必要", "告知-同意", "告知同意")
-    _TIDY = re.compile(r"\u3008(?:〈)*([^\u3008\u3009]{1,40})(?:〉)+(?:〉|\S*〉)*")
+    _TIDY = re.compile(r"\u3008+([^\u3008\u3009]{1,40})\u3009+")
     _THIRD_PARTY = re.compile(r"([\u4e00-\u9fa5A-Za-z0-9]{2,16})(?=\s*[\u201d\"]?\s*小程序)")
 
     # 单字品牌名（如「某银」这种被断句后的残片很难靠词表命中，这里收常见形态）
@@ -218,7 +218,8 @@ class Masker:
             looks_like_menu = (
                 bool(re.search(r"[\u00b7|/\uff5c]", name))                    # 「我的·福利」「A|B」
                 or bool(re.search(r"(?:菜单|入口|点击|路径|选择|打开)\s*$", before))  # 点击「X」
-                or bool(re.match(r"\s*[>\uff1e\u2192/]", after))            # 「A」>「B」
+                or bool(re.search(r"[>\uff1e\u2192/]\s*$", before))            # 「A」>「B」
+                or bool(re.match(r"\s*[>\uff1e\u2192/]", after))               # 「A」>「B」
                 or bool(re.fullmatch(r"\d{1,2}", name))                        # 步骤号
                 or any(t in name for t in self._menu_terms)                    # 私有词典里的专名
             )

@@ -52,6 +52,16 @@ def _is_header_cells(cells: List[str]) -> bool:
     return sum(1 for c in cells if _norm_cell_header(c) in _HEADER_TOKENS) >= 2
 
 
+_SDK_NAME_KV_RE = re.compile(
+    r"^(?:SDK\s*名称|第三方\s*(?:SDK\s*)?名称|插件名称|组件名称|合作方名称|名称)\s*[：:]\s*(.+)$",
+    re.I,
+)
+_META_KV_RE = re.compile(
+    r"^(?:运营方|提供方|开发者|公司名称|所属公司|公司|收集个人信息(?:类型)?|收集的信息|个人信息类型|使用目的|功能|用途|使用场景|包名|说明|官网|隐私政策(?:链接)?|链接|地址)\s*[：:]\s*(.*)$",
+    re.I,
+)
+
+
 def parse(text: str) -> List[Dict]:
     """把粘贴或网页抓取的 SDK 清单拆成 [{name, desc}]。
 
@@ -65,7 +75,12 @@ def parse(text: str) -> List[Dict]:
     raw = text or ""
 
     def _add(name: str, desc: str) -> None:
-        n = re.sub(r"\s+", " ", (name or "").strip(" \t-—_*•·")).strip()
+        raw_n = (name or "").strip()
+        # 剥离 Markdown 链接 [label](https://...) 与括注 URL
+        raw_n = re.sub(r"\[([^\]]+)\]\(\s*https?://[^)]+\)", r"\1", raw_n, flags=re.I)
+        raw_n = re.sub(r"（[^）]*https?://[^）]*）", "", raw_n, flags=re.I)
+        raw_n = re.sub(r"\([^)]*https?://[^)]*\)", "", raw_n, flags=re.I)
+        n = re.sub(r"\s+", " ", raw_n.strip(" \t-—_*•·")).strip()
         if len(n) < 2:
             return
         if re.match(r"^(?:https?://|www\.)", n, re.I):
@@ -112,8 +127,11 @@ def parse(text: str) -> List[Dict]:
             _add(name, desc)
             continue
 
-        # 2) 非表格行：不含 URL 时按中文/英文分号拆分
-        sub_lines = [line] if "http" in line.lower() else re.split(r"[；;]+", line)
+        # 2) 非表格行：先剥离 Markdown 链接与括注 URL，再按分号拆分（避免「HTTP客户端」或括注 URL 误拦分号）
+        line_clean = re.sub(r"\[([^\]]+)\]\(\s*https?://[^)]+\)", r"\1", line, flags=re.I)
+        line_clean = re.sub(r"（[^）]*https?://[^）]*）", "", line_clean, flags=re.I)
+        line_clean = re.sub(r"\([^)]*https?://[^)]*\)", "", line_clean, flags=re.I)
+        sub_lines = [line_clean] if re.search(r"https?://", line_clean, re.I) else re.split(r"[；;]+", line_clean)
         for sub in sub_lines:
             sub = _clean(sub).strip(" \t-•·*")
             if not sub or re.fullmatch(r"[-: ]+", sub):
@@ -121,8 +139,23 @@ def parse(text: str) -> List[Dict]:
             ws_tokens = [t for t in sub.split() if t]
             if len(ws_tokens) >= 2 and sum(1 for t in ws_tokens if _norm_cell_header(t) in _HEADER_TOKENS) == len(ws_tokens):
                 continue
+            m_sdk_kv = _SDK_NAME_KV_RE.match(sub)
+            if m_sdk_kv:
+                _add(m_sdk_kv.group(1), "")
+                continue
+            m_meta_kv = _META_KV_RE.match(sub)
+            if m_meta_kv:
+                val = (m_meta_kv.group(1) or "").strip()
+                if out and val and not re.match(r"^(?:https?://|www\.)", val, re.I) and val not in _DESC_SKIP_LABELS:
+                    prev_desc = out[-1].get("desc") or ""
+                    joined = (prev_desc + "；" + val) if prev_desc else val
+                    out[-1]["desc"] = re.sub(r"\s+", " ", joined).strip()[:160]
+                continue
             if re.match(r"^(序号|名称|SDK名称|SDK|第三方SDK|公司|用途|包名|说明)[\s:：]", sub) and len(sub) < 30:
                 continue
+            sub = re.sub(r"\[([^\]]+)\]\(\s*https?://[^)]+\)", r"\1", sub, flags=re.I)
+            sub = re.sub(r"（[^）]*https?://[^）]*）", "", sub, flags=re.I)
+            sub = re.sub(r"\([^)]*https?://[^)]*\)", "", sub, flags=re.I)
             sub = re.sub(r"^[(（]?\d{1,3}[)）.、]\s*", "", sub)
             m = re.match(r"^([^：:，,\s]{1,40})[：:]\s*(.*)$", sub)
             if m and not re.match(r"^https?$", m.group(1), re.I):
@@ -142,6 +175,8 @@ _ALIAS_STOPWORDS = frozenset({
     "stats", "track", "tracking", "ad", "ads", "map", "location", "pay",
     "login", "share", "auth", "im", "rtc", "vod", "live", "ocr", "tts", "ai",
     "iot", "apm", "log",
+    "com", "org", "net", "cn", "gov", "edu", "mil", "int", "biz", "info",
+    "pro", "xyz", "top", "vip", "ltd", "inc", "corp",
     "安全", "服务", "统计", "推送", "定位", "地图", "支付", "分享", "登录",
     "广告", "风控", "客服", "认证", "语音", "视频", "直播", "存储", "云服务",
     "移动", "组件", "插件", "框架", "引擎", "平台", "工具", "中心", "系统",
@@ -213,9 +248,13 @@ def is_sdk_rule(rule) -> bool:
 
 
 def is_sdk_list_rule(rule) -> bool:
-    """「应在隐私政策列出第三方 SDK 清单」这一类核心项。"""
+    """「应在隐私政策列出第三方 SDK 清单」这一类披露/目录核心项。"""
     t = rule.title or ""
-    return "SDK" in t or ("第三方" in t and any(k in t for k in ("清单", "目录", "列明", "共享", "提供")))
+    if any(bad in t for bad in ("热更新", "自启动", "删除相关代码", "跳转")):
+        return False
+    if "SDK" in t and any(k in t for k in ("清单", "目录", "列明", "披露", "公示", "基本情况", "未告知", "未声明")):
+        return True
+    return "第三方" in t and any(k in t for k in ("清单", "目录", "列明", "披露", "公示", "基本情况"))
 
 
 def apply_sdk(findings, rules, policy, sdks: List[Dict]) -> Dict:
@@ -238,22 +277,28 @@ def apply_sdk(findings, rules, policy, sdks: List[Dict]) -> Dict:
         note += "。"
     extra_advice = ("建议在隐私政策的第三方共享 / SDK 目录中逐项列明各 SDK 的名称、"
                    "所属公司、收集的个人信息、使用目的及其隐私政策链接。")
+    from .ai import _is_ai_note
+
     touched = []
-    by_rule = {f.no: r for r, f in zip(rules, findings)}
+    by_rule = {r.no: r for r in rules}
     for f in findings:
+        if not getattr(f, "auto", True):
+            continue
+        if _is_ai_note(getattr(f, "note", "") or ""):
+            continue
         r = by_rule.get(f.no)
-        if r is None or not is_sdk_rule(r):
+        if r is None or getattr(r, "mode", "") == "manual" or not is_sdk_rule(r):
             continue
         f.process = (f.process or "").rstrip() + (" " if f.process else "") + note
-        if cmp["missing"] and f.conclusion != "不符合":
-            f.advice = (f.advice or "").rstrip("。")
-            f.advice = ((f.advice + "；") if f.advice and f.advice != "无" else "") + extra_advice
         if cmp["missing"] and cmp["mentioned"] == 0 and is_sdk_list_rule(r) \
                 and f.conclusion == "符合":
             f.conclusion = "待核实"
             f.process = (f.process.rstrip("。") + "。清单中的 SDK 在隐私政策中均未出现，"
                          "请复核政策是否以统称方式披露，或实际是否接入了清单所列 SDK。")
             f.note = (f.note + "+sdk").strip("+")
+        if cmp["missing"] and f.conclusion not in ("符合", "不符合", "不适用"):
+            f.advice = (f.advice or "").rstrip("。")
+            f.advice = ((f.advice + "；") if f.advice and f.advice != "无" else "") + extra_advice
         touched.append(f.no)
     cmp["touchedNos"] = touched
     return cmp

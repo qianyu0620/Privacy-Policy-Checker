@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import threading
 from typing import Dict, List, Optional, Tuple
 
 from .model import (Rule, Check, Finding, CAT_POLICY, CAT_APP, CAT_OTHER,
@@ -46,12 +47,19 @@ def load_overlay(platform: str) -> Dict[str, Dict]:
         return json.load(f)
 
 
+_KNOWN_PLATFORMS = frozenset({
+    "weixin", "gzghao", "zhifubao", "miniapp", "harmony", "app", "android", "ios",
+})
+
+
 def _items_key(platform: str) -> str:
     """平台 id → 数据文件名后缀。
 
     只在这一个地方做归一，新增平台口径时改这里就够，
     不用去改 load_items / load_overlay 的调用方。
     """
+    if not isinstance(platform, str) or platform not in _KNOWN_PLATFORMS:
+        raise ValueError("不支持的平台口径：%r" % (platform,))
     if platform == "ios":
         return "ios"
     if platform in ("android", "app"):
@@ -60,6 +68,7 @@ def _items_key(platform: str) -> str:
 
 
 _RULES_CACHE: Dict[str, List[Rule]] = {}
+_CACHE_LOCK = threading.Lock()
 
 # 缓存键附带数据文件的 (mtime, size)。长驻进程（Web 工作台一开就是几小时）里
 # 规则 JSON 改完不会自动重载，曾经导致「改了 items 但分析还是旧标题」——
@@ -84,8 +93,9 @@ def _data_stamp(platform: str) -> tuple:
 
 def clear_rules_cache():
     """规则文件变了（热更新/测试改写 overlay）后调用。"""
-    _RULES_CACHE.clear()
-    _RULES_STAMP.clear()
+    with _CACHE_LOCK:
+        _RULES_CACHE.clear()
+        _RULES_STAMP.clear()
 
 
 def load_rules(platform: str) -> List[Rule]:
@@ -98,9 +108,10 @@ def load_rules(platform: str) -> List[Rule]:
     缓存按「平台 + 数据文件指纹」失效，所以改完 JSON 不用重启进程。
     """
     stamp = _data_stamp(platform)
-    cached = _RULES_CACHE.get(platform)
-    if cached is not None and _RULES_STAMP.get(platform) == stamp:
-        return cached
+    with _CACHE_LOCK:
+        cached = _RULES_CACHE.get(platform)
+        if cached is not None and _RULES_STAMP.get(platform) == stamp:
+            return cached
     items = load_items(platform)
     overlay = load_overlay(platform)
     rules = []
@@ -136,8 +147,9 @@ def load_rules(platform: str) -> List[Rule]:
         from .lenient_rules import alternatives
         r.equivalents = [Check(**c) for c in alternatives(r.title)]
         rules.append(r)
-    _RULES_CACHE[platform] = rules
-    _RULES_STAMP[platform] = stamp
+    with _CACHE_LOCK:
+        _RULES_CACHE[platform] = rules
+        _RULES_STAMP[platform] = stamp
     return rules
 
 
@@ -264,6 +276,27 @@ def eval_rule(rule: Rule, policy: Policy, standard: str = STANDARD_DEFAULT) -> F
     # 未命中项的一句说明
     missing = [c for c, ok in results if not ok]
 
+    if mode == MODE_MANUAL:
+        # 默认人工项：工具不下结论。政策文本的分析结果只作参考附在后面，
+        # 结论与测试过程由本人实际操作 / 复核 / 抓包后补充。
+        # 参考句不照搬 pass_note / fail_note 里的「经核查……符合规范」结论性措辞，
+        # 只陈述政策文本里看到了什么，避免未实测就写成已核查。
+        if total == 0:
+            ref = ""
+        elif ratio < 1.0:
+            ref = "政策文本参考：" + _compose_fail(rule, missing, policy)
+            ref = ref.rstrip("。") + "。"
+        else:
+            seen = "、".join("“%s”" % e[:24] for e in _dedup(evidence)[:2] if e)
+            ref = "政策文本参考：隐私政策已提及该项内容" + ("（如%s）" % seen if seen else "")
+            ref = ref.rstrip("。") + "。"
+        return Finding(no=rule.no, conclusion=PENDING,
+                       process=("待人工操作补充：本项目需本人实际操作、实测复核"
+                                + ("并抓包" if getattr(rule, "capture", False) else "")
+                                + "后填写结论与截图。" + ref),
+                       advice=rule.advice or "无", evidence=evidence[:3], auto=True,
+                       note="manual")
+
     if total == 0:
         # 规则库里没给判定逻辑 → 工具对这条**没有任何可陈述的依据**。
         # 从前这里回「待核实」，结果它会一直待在待办清单最上面，看起来像
@@ -276,26 +309,6 @@ def eval_rule(rule: Rule, policy: Policy, standard: str = STANDARD_DEFAULT) -> F
                        process="规则库缺口：" + gap,
                        advice=rule.advice or "请按检测标准人工判定本项目并补充规则",
                        evidence=[], auto=True, note="no-check")
-
-    if mode == MODE_MANUAL:
-        # 默认人工项：工具不下结论。政策文本的分析结果只作参考附在后面，
-        # 结论与测试过程由本人实际操作 / 复核 / 抓包后补充。
-        # 参考句不照搬 pass_note / fail_note 里的「经核查……符合规范」结论性措辞，
-        # 只陈述政策文本里看到了什么，避免未实测就写成已核查。
-        if total == 0:
-            ref = ""
-        elif ratio < 1.0:
-            ref = "政策文本参考：" + _compose_fail(rule, missing, policy)
-        else:
-            seen = "、".join("“%s”" % e[:24] for e in _dedup(evidence)[:2] if e)
-            ref = "政策文本参考：隐私政策已提及该项内容" + ("（如%s）" % seen if seen else "")
-        ref = ref.rstrip("。") + "。"
-        return Finding(no=rule.no, conclusion=PENDING,
-                       process=("待人工操作补充：本项目需本人实际操作、实测复核"
-                                + ("并抓包" if getattr(rule, "capture", False) else "")
-                                + "后填写结论与截图。" + ref),
-                       advice=rule.advice or "无", evidence=evidence[:3], auto=True,
-                       note="manual")
 
     if ratio < 1.0:
         # 判据未满足 → 不符合
@@ -366,7 +379,10 @@ def normalize_standard(standard) -> str:
 
 def lenient_rule_nos(platform: str) -> List[str]:
     """哪些项在宽松档有独立判据（用于前端提示"这一项两档结论可能不同"）。"""
-    return [r.no for r in load_rules(platform) if getattr(r, "lenient", None)]
+    return [
+        r.no for r in load_rules(platform)
+        if getattr(r, "lenient", None) or getattr(r, "equivalents", None) or is_date_rule(r)
+    ]
 
 
 # 互斥分支项：5.3.1.4（属 39 种常见服务类型）与 5.3.1.5（不属常见类型）是对立的，
@@ -413,7 +429,11 @@ def normalize_service_type(value, app_type: str = "") -> str:
 
 def _pair_by_title(rules, title_part: str):
     for r in rules or []:
-        if title_part in (r.title or ""):
+        t = r.title or ""
+        if title_part == PAIR_STD_TITLE:
+            if PAIR_STD_TITLE in t and "非标准" not in t:
+                return r.no
+        elif title_part in t:
             return r.no
     return None
 
@@ -427,7 +447,7 @@ def apply_pair_rules(findings: List[Finding], service_type: str = SVC_AUTO,
     2. 服务类型未知（auto 且推断不出）→ 沿用老规则：一项符合，另一项不适用。
 
     放在 AI 研判和用户覆盖之后执行（最终裁决），保证落到报告里的对立关系自洽。
-    两项都符合时以常见类型分支为准。
+    两项都符合时以常见类型分支为准（若仅非标准分支为人工覆盖符合，则优先保留人工覆盖）。
     """
     by_no = {f.no: f for f in findings}
     pairs = list(PAIR_EXCLUSIONS)
@@ -436,11 +456,13 @@ def apply_pair_rules(findings: List[Finding], service_type: str = SVC_AUTO,
         b = _pair_by_title(rules, PAIR_NONSTD_TITLE)
         if a and b:
             pairs = [(a, b)]
+    elif "5.3.1.8" in by_no and "5.3.1.9" in by_no and len(by_no) > 100:
+        pairs = [("5.3.1.8", "5.3.1.9")]
 
     svc = normalize_service_type(service_type, app_type)
 
     def _na(loser: Finding, winner_no: str, why: str):
-        if loser.conclusion == NA:
+        if loser.conclusion == NA or not getattr(loser, "auto", True):
             return
         loser.conclusion = NA
         loser.process = ("%s本项目不适用，按 %s 判定。" % (why, winner_no))
@@ -467,7 +489,12 @@ def apply_pair_rules(findings: List[Finding], service_type: str = SVC_AUTO,
                   "检测对象不属于 39 种常见服务类型。"
             _na(fa, nonstd_no, why)
             continue
-        if fa.conclusion == CONFORM:
+        if fa.conclusion == CONFORM and fb.conclusion == CONFORM:
+            if not getattr(fb, "auto", True) and getattr(fa, "auto", True):
+                winner, loser = fb, fa
+            else:
+                winner, loser = fa, fb
+        elif fa.conclusion == CONFORM:
             winner, loser = fa, fb
         elif fb.conclusion == CONFORM:
             winner, loser = fb, fa

@@ -20,6 +20,9 @@ import re
 import zipfile
 from typing import Dict, Iterable, List, Set, Tuple
 
+from .limits import ZIP_ERRORS
+from .safety import safe_name
+
 # 类型描述符：L + 若干 package/Class 段 + ;
 # 段字符集按 DEX 规范收紧到字母/数字/_/$，避免把 base64 之类误当类名。
 _TYPE_DESC = re.compile(rb"L([A-Za-z][A-Za-z0-9_$]*(?:/[A-Za-z0-9_$]+){1,14});")
@@ -40,23 +43,22 @@ def _is_noise(prefix: str) -> bool:
     return prefix.startswith(_NOISE_PREFIXES)
 
 
-def _record_match(m, counts: Dict[str, int], seg_len: int, keep_noise: bool) -> None:
+def _record_match(m, counts: Dict[str, int], seg_len: int, keep_noise: bool,
+                  max_seg_len: int = 5) -> None:
     desc = m.group(1).decode("ascii", "replace")
     parts = desc.split("/")
-    prefix = "/".join(parts[:seg_len])
-    if not keep_noise and _is_noise(prefix):
+    base_prefix = "/".join(parts[:seg_len])
+    if not keep_noise and _is_noise(base_prefix):
         return
-    counts[prefix] = counts.get(prefix, 0) + 1
+    hi = min(max(seg_len, max_seg_len), len(parts))
+    for k in range(seg_len, hi + 1):
+        prefix = "/".join(parts[:k])
+        counts[prefix] = counts.get(prefix, 0) + 1
 
 
 def scan_dex_stream(chunks: Iterable[bytes], seg_len: int = 2,
-                    keep_noise: bool = False) -> Dict[str, int]:
-    """流式扫描 DEX 字节，返回 {包名前缀: 出现次数}。
-
-    seg_len 决定取类名前面几段作为「包」：
-      2 → com/umeng            （第三方 SDK 识别的粒度，推荐）
-      3 → com/umeng/analytics  （更细，噪声也更多）
-    """
+                    keep_noise: bool = False, max_seg_len: int = 5) -> Dict[str, int]:
+    """流式扫描 DEX 字节，返回 {包名前缀: 出现次数}（默认同时记录 2~5 段前缀）。"""
     counts: Dict[str, int] = {}
     carry = b""
     for chunk in chunks:
@@ -71,17 +73,18 @@ def scan_dex_stream(chunks: Iterable[bytes], seg_len: int = 2,
         for m in _TYPE_DESC.finditer(buf):
             if m.start() >= safe_end:
                 break
-            _record_match(m, counts, seg_len, keep_noise)
+            _record_match(m, counts, seg_len, keep_noise, max_seg_len=max_seg_len)
             if m.end() > cut:
                 cut = m.end()
         carry = buf[cut:]
     if carry:
         for m in _TYPE_DESC.finditer(carry):
-            _record_match(m, counts, seg_len, keep_noise)
+            _record_match(m, counts, seg_len, keep_noise, max_seg_len=max_seg_len)
     return counts
 
 
-def scan_dex_file(path: str, seg_len: int = 2, keep_noise: bool = False) -> Dict[str, int]:
+def scan_dex_file(path: str, seg_len: int = 2, keep_noise: bool = False,
+                  max_seg_len: int = 5) -> Dict[str, int]:
     def _reader():
         with open(path, "rb") as f:
             while True:
@@ -89,37 +92,44 @@ def scan_dex_file(path: str, seg_len: int = 2, keep_noise: bool = False) -> Dict
                 if not b:
                     return
                 yield b
-    return scan_dex_stream(_reader(), seg_len=seg_len, keep_noise=keep_noise)
+    return scan_dex_stream(_reader(), seg_len=seg_len, keep_noise=keep_noise, max_seg_len=max_seg_len)
 
 
 def scan_apk_dex(zf: zipfile.ZipFile, max_dex_bytes: int = 80 * 1024 * 1024,
-                 seg_len: int = 2, keep_noise: bool = False) -> Tuple[Dict[str, int], List[str], int]:
-    """扫描 APK 内所有 dex（含 split 的 classes2.dex、assets 下的动态 dex）。
-
-    返回 (前缀计数, 已扫描文件列表, 跳过的字节总量)。
-    超大 dex（加固/加固壳内嵌）不读入内存，直接跳过并如实报告，
-    免得一次分析把进程内存打满。
-    """
+                 seg_len: int = 2, keep_noise: bool = False,
+                 max_total_bytes: int = 160 * 1024 * 1024,
+                 max_seg_len: int = 5) -> Tuple[Dict[str, int], List[str], int]:
+    """扫描 APK 内所有 dex（含 split 的 classes2.dex、assets 下的动态 dex）。"""
     counts: Dict[str, int] = {}
     scanned: List[str] = []
     skipped = 0
+    total_read = 0
     for info in zf.infolist():
         name = info.filename
-        if not name.endswith(".dex"):
+        if not safe_name(name) or not name.endswith(".dex"):
             continue
-        if info.file_size > max_dex_bytes:
-            skipped += info.file_size
+        if info.file_size > max_dex_bytes or total_read >= max_total_bytes:
+            skipped += max(0, info.file_size)
             continue
+        entry_read = 0
         try:
             with zf.open(info) as f:
                 def _reader(handle=f):
+                    nonlocal entry_read, total_read
                     while True:
-                        b = handle.read(_CHUNK)
+                        rem_entry = max_dex_bytes - entry_read
+                        rem_total = max_total_bytes - total_read
+                        to_read = min(_CHUNK, rem_entry, rem_total)
+                        if to_read <= 0:
+                            return
+                        b = handle.read(to_read)
                         if not b:
                             return
+                        entry_read += len(b)
+                        total_read += len(b)
                         yield b
-                part = scan_dex_stream(_reader(), seg_len=seg_len, keep_noise=keep_noise)
-        except (zipfile.BadZipFile, RuntimeError, OSError):
+                part = scan_dex_stream(_reader(), seg_len=seg_len, keep_noise=keep_noise, max_seg_len=max_seg_len)
+        except ZIP_ERRORS:
             continue
         for k, v in part.items():
             counts[k] = counts.get(k, 0) + v
@@ -127,7 +137,7 @@ def scan_apk_dex(zf: zipfile.ZipFile, max_dex_bytes: int = 80 * 1024 * 1024,
     return counts, scanned, skipped
 
 
-def packages_from_counts(counts: Dict[str, int], limit: int = 400) -> List[str]:
+def packages_from_counts(counts: Dict[str, int], limit: int = 2000) -> List[str]:
     """把 `com/umeng` 形态的前缀转成 `com.umeng`，按出现次数降序返回。"""
     items = []
     for prefix, n in counts.items():

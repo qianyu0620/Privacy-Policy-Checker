@@ -149,6 +149,10 @@ class AxmlNode:
         a = self.attr(name)
         if a is None:
             return default
+        if isinstance(a.value, bool):
+            return a.value
+        if a.type == TYPE_INT_BOOLEAN and isinstance(a.value, int):
+            return a.value != 0
         text = a.as_text().strip().lower()
         if text in ("true", "1"):
             return True
@@ -158,9 +162,12 @@ class AxmlNode:
 
     # -- 遍历 -------------------------------------------------------------
     def walk(self) -> Iterator["AxmlNode"]:
-        yield self
-        for c in self.children:
-            yield from c.walk()
+        stack = [self]
+        while stack:
+            cur = stack.pop()
+            yield cur
+            if cur.children:
+                stack.extend(reversed(cur.children))
 
     def find_all(self, tag: str) -> List["AxmlNode"]:
         return [n for n in self.walk() if n.tag == tag]
@@ -211,9 +218,13 @@ class _StringPool:
         ctype, hsize, size = _chunk_header(buf, off)
         if ctype != RES_STRING_POOL_TYPE:
             raise AxmlError("expected string pool, got 0x%04x" % ctype)
+        if hsize < 28 or size < 28:
+            raise AxmlError("string pool header too small: %d" % hsize)
         self.count = _u32(buf, off + 8)
         self.flags = _u32(buf, off + 16)
         self.strings_start = _u32(buf, off + 20)
+        if self.strings_start < hsize:
+            raise AxmlError("string pool strings_start before header end")
         self.utf8 = bool(self.flags & 0x100)
         self.end = off + size
         # 索引表紧跟在 header 之后
@@ -295,12 +306,13 @@ def parse(buf: bytes) -> AxmlNode:
     if ctype != RES_XML_TYPE:
         raise AxmlError("not an AXML document (type 0x%04x)" % ctype)
 
+    MAX_TREE_DEPTH = 256
     root = AxmlNode(tag="#document")
     stack: List[AxmlNode] = [root]
     pool: Optional[_StringPool] = None
     res_map: List[int] = []
 
-    off = 8  # 跳过 RES_XML_TYPE 头
+    off = _hsize
     while off < size:
         ctype, hsize, csize = _chunk_header(buf, off)
         if ctype == RES_STRING_POOL_TYPE:
@@ -311,6 +323,8 @@ def parse(buf: bytes) -> AxmlNode:
         elif ctype == RES_XML_START_ELEMENT:
             if pool is None:
                 raise AxmlError("element before string pool")
+            if len(stack) > MAX_TREE_DEPTH:
+                raise AxmlError("AXML tree depth exceeds %d" % MAX_TREE_DEPTH)
             node = _read_start_element(buf, off, hsize, csize, pool, res_map)
             stack[-1].children.append(node)
             node.parent = stack[-1]

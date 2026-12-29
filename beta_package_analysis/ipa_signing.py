@@ -20,22 +20,21 @@ import zipfile
 from typing import Any, Dict, List, Optional
 
 from .asn1 import DerError, parse_certificate
+from .limits import ZIP_ERRORS, read_zip_member
+from .safety import safe_name
 # 自签名/过期/人话说明的判定与 Android 侧共用一套，避免两边口径漂移。
 from .signing import _is_expired, _is_self_signed, _summary
 
 
 def _plist_from_mobileprovision(blob: bytes) -> Optional[Dict[str, Any]]:
-    """从 CMS 容器里抠出那段 XML plist。
-
-    不解析 CMS 结构：描述文件是 Apple 自己封的，跨版本结构稳定，
-    而 `<?xml …</plist>` 是唯一定界符，比解 PKCS#7 稳得多也更省事。
-    """
+    """从 CMS 容器里抠出那段 XML plist。"""
     start = blob.find(b"<?xml")
     end = blob.find(b"</plist>")
     if start < 0 or end < 0 or end <= start:
         return None
     try:
-        return plistlib.loads(blob[start:end + len(b"</plist>")])
+        out = plistlib.loads(blob[start:end + len(b"</plist>")])
+        return out if isinstance(out, dict) else None
     except Exception:  # plist 损坏/非 XML 编码，都只是「没读到」
         return None
 
@@ -43,7 +42,7 @@ def _plist_from_mobileprovision(blob: bytes) -> Optional[Dict[str, Any]]:
 def _find_mobileprovision(names: List[str]) -> str:
     """找主 App 的描述文件。extension / watch 等子 target 的会排在后面。"""
     cands = [n for n in names
-             if n.startswith("Payload/") and n.endswith(".app/embedded.mobileprovision")]
+             if safe_name(n) and n.startswith("Payload/") and n.endswith(".app/embedded.mobileprovision")]
     if not cands:
         return ""
     # 路径层级最浅的就是主 App（Payload/X.app/embedded.mobileprovision）
@@ -94,8 +93,8 @@ def extract_signature_ipa(zf: zipfile.ZipFile) -> Dict[str, Any]:
         out["error"] = "包里没有 embedded.mobileprovision（App Store 版本通常已剥离），无法读出签名证书"
         return out
     try:
-        blob = zf.read(name)
-    except (KeyError, OSError, zipfile.BadZipFile) as exc:
+        blob = read_zip_member(zf, name, 16 * 1024 * 1024)
+    except (KeyError, *ZIP_ERRORS) as exc:
         out["error"] = "读取描述文件失败：%s" % exc
         return out
 
@@ -112,12 +111,16 @@ def extract_signature_ipa(zf: zipfile.ZipFile) -> Dict[str, Any]:
         except AttributeError:
             out["expiration"] = str(exp)
 
-    for der in pl.get("DeveloperCertificates") or []:
-        try:
-            info = parse_certificate(der)
-        except DerError:
-            continue
-        out["certs"].append(info)
+    certs_raw = pl.get("DeveloperCertificates")
+    if isinstance(certs_raw, list):
+        for der in certs_raw:
+            if not isinstance(der, (bytes, bytearray)):
+                continue
+            try:
+                info = parse_certificate(der)
+            except DerError:
+                continue
+            out["certs"].append(info)
 
     if out["certs"]:
         # 多张证书时取第一张（描述文件里主开发者证书排在最前）

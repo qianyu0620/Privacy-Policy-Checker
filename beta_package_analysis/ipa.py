@@ -21,11 +21,12 @@ from __future__ import annotations
 
 import io
 import plistlib
+import warnings
 import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .limits import check_entries, check_entry_size, check_size
+from .limits import ZIP_ERRORS, check_entries, check_entry_size, check_size, read_zip_member
 from .safety import safe_name
 
 # Info.plist 里与个人信息收集相关的用途说明键。
@@ -183,9 +184,52 @@ _SYSTEM_FRAMEWORK_PREFIX = (
 )
 
 
+_SYSTEM_FRAMEWORK_SET = frozenset({
+    "Foundation", "UIKit", "CoreFoundation", "CoreGraphics", "CoreLocation",
+    "AVFoundation", "CoreMedia", "CoreVideo", "CoreAudio", "CoreData",
+    "CoreText", "CoreImage", "CoreML", "CoreMotion", "CoreBluetooth",
+    "CoreTelephony", "CoreSpotlight", "CoreServices", "CoreNFC", "CoreHaptics",
+    "Security", "SystemConfiguration", "MobileCoreServices", "WebKit",
+    "JavaScriptCore", "Photos", "PhotosUI", "Contacts", "ContactsUI",
+    "EventKit", "EventKitUI", "HealthKit", "MapKit", "MessageUI", "SafariServices",
+    "Social", "StoreKit", "UserNotifications", "WatchConnectivity", "WidgetKit",
+    "SwiftUI", "Combine", "Network", "AuthenticationServices", "CryptoKit",
+    "LocalAuthentication", "Speech", "Vision", "ARKit", "RealityKit",
+    "SpriteKit", "SceneKit", "Metal", "MetalKit", "OpenGLES", "GLKit",
+    "Accelerate", "AudioToolbox", "AudioUnit", "MediaPlayer", "AVKit",
+    "PassKit", "MultipeerConnectivity", "ExternalAccessory", "AdSupport",
+    "AppTrackingTransparency", "BackgroundTasks", "CallKit", "CarPlay",
+    "ClassKit", "CloudKit", "DeviceCheck", "FileProvider", "GameKit",
+    "GameplayKit", "HealthKitUI", "HomeKit", "iAd", "IdentityLookup",
+    "Intents", "IntentsUI", "LinkPresentation", "MediaAccessibility",
+    "MetricKit", "MLCompute", "NaturalLanguage", "NearbyInteraction",
+    "NotificationCenter", "OSLog", "PDFKit", "PencilKit", "PushKit",
+    "QuickLook", "QuickLookThumbnailing", "ReplayKit", "ScreenTime",
+    "SensorKit", "SharedWithYou", "SoundAnalysis", "SpeechRecognition",
+    "StoreKitTest", "SystemExtensions", "TabularData", "ThreadNetwork",
+    "TVServices", "UniformTypeIdentifiers", "VideoSubscriberAccount",
+    "VideoToolbox", "Virtualization", "VisionKit", "WatchKit", "WeatherKit",
+    "XCTest",
+})
+_SYSTEM_LIB_PREFIXES = ("libswift", "libobjc", "libSystem")
+
+
+def _plist_str(value) -> str:
+    """Only convert scalar plist values; reject dicts/lists to defeat bplist00 DAG bombs."""
+    if value is None or isinstance(value, (dict, list)):
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (str, int, float)):
+        return str(value)
+    return ""
+
+
 def _is_system(name: str) -> bool:
     stem = name.split(".")[0]
-    return any(stem.startswith(p) for p in _SYSTEM_FRAMEWORK_PREFIX)
+    if stem in _SYSTEM_FRAMEWORK_SET:
+        return True
+    return any(stem.startswith(p) for p in _SYSTEM_LIB_PREFIXES)
 
 
 def _parse_plist(blob: bytes) -> Optional[Dict[str, Any]]:
@@ -300,35 +344,51 @@ def _privacy_manifest_owner(path: str, root: str) -> str:
 
 def _parse_privacy_manifest(blob: bytes, owner: str) -> Optional[Dict[str, Any]]:
     pl = _parse_plist(blob)
-    if not pl:
+    if not isinstance(pl, dict) or not pl:
         return None
+    raw_apis = pl.get("NSPrivacyAccessedAPITypes")
     apis: List[Dict[str, Any]] = []
-    for item in pl.get("NSPrivacyAccessedAPITypes") or []:
+    for item in (raw_apis[:200] if isinstance(raw_apis, list) else []):
         if not isinstance(item, dict):
             continue
-        cat = str(item.get("NSPrivacyAccessedAPIType") or "")
+        cat = _plist_str(item.get("NSPrivacyAccessedAPIType"))[:200]
+        raw_reasons = item.get("NSPrivacyAccessedAPITypeReasons")
+        reasons = [
+            _plist_str(r)[:120]
+            for r in (raw_reasons[:50] if isinstance(raw_reasons, list) else [])
+            if isinstance(r, (str, int, float, bool))
+        ]
         apis.append({
             "category": cat.replace("NSPrivacyAccessedAPICategory", ""),
             "label": _REQUIRED_REASON_CATEGORIES.get(cat, cat),
-            "reasons": [str(r) for r in item.get("NSPrivacyAccessedAPITypeReasons") or []],
+            "reasons": [r for r in reasons if r],
         })
+    raw_collected = pl.get("NSPrivacyCollectedDataTypes")
     collected: List[Dict[str, Any]] = []
-    for item in pl.get("NSPrivacyCollectedDataTypes") or []:
+    for item in (raw_collected[:200] if isinstance(raw_collected, list) else []):
         if not isinstance(item, dict):
             continue
-        dtype = str(item.get("NSPrivacyCollectedDataType") or "").strip()
+        dtype = _plist_str(item.get("NSPrivacyCollectedDataType"))[:200].strip()
         categories: List[str] = []
         if dtype:
             mapped = _map_apple_data_type(dtype)
             if mapped:
                 categories.append(mapped)
-        for c in item.get("NSPrivacyDataCategories") or []:
-            cs = str(c)
+        raw_cats = item.get("NSPrivacyDataCategories")
+        for c in (raw_cats[:50] if isinstance(raw_cats, list) else []):
+            cs = _plist_str(c)[:120]
+            if not cs:
+                continue
             mapped_c = _DATA_CATEGORY_NAMES.get(cs.replace("DataTypes.", ""), cs)
             if mapped_c and mapped_c not in categories:
                 categories.append(mapped_c)
+        raw_purposes = item.get("NSPrivacyCollectedDataTypePurposes")
         purposes = [
-            p for p in (_map_apple_purpose(str(x)) for x in (item.get("NSPrivacyCollectedDataTypePurposes") or []))
+            p for p in (
+                _map_apple_purpose(_plist_str(x)[:120])
+                for x in (raw_purposes[:50] if isinstance(raw_purposes, list) else [])
+                if isinstance(x, (str, int, float, bool))
+            )
             if p
         ]
         tracking = bool(
@@ -341,7 +401,9 @@ def _parse_privacy_manifest(blob: bytes, owner: str) -> Optional[Dict[str, Any]]
             if "NSPrivacyCollectedDataTypeLinked" in item
             else item.get("NSPrivacyLinkedTracking")
         )
-        name = str(item.get("NSPrivacyDataCollectionName") or (categories[0] if categories else dtype) or "")
+        name = _plist_str(item.get("NSPrivacyDataCollectionName"))[:120] or (
+            categories[0] if categories else dtype
+        ) or ""
         collected.append({
             "type": dtype,
             "name": name,
@@ -350,12 +412,18 @@ def _parse_privacy_manifest(blob: bytes, owner: str) -> Optional[Dict[str, Any]]
             "tracking": tracking,
             "linked": linked,
         })
+    raw_domains = pl.get("NSPrivacyTrackingDomains")
+    domains = [
+        _plist_str(d)[:200]
+        for d in (raw_domains[:200] if isinstance(raw_domains, list) else [])
+        if isinstance(d, str) and d.strip()
+    ]
     return {
         "owner": owner,
         "accessedAPIs": apis,
         "collectedDataTypes": collected,
         "tracking": bool(pl.get("NSPrivacyTracking")),
-        "trackingDomains": [str(d) for d in pl.get("NSPrivacyTrackingDomains") or []],
+        "trackingDomains": domains,
     }
 
 
@@ -417,8 +485,10 @@ def parse_ipa(data: bytes, name: str = "artifact") -> Dict[str, Any]:
         "error": "",
     }
     try:
-        zf = zipfile.ZipFile(io.BytesIO(data))
-    except zipfile.BadZipFile as exc:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            zf = zipfile.ZipFile(io.BytesIO(data))
+    except ZIP_ERRORS as exc:
         out["error"] = "not a valid zip: %s" % exc
         return out
 
@@ -444,25 +514,23 @@ def parse_ipa(data: bytes, name: str = "artifact") -> Dict[str, Any]:
             if i.filename == plist_path:
                 try:
                     check_entry_size(i.file_size)
-                    plist = _parse_plist(zf.read(i))
+                    plist = _parse_plist(read_zip_member(zf, i))
                 except Exception as exc:
                     out["error"] = "Info.plist 读取失败：%s" % exc
                 break
         if plist is None:
             out["error"] = out["error"] or "找不到或无法解析 %s" % plist_path
         else:
-            out["bundleId"] = str(plist.get("CFBundleIdentifier") or "")
-            out["versionName"] = str(plist.get("CFBundleShortVersionString") or "")
-            out["versionCode"] = str(plist.get("CFBundleVersion") or "")
-            # 真实报告写「3.2.0（10）」；缺构建号时只写短版本
+            out["bundleId"] = _plist_str(plist.get("CFBundleIdentifier"))
+            out["versionName"] = _plist_str(plist.get("CFBundleShortVersionString"))
+            out["versionCode"] = _plist_str(plist.get("CFBundleVersion"))
             if out["versionName"] and out["versionCode"]:
                 out["versionFull"] = "%s（%s）" % (out["versionName"], out["versionCode"])
             else:
                 out["versionFull"] = out["versionName"] or out["versionCode"]
-            out["minOS"] = str(plist.get("MinimumOSVersion") or "")
-            out["executable"] = str(plist.get("CFBundleExecutable") or "")
+            out["minOS"] = _plist_str(plist.get("MinimumOSVersion"))
+            out["executable"] = _plist_str(plist.get("CFBundleExecutable"))
 
-            # 用途说明：键在=已声明（值就是给用户显示的那句话）
             for key, meta in USAGE_KEYS.items():
                 val = plist.get(key)
                 if isinstance(val, str) and val.strip():
@@ -476,8 +544,8 @@ def parse_ipa(data: bytes, name: str = "artifact") -> Dict[str, Any]:
                         "rule": meta["rule"],
                     })
 
-            # ATT：NSUserTrackingUsageDescription 在 + isAdvertiserTrackingEnabled
-            out["trackingEnabled"] = bool(plist.get("NSUserTrackingUsageDescription"))
+            att = plist.get("NSUserTrackingUsageDescription")
+            out["trackingEnabled"] = isinstance(att, str) and bool(att.strip())
             ats = plist.get("NSAppTransportSecurity")
             if isinstance(ats, dict):
                 out["atsAllowsArbitraryLoads"] = bool(ats.get("NSAllowsArbitraryLoads"))
@@ -538,7 +606,7 @@ def parse_ipa(data: bytes, name: str = "artifact") -> Dict[str, Any]:
                 continue
             try:
                 check_entry_size(i.file_size)
-                parsed = _parse_privacy_manifest(zf.read(i), owner)
+                parsed = _parse_privacy_manifest(read_zip_member(zf, i), owner)
             except Exception:
                 continue
             if parsed:
@@ -548,8 +616,7 @@ def parse_ipa(data: bytes, name: str = "artifact") -> Dict[str, Any]:
         out["privacyManifestMissing"] = not any(m["owner"] == "main" for m in manifests)
         reasons = sorted({a["category"] for m in manifests for a in m["accessedAPIs"]})
         out["requiredReasonAPIs"] = reasons
-        collected = [c for m in manifests if m["owner"] == "main"
-                     for c in m["collectedDataTypes"]]
+        collected = [c for m in manifests for c in m["collectedDataTypes"]]
         out["privacyCollected"] = collected
         out["trackingDomains"] = sorted({d for m in manifests for d in m["trackingDomains"]})
 

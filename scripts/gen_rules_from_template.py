@@ -89,6 +89,16 @@ def parse_template(path: str):
     return items
 
 
+def _norm_title(t: str) -> str:
+    """归一化检测项标题：抹平平台词、引号、空白与常见标点差异。"""
+    s = re.sub(
+        r"(微信服务号|微信公众号|支付宝生活号|微信小程序|鸿蒙元服务|服务号|生活号|公众号|小程序|元服务|App|APP)",
+        "PRODUCT",
+        t or "",
+    )
+    return re.sub(r"[\s“”\"'‘’（）()、，。；：/／]", "", s)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("template")
@@ -106,6 +116,13 @@ def main(argv=None):
     if args.merge and os.path.exists(args.merge):
         with open(args.merge, encoding="utf-8") as f:
             old = json.load(f)
+
+    old_by_title = {}
+    for v in old.values():
+        if isinstance(v, dict) and v.get("title"):
+            nt = _norm_title(v["title"])
+            if nt and nt not in old_by_title:
+                old_by_title[nt] = v
 
     out = {}
     inherited = 0
@@ -126,8 +143,14 @@ def main(argv=None):
             "advice": "",
             "advice_pass": "无",
         }
-        if no in old:
-            src = old[no]
+        src = None
+        it_nt = _norm_title(it["title"])
+        cand = old.get(no)
+        if isinstance(cand, dict) and (not cand.get("title") or _norm_title(cand["title"]) == it_nt):
+            src = cand
+        elif it_nt in old_by_title:
+            src = old_by_title[it_nt]
+        if src is not None:
             for k in ("category", "source", "mode", "topic", "checks",
                       "pass_note", "fail_note", "advice", "advice_pass",
                       "priority"):

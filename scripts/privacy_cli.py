@@ -89,33 +89,86 @@ def _sanitize_hyperlinks(raw_hl):
     return cleaned
 
 
+def _opt_str(req, key, default=""):
+    raw = req.get(key)
+    if raw is None:
+        return default
+    if isinstance(raw, str):
+        return raw
+    raise ValueError("参数 %s 必须是字符串" % key)
+
+
+def _as_dict(val, key="对象"):
+    if val is None:
+        return {}
+    if not isinstance(val, dict):
+        raise ValueError("参数 %s 必须是对象" % key)
+    return val
+
+
+def _sanitize_links_report(lr):
+    if not isinstance(lr, dict):
+        return None
+    out = dict(lr)
+    items = out.get("items")
+    if items is not None:
+        if not isinstance(items, list):
+            raise ValueError("linksReport.items 必须是数组")
+        out["items"] = [it for it in items if isinstance(it, dict)]
+    return out
+
+
+def _int_param(req, key, default, lo=1, hi=None):
+    raw = req.get(key)
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        val = default
+    elif isinstance(raw, bool):
+        raise ValueError("参数 %s 必须为整数" % key)
+    else:
+        try:
+            val = int(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("参数 %s 必须为整数" % key) from exc
+    if lo is not None and val < lo:
+        raise ValueError("参数 %s 不能小于 %d" % (key, lo))
+    if hi is not None and val > hi:
+        val = hi
+    return val
+
+
+def _safe_tmp_name(raw_name, prefix="req"):
+    import uuid
+    base = os.path.basename(raw_name or "policy.docx")
+    stem, ext = os.path.splitext(base)
+    safe_stem = "".join(c if (c.isalnum() or c in "._-") else "_" for c in stem)[:40] or "policy"
+    return "%s-%s-%s%s" % (prefix, uuid.uuid4().hex[:10], safe_stem, ext.lower())
+
+
 def _policy_from_request(req):
     """请求可以给 text（裸文本）、path（本地文件）或 fileBase64（上传文件）。"""
-    text = (req.get("text") or "").strip()
-    path = (req.get("path") or "").strip()
-    b64 = req.get("fileBase64") or ""
+    text = _opt_str(req, "text").strip()
+    path = _opt_str(req, "path").strip()
+    b64 = _opt_str(req, "fileBase64")
     if path:
         if not os.path.exists(path):
             raise FileNotFoundError("政策文件不存在：" + path)
         return load_policy(path)
     if b64:
         import base64
-        import uuid
-        raw_name = os.path.basename(req.get("fileName") or req.get("name") or "policy.docx")
+        raw_name = os.path.basename(_opt_str(req, "fileName") or _opt_str(req, "name") or "policy.docx")
         ext = os.path.splitext(raw_name)[1].lower()
         if ext not in ALLOWED_UPLOAD_EXT:
             raise ValueError("不支持的文件格式 %s，请上传 %s"
                              % (ext or "(无扩展名)", " / ".join(ALLOWED_UPLOAD_EXT)))
         data = base64.b64decode(b64.split(",", 1)[-1])
         os.makedirs(UPLOAD_DIR, exist_ok=True)
-        safe = "".join(c if (c.isalnum() or c in "._-") else "_" for c in raw_name)
-        tmp_path = os.path.join(UPLOAD_DIR, "req-%s-%s" % (uuid.uuid4().hex[:10], safe))
+        tmp_path = os.path.join(UPLOAD_DIR, _safe_tmp_name(raw_name, "req"))
         with open(tmp_path, "wb") as f:
             f.write(data)
         try:
             p = load_policy(tmp_path)
             p.path = ""
-            p.name = (req.get("name") or os.path.splitext(raw_name)[0] or "隐私政策")
+            p.name = (_opt_str(req, "name") or os.path.splitext(raw_name)[0] or "隐私政策")
             return p
         finally:
             try:
@@ -124,7 +177,7 @@ def _policy_from_request(req):
                 pass
     if not text:
         raise ValueError("缺少政策内容：请提供 text、path 或 fileBase64")
-    p = _policy_from_text(text, req.get("name") or "")
+    p = _policy_from_text(text, _opt_str(req, "name"))
     raw_hl = req.get("hyperlinks") or req.get("policyHyperlinks")
     if isinstance(raw_hl, list):
         p.hyperlinks = _sanitize_hyperlinks(raw_hl)
@@ -200,7 +253,7 @@ def cmd_analyze(req, progress_cb=None, cancel_event=None):
             except Exception:
                 pass
 
-    platform = req.get("platform") or "weixin"
+    platform = _opt_str(req, "platform") or "weixin"
     try:
         _prog("policy", 0, 1, 2, "正在读取隐私政策与规则库…")
         policy = _policy_from_request(req)
@@ -212,7 +265,7 @@ def cmd_analyze(req, progress_cb=None, cancel_event=None):
 
     # 第三方 SDK 清单：操作者贴进来（或由 fetch_url 抓回来）的清单，作为 AI 研判的上下文，
     # 并在规则层逐个核对隐私政策有没有提到。
-    sdk_text = req.get("sdkText") or ""
+    sdk_text = _opt_str(req, "sdkText")
     sdk_brief = ""
     sdks = []
     try:
@@ -223,7 +276,7 @@ def cmd_analyze(req, progress_cb=None, cancel_event=None):
         _log("[analyze] SDK 清单解析失败：", exc)
 
     # 判定口径：strict（默认，正式报告口径）/ lenient（只报"完全没提"与"自相矛盾"）
-    standard = engine_mod.normalize_standard(req.get("standard"))
+    standard = engine_mod.normalize_standard(_opt_str(req, "standard") or None)
 
     # 安装包静态事实（Beta 包解析的产出）：作为政策侧 AI 研判的交叉核对线索，
     # 并逐项附到结果行上。静态事实只能证明「包里具备该能力」，证明不了
@@ -299,8 +352,8 @@ def cmd_analyze(req, progress_cb=None, cancel_event=None):
     links_report = None
     links_brief = ""
     from privacy_compliance import links as links_mod
-    if isinstance(req.get("linksReport"), dict):
-        links_report = req.get("linksReport")
+    if req.get("linksReport") is not None:
+        links_report = _sanitize_links_report(req.get("linksReport"))
     elif req.get("probeLinks"):
         try:
             _prog("links", 0, 1, 14, "正在提取并联网核验政策内 SDK/应用链接…")
@@ -308,8 +361,8 @@ def cmd_analyze(req, progress_cb=None, cancel_event=None):
                 policy,
                 sdk_text=sdk_text,
                 artifact=artifact,
-                max_links=int(req.get("maxLinks") or 20),
-                timeout=int(req.get("linkTimeout") or 8),
+                max_links=_int_param(req, "maxLinks", 20, lo=0, hi=100),
+                timeout=_int_param(req, "linkTimeout", 8, lo=1, hi=60),
                 progress=(lambda d, t, m: _prog(
                     "links", d, t, 14 + (18 * d / max(1, t)), m
                 )) if progress_cb else None,
@@ -326,74 +379,77 @@ def cmd_analyze(req, progress_cb=None, cancel_event=None):
     # 2) 可选 AI 语义研判
     if req.get("useAi"):
         from privacy_compliance.providers import is_keyless_base_url
-        api_key = (req.get("apiKey") or "").strip()
-        used_base = (req.get("baseUrl") or "https://api.deepseek.com").strip()
-        if not api_key and not is_keyless_base_url(used_base):
-            ai_meta = {"used": False, "reason": "未提供 API Key，已仅使用规则引擎"}
+        provider_name = _opt_str(req, "provider").strip().lower()
+        api_key = _opt_str(req, "apiKey").strip()
+        raw_base = _opt_str(req, "baseUrl").strip()
+        if provider_name == "custom" and not raw_base:
+            ai_meta = {"used": False, "reason": "自定义服务商必须填写接口地址（baseUrl），已仅使用规则引擎"}
         else:
-            try:
-                from privacy_compliance.ai import (
-                    adjudicate,
-                    last_usage_summary,
-                    resolve_model,
-                )  # 延迟导入：没装/没配也能跑纯规则
-                # 模型名不再硬绑某个具体模型：用户填什么用什么，没填才按
-                # baseUrl 退回该服务商的快速档（providers.py）。
-                used_model = resolve_model(used_base, req.get("model") or "")
-                _prog("ai", 0, 1, 34, "正在调用 AI 语义研判（%s）…" % (used_model or used_base))
-                findings = adjudicate(
-                    policy, rules, base_findings=findings, api_key=api_key,
-                    base_url=used_base,
-                    model=used_model,
-                    batch_size=int(req.get("batchSize") or 16),
-                    max_workers=int(req.get("maxWorkers") or 8),
-                    only_pending=bool(req.get("onlyPending")),
-                    # 档位必须传下去：宽松档的提示词不同（只报完全没提/自相矛盾），
-                    # 缓存键也带档位，否则切换档位会直接吃到另一档的旧结论。
-                    standard=standard,
-                    sdk_brief=sdk_brief,
-                    package_brief=package_brief,
-                    links_brief=links_brief,
-                    progress=(lambda d, t, m: _prog(
-                        "ai", d, t, 34 + (59 * d / max(1, t)), "AI 语义研判：" + m
-                    )) if progress_cb else None,
-                    cancel_event=cancel_event,
-                )
-                # adjudicate() 内部对失败的批次是静默降级的，所以这里必须按 note 实际
-                # 统计「有多少项真是模型给的」，否则 Key 无效时会谎报"AI 已生效"。
-                # 不能用「note 里没有 ai-fallback」反推：21 个人工项的 note 是 manual，
-                # 那样算出来永远 > 0，假 Key 也能通过。
-                from privacy_compliance.ai import _is_ai_note, last_failed_batches
-                n_ai = sum(1 for f in findings if _is_ai_note(f.note))
-                n_fb = len(findings) - n_ai
-                failed_batches = last_failed_batches()
-                usage = last_usage_summary()
-                if n_ai == 0:
-                    hint = (failed_batches[0] if failed_batches else
-                            "模型未返回任何可用结论")
-                    ai_meta = {"used": False, "reason":
-                               "AI 研判全部失败，已降级为规则引擎结果。原因：" + hint +
-                               "（请检查 baseUrl / API Key / 模型名，或稍后重试）",
-                               "model": used_model,
-                               "baseUrl": used_base,
-                               "aiCount": 0, "fallbackCount": n_fb,
-                               "failedBatches": failed_batches[:3]}
-                else:
-                    ai_meta = {"used": True,
-                               "reason": ("其中 %d 项 AI 未给出结论，已沿用规则引擎结果"
-                                          % n_fb) if n_fb else "",
-                               "model": used_model,
-                               "aiCount": n_ai, "fallbackCount": n_fb}
-                if usage and usage.get("requests"):
-                    ai_meta["usage"] = usage
-                    if "elapsedMs" in usage:
-                        ai_meta["elapsedMs"] = usage["elapsedMs"]
-            except AiCancelledError:
-                return {"ok": False, "code": "cancelled", "cancelled": True, "error": "已取消检测"}
-            except Exception as exc:  # AI 挂了不能毁掉整次分析
-                ai_meta = {"used": False,
-                           "reason": "AI 研判失败，已降级为规则引擎结果：" + str(exc)[:300]}
-                _log("[analyze] AI 失败：", exc)
+            used_base = raw_base or "https://api.deepseek.com"
+            if not api_key and not is_keyless_base_url(used_base):
+                ai_meta = {"used": False, "reason": "未提供 API Key，已仅使用规则引擎"}
+            else:
+                try:
+                    from privacy_compliance.ai import (
+                        adjudicate,
+                        last_usage_summary,
+                        resolve_model,
+                    )
+                    used_model = resolve_model(used_base, _opt_str(req, "model"))
+                    _prog("ai", 0, 1, 34, "正在调用 AI 语义研判（%s）…" % (used_model or used_base))
+                    findings = adjudicate(
+                        policy, rules, base_findings=findings, api_key=api_key,
+                        base_url=used_base,
+                        model=used_model,
+                        batch_size=_int_param(req, "batchSize", 16, lo=1, hi=64),
+                        max_workers=_int_param(req, "maxWorkers", 8, lo=1, hi=16),
+                        only_pending=bool(req.get("onlyPending")),
+                        standard=standard,
+                        sdk_brief=sdk_brief,
+                        package_brief=package_brief,
+                        links_brief=links_brief,
+                        progress=(lambda d, t, m: _prog(
+                            "ai", d, t, 34 + (59 * d / max(1, t)), "AI 语义研判：" + m
+                        )) if progress_cb else None,
+                        cancel_event=cancel_event,
+                    )
+                    from privacy_compliance.ai import _is_ai_note, last_failed_batches
+                    n_ai = sum(1 for f in findings if _is_ai_note(f.note))
+                    n_fb = sum(1 for f in findings if "ai-fallback" in (f.note or "").split("+"))
+                    failed_batches = last_failed_batches()
+                    usage = last_usage_summary()
+                    if n_ai == 0 and n_fb == 0 and not failed_batches:
+                        ai_meta = {"used": False,
+                                   "reason": "当前无待 AI 研判的条目",
+                                   "model": used_model,
+                                   "baseUrl": used_base,
+                                   "aiCount": 0, "fallbackCount": 0}
+                    elif n_ai == 0:
+                        hint = (failed_batches[0] if failed_batches else
+                                "模型未返回任何可用结论")
+                        ai_meta = {"used": False, "reason":
+                                   "AI 研判全部失败，已降级为规则引擎结果。原因：" + hint +
+                                   "（请检查 baseUrl / API Key / 模型名，或稍后重试）",
+                                   "model": used_model,
+                                   "baseUrl": used_base,
+                                   "aiCount": 0, "fallbackCount": n_fb,
+                                   "failedBatches": failed_batches[:3]}
+                    else:
+                        ai_meta = {"used": True,
+                                   "reason": ("其中 %d 项 AI 未给出结论，已沿用规则引擎结果"
+                                              % n_fb) if n_fb else "",
+                                   "model": used_model,
+                                   "aiCount": n_ai, "fallbackCount": n_fb}
+                    if usage and usage.get("requests"):
+                        ai_meta["usage"] = usage
+                        if "elapsedMs" in usage:
+                            ai_meta["elapsedMs"] = usage["elapsedMs"]
+                except AiCancelledError:
+                    return {"ok": False, "code": "cancelled", "cancelled": True, "error": "已取消检测"}
+                except Exception as exc:  # AI 挂了不能毁掉整次分析
+                    ai_meta = {"used": False,
+                               "reason": "AI 研判失败，已降级为规则引擎结果：" + str(exc)[:300]}
+                    _log("[analyze] AI 失败：", exc)
 
     sdk_cmp = sdk_mod.apply_sdk(findings, rules, policy, sdks) if sdks else None
     if links_report:
@@ -401,20 +457,41 @@ def cmd_analyze(req, progress_cb=None, cancel_event=None):
     link_map = links_mod.match_links_to_rules(rules, links_report) if links_report else {}
 
     # 3) 用户手工覆盖（Web UI 里改过的结论始终优先，不得被规则或链接核验改写）
-    overrides = req.get("overrides") or {}
+    overrides = req.get("overrides")
+    if overrides is not None and not isinstance(overrides, dict):
+        raise ValueError("overrides 必须是对象")
     if overrides:
         for f in findings:
             ov = overrides.get(f.no)
+            if ov is None:
+                continue
+            if not isinstance(ov, dict):
+                raise ValueError("overrides[%s] 必须是对象" % f.no)
             if not ov:
                 continue
-            if ov.get("conclusion"):
-                f.conclusion = ov["conclusion"]
-                if f.conclusion in (CONFORM, engine_mod.NA) and ov.get("advice") is None:
-                    f.advice = "无"
+            if ov.get("conclusion") is not None:
+                if not isinstance(ov.get("conclusion"), str):
+                    raise ValueError("overrides[%s].conclusion 必须是字符串" % f.no)
+                if ov["conclusion"]:
+                    f.conclusion = ov["conclusion"]
+                    if f.conclusion in (CONFORM, engine_mod.NA) and ov.get("advice") is None:
+                        f.advice = "无"
             if ov.get("process") is not None:
+                if not isinstance(ov.get("process"), str):
+                    raise ValueError("overrides[%s].process 必须是字符串" % f.no)
                 f.process = ov["process"]
             if ov.get("advice") is not None:
+                if not isinstance(ov.get("advice"), str):
+                    raise ValueError("overrides[%s].advice 必须是字符串" % f.no)
                 f.advice = ov["advice"]
+            if ov.get("processImages") is not None:
+                if not isinstance(ov.get("processImages"), list):
+                    raise ValueError("overrides[%s].processImages 必须是数组" % f.no)
+                f.processImages = list(ov["processImages"])
+            if ov.get("adviceImages") is not None:
+                if not isinstance(ov.get("adviceImages"), list):
+                    raise ValueError("overrides[%s].adviceImages 必须是数组" % f.no)
+                f.adviceImages = list(ov["adviceImages"])
             f.auto = False
             f.note = (f.note + "+manual").strip("+")
 
@@ -422,8 +499,8 @@ def cmd_analyze(req, progress_cb=None, cancel_event=None):
     # （操作者选定，或按「类型」栏文字推断），另一项不适用；类型未知时沿用
     # 「一项符合 → 另一项不适用」。
     findings = engine_mod.apply_pair_rules(
-        findings, service_type=req.get("serviceType") or "auto",
-        app_type=req.get("appType") or "", rules=rules)
+        findings, service_type=_opt_str(req, "serviceType") or "auto",
+        app_type=_opt_str(req, "appType"), rules=rules)
 
     # 不符合项的整改建议不能是空的：规则库没配的按未命中的判据逐条生成。
     from privacy_compliance import enrich as enrich_mod
@@ -435,8 +512,11 @@ def cmd_analyze(req, progress_cb=None, cancel_event=None):
     # 4) 逐项装配成前端要的完整行
     # Beta evidence chains are opt-in and strictly additive: legacy output is
     # byte-for-byte unchanged unless the caller explicitly enables the field.
-    import os
-    beta_gate = os.getenv("BETA_PACKAGE_ANALYSIS_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+    from privacy_compliance import flag as flag_mod
+    beta_gate = (
+        os.getenv("BETA_PACKAGE_ANALYSIS_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+        or bool(flag_mod.is_enabled().get("enabled"))
+    )
     evidence_enabled = beta_gate and bool(req.get("evidenceChain") or req.get("evidence_chain"))
     evidence_builder = None
     if evidence_enabled:
@@ -470,7 +550,7 @@ def cmd_analyze(req, progress_cb=None, cancel_event=None):
             "auto": f.auto,
             "note": f.note,
             # 现场校验指引：去哪儿点 / 看什么 / 截什么图（脱敏的通用形态）
-            "onsite": onsite.guide_for(r.no, r.source, getattr(r, "mode", "policy")),
+            "onsite": onsite.guide_for(r.no, r.source, getattr(r, "mode", "policy"), title=r.title, platform=platform),
             # 符合项：告诉操作者截隐私政策的哪一段原文
             "shotHint": enrich_mod.screenshot_hint(policy, f, r),
         })
@@ -498,7 +578,7 @@ def cmd_analyze(req, progress_cb=None, cancel_event=None):
         _prog("assemble", 1, 1, 97, "正在汇总证据与待办清单…")
     except AiCancelledError:
         return {"ok": False, "code": "cancelled", "cancelled": True, "error": "已取消检测"}
-    worklist = assist.build_worklist(rules, findings)
+    worklist = assist.build_worklist(rules, findings, platform=platform)
     return {
         "ok": True,
         "platform": platform,
@@ -510,7 +590,7 @@ def cmd_analyze(req, progress_cb=None, cancel_event=None):
         "worklist": worklist,
         "worklistStats": assist.worklist_stats(worklist),
         "serviceType": engine_mod.normalize_service_type(
-            req.get("serviceType") or "auto", req.get("appType") or ""),
+            _opt_str(req, "serviceType") or "auto", _opt_str(req, "appType")),
         "sdk": sdk_cmp,
         "links": links_mod.public_report(links_report) if links_report else None,
         "package": package_meta,
@@ -522,38 +602,41 @@ def cmd_analyze(req, progress_cb=None, cancel_event=None):
 # export
 # ---------------------------------------------------------------------------
 
-def _ensure_export_advice(req):
-    """写报告前的最后一道闸：不符合项的整改建议不允许是「无」或空。"""
-    rows = req.get("rows") or []
-    rules_by_no = {r.no: r for r in engine_mod.load_rules(req.get("platform") or "weixin")}
-    from privacy_compliance import enrich as enrich_mod
-    findings = [Finding(no=r.get("no"), conclusion=r.get("conclusion") or PENDING,
-                        process=r.get("process") or "", advice=r.get("advice") or "无",
-                        evidence=r.get("evidence") or [], auto=bool(r.get("auto", True)),
-                        note="") for r in rows if r.get("no")]
-    enrich_mod.ensure_advice(findings, list(rules_by_no.values()))
-    fixed = {f.no: f.advice for f in findings}
-    req = dict(req)
-    req["rows"] = [dict(r, advice=fixed.get(r.get("no"), r.get("advice"))) for r in rows]
-    return req
-
-
 def _findings_from_request(req, rules_by_no):
     """前端回传的是行数组；还原成 Finding，缺失项按待核实兜底。"""
-    incoming = {r["no"]: r for r in (req.get("rows") or []) if r.get("no")}
+    incoming = {}
+    for r in (req.get("rows") or []):
+        if not isinstance(r, dict):
+            continue
+        rno = r.get("no")
+        if rno is None:
+            continue
+        if not isinstance(rno, str):
+            raise ValueError("rows[].no 必须是字符串")
+        if rno:
+            incoming[rno] = r
     out = []
     for no in rules_by_no:
         row = incoming.get(no) or {}
+        concl = _opt_str(row, "conclusion") or PENDING
+        proc = _opt_str(row, "process")
+        adv = _opt_str(row, "advice") or "无"
+        note = _opt_str(row, "note")
+        ev = row.get("evidence")
+        if ev is not None and not isinstance(ev, list):
+            raise ValueError("rows[%s].evidence 必须是数组" % no)
+        p_imgs = row.get("processImages")
+        a_imgs = row.get("adviceImages")
         out.append(Finding(
             no=no,
-            conclusion=row.get("conclusion") or PENDING,
-            process=row.get("process") or "",
-            advice=row.get("advice") or "无",
-            evidence=row.get("evidence") or [],
+            conclusion=concl,
+            process=proc,
+            advice=adv,
+            evidence=[] if ev is None else [str(x) for x in ev],
             auto=bool(row.get("auto", True)),
-            note=row.get("note") or "",
-            processImages=row.get('processImages', []),
-            adviceImages=row.get('adviceImages', []),
+            note=note,
+            processImages=[] if p_imgs is None else p_imgs,
+            adviceImages=[] if a_imgs is None else a_imgs,
         ))
     return out
 
@@ -561,8 +644,23 @@ def _findings_from_request(req, rules_by_no):
 def cmd_export(req):
     from privacy_compliance.final_review import review
     from privacy_compliance.images import validate_images
-    rows = req.get('rows') or []
-    catalog = {r.no: r for r in engine_mod.load_rules(req.get('platform') or 'weixin')}
+    rows = req.get("rows")
+    if rows is None:
+        rows = []
+    if not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows):
+        raise ValueError("rows 必须是对象数组")
+    for r in rows:
+        _opt_str(r, "no")
+        _opt_str(r, "conclusion")
+        _opt_str(r, "process")
+        _opt_str(r, "advice")
+    info = req.get("info")
+    if info is None:
+        info = {}
+    if not isinstance(info, dict):
+        raise ValueError("info 必须是对象")
+    platform = _opt_str(req, "platform") or "weixin"
+    catalog = {r.no: r for r in engine_mod.load_rules(platform)}
     generated, count = review(rows, catalog)
     if req.get('reviewOnly') is True:
         return {'ok': True, 'generatedAdvice': generated, 'nonconformCount': count}
@@ -571,26 +669,24 @@ def cmd_export(req):
     from privacy_compliance.docx_writer import ReportBuilder
     from privacy_compliance.xlsx_writer import XlsxBuilder
 
-    platform = req.get("platform") or "weixin"
     rules = engine_mod.load_rules(platform)
     rules_by_no = {r.no: r for r in rules}
 
     findings = _findings_from_request(req, rules_by_no)
 
-    out_dir = req.get("outDir") or os.path.join(ROOT, "out")
+    out_dir = _opt_str(req, "outDir") or os.path.join(ROOT, "out")
     os.makedirs(out_dir, exist_ok=True)
-    product = (req.get("productName") or "").strip()
+    product = _opt_str(req, "productName").strip()
     if not product:
         raise ValueError("缺少检测对象名称（productName）")
-    app_name = (req.get("appName") or "").strip() or product
-    info = req.get("info") or {}
-    stamp_raw = str(req.get("stamp") or "").strip()
+    app_name = _opt_str(req, "appName").strip() or product
+    stamp_raw = _opt_str(req, "stamp").strip()
     stamp_safe = _safe(stamp_raw) if stamp_raw else "result"
 
     base = "%s_%s" % (_safe(product), stamp_safe)
     # 宽松档属于「先摸硬伤」的试算口径，不能和正式交付的严格档产物混名，
     # 否则同一目录下两份同名文件会互相覆盖，正式报告被悄悄顶掉。
-    if engine_mod.normalize_standard(req.get("standard")) == "lenient":
+    if engine_mod.normalize_standard(_opt_str(req, "standard") or None) == "lenient":
         base += "_宽松口径"
     # Android 与 iOS 共用同一套 184 项规则、同一个检测对象名，只靠 product 区分
     # 会让「同一款 App 的安卓包和 iOS 包」两份报告撞名 —— 后导出的那份直接覆盖前一份。
@@ -661,15 +757,15 @@ def cmd_artifact_parse(req, raw=None, progress_cb=None, cancel_event=None):
     except AiCancelledError:
         return {"ok": False, "code": "cancelled", "cancelled": True, "error": "已取消解析"}
 
-    name = (req.get("name") or "").strip()
+    name = _opt_str(req, "name").strip()
     if raw is not None:
         # 流式通路：字节已经是 bytes，不经过 base64，省掉 1/3 体积与两份拷贝。
         result = parse_bytes(raw, name or "artifact")
-    elif req.get("path"):
-        result = parse_file(req["path"])
-    elif req.get("dataBase64"):
-        blob = req["dataBase64"]
-        if isinstance(blob, str) and blob.startswith("data:"):
+    elif _opt_str(req, "path"):
+        result = parse_file(_opt_str(req, "path"))
+    elif _opt_str(req, "dataBase64"):
+        blob = _opt_str(req, "dataBase64")
+        if blob.startswith("data:"):
             blob = blob.split(",", 1)[-1]
         try:
             raw = base64.b64decode(blob, validate=False)
@@ -682,12 +778,7 @@ def cmd_artifact_parse(req, raw=None, progress_cb=None, cancel_event=None):
     if name:
         result["name"] = name
 
-    # 口径（内容匹配）：安装包的格式说了算。
-    # 用户拿 APK 来解析、面板上却还停在「微信服务号」时，若按 wanted 判，
-    # 97 项编号与包侧证据完全对不上，后面「一起分析」就永远关联不到行。
-    # 所以格式能认出平台时以格式为准，并把切换显式告诉前端（前端同步改下拉），
-    # 用户仍然可以再手动改回去——这是默认值，不是锁死。
-    wanted = (req.get("platform") or "").strip()
+    wanted = _opt_str(req, "platform").strip()
     detected = _guess_platform(result)
     platform = wanted or detected
     mismatch = judge.platform_mismatch(result, platform) if wanted else ""
@@ -701,12 +792,12 @@ def cmd_artifact_parse(req, raw=None, progress_cb=None, cancel_event=None):
     result["platform"] = platform
     result["detectedPlatform"] = detected
 
-    policy = req.get("policy") or ""
+    policy = _opt_str(req, "policy")
     policy_obj = None
-    if not policy and req.get("policyBase64"):
+    if not policy and _opt_str(req, "policyBase64"):
         try:
-            policy_obj = _policy_obj_from_upload(req.get("policyBase64"),
-                                                 req.get("policyName") or "policy.docx")
+            policy_obj = _policy_obj_from_upload(_opt_str(req, "policyBase64"),
+                                                 _opt_str(req, "policyName") or "policy.docx")
             policy = policy_obj.full_text or ""
         except Exception as exc:
             _log("[artifact] 政策文件解析失败：", exc)
@@ -742,6 +833,8 @@ def cmd_artifact_parse(req, raw=None, progress_cb=None, cancel_event=None):
     elif req.get("policy") or req.get("policyBase64"):
         # 没开 AI 但给了政策：登记一下，后面「分析」那一步补跑 AI 时要用它
         result["policyForAi"] = policy
+        if policy_obj is not None and getattr(policy_obj, "hyperlinks", None):
+            result["policyHyperlinks"] = list(policy_obj.hyperlinks)[:200]
 
     result["aiCrossChecked"] = bool(policy and (result.get("ai") or {}).get("used"))
     return {"ok": True, **result}
@@ -776,15 +869,19 @@ def _artifact_ai(result, platform, req, policy_text="", policy_obj=None,
             except Exception:
                 pass
 
-    api_key = (req.get("apiKey") or "").strip()
-    base_url = (req.get("baseUrl") or "https://api.deepseek.com").strip()
+    provider_name = _opt_str(req, "provider").strip().lower()
+    api_key = _opt_str(req, "apiKey").strip()
+    raw_base = _opt_str(req, "baseUrl").strip()
+    if provider_name == "custom" and not raw_base:
+        return {"used": False, "reason": "自定义服务商必须填写接口地址（baseUrl）"}
+    base_url = raw_base or "https://api.deepseek.com"
     if not api_key and not is_keyless_base_url(base_url):
         return {"used": False, "reason": "未提供 API Key，仅输出静态证据"}
     findings = result.get("findings") or []
     if not findings:
         return {"used": False, "reason": "没有可研判的检测项"}
-    model = resolve_model(base_url, req.get("model") or "")
-    effective_policy = (policy_text or (req.get("policy") or "")
+    model = resolve_model(base_url, _opt_str(req, "model"))
+    effective_policy = (policy_text or _opt_str(req, "policy")
                         or result.get("policyForAi") or "")
     links_brief = ""
     links_pub = None
@@ -801,10 +898,10 @@ def _artifact_ai(result, platform, req, policy_text="", policy_obj=None,
             _prog("links", 0, 1, 30, "正在联网核验政策与包内入口链接…")
             links_report = links_mod.probe_policy_links(
                 p_obj,
-                sdk_text=(req.get("sdkText") or ""),
+                sdk_text=_opt_str(req, "sdkText"),
                 artifact=result,
-                max_links=int(req.get("maxLinks") or 20),
-                timeout=int(req.get("linkTimeout") or 8),
+                max_links=_int_param(req, "maxLinks", 20, lo=0, hi=100),
+                timeout=_int_param(req, "linkTimeout", 8, lo=1, hi=60),
                 progress=(lambda d, t, m: _prog(
                     "links", d, t, 30 + (15 * d / max(1, t)), m
                 )) if progress_cb else None,
@@ -824,13 +921,11 @@ def _artifact_ai(result, platform, req, policy_text="", policy_obj=None,
             api_key=api_key,
             base_url=base_url,
             model=model,
-            standard=(req.get("standard") or "strict"),
-            policy_brief=(req.get("reportStandard") or ""),
+            standard=_opt_str(req, "standard") or "strict",
+            policy_brief=_opt_str(req, "reportStandard"),
             policy_text=effective_policy,
             links_brief=links_brief,
-            # 送 AI 的条数上限：面板里默认 60 条够用了（弱证据项注定待核实），
-            # 但用户显式要求全量研判时不该被悄悄截掉。
-            max_findings=int(req.get("maxFindings") or 60),
+            max_findings=_int_param(req, "maxFindings", 60, lo=1, hi=300),
             progress=(lambda d, t, m: _prog(
                 "ai", d, t, 46 + (49 * d / max(1, t)), "包侧 AI 研判：" + m
             )) if progress_cb else None,
@@ -863,20 +958,20 @@ def cmd_artifact_ai(req, progress_cb=None, cancel_event=None):
     artifact = req.get("artifact") if isinstance(req.get("artifact"), dict) else None
     if not artifact:
         raise ValueError("缺少 artifact（先解析安装包，再把解析结果传回来）")
-    findings = artifact.get("findings") or []
-    if not findings:
-        return {"ok": True, "findings": [], "ai": {"used": False,
-                "reason": "这个包还没有检测项，请先解析安装包"}}
-
-    platform = (req.get("platform") or artifact.get("platform")
+    from beta_package_analysis import judge as judge_mod
+    platform = (_opt_str(req, "platform") or (artifact.get("platform") if isinstance(artifact.get("platform"), str) else "")
                 or _guess_platform(artifact))
-    policy = req.get("policy") or ""
+    if judge_mod.platform_mismatch(artifact, platform):
+        detected = _guess_platform(artifact)
+        if detected:
+            platform = detected
+    policy = _opt_str(req, "policy")
     policy_obj = None
     policy_error = ""
-    if not policy and req.get("policyBase64"):
+    if not policy and _opt_str(req, "policyBase64"):
         try:
-            policy_obj = _policy_obj_from_upload(req.get("policyBase64"),
-                                                 req.get("policyName") or "policy.docx")
+            policy_obj = _policy_obj_from_upload(_opt_str(req, "policyBase64"),
+                                                 _opt_str(req, "policyName") or "policy.docx")
             policy = policy_obj.full_text or ""
         except Exception as exc:  # noqa: BLE001
             policy_error = str(exc)[:200]
@@ -889,13 +984,20 @@ def cmd_artifact_ai(req, progress_cb=None, cancel_event=None):
         or (artifact.get("crossPolicySig") or "") != cur_sig
     ):
         try:
-            from beta_package_analysis import judge as judge_mod
             re_evaluated = judge_mod.evaluate(result, platform, policy=policy)
             if re_evaluated is not None:
                 result["findings"] = re_evaluated
                 result["crossPolicySig"] = cur_sig
+                result["crossChecked"] = True
         except Exception as exc:  # noqa: BLE001
             _log("[artifact/ai] 重新执行静态交叉核对失败：", exc)
+    findings = result.get("findings") or []
+    if not findings:
+        return {"ok": True, "platform": platform, "findings": [], "ai": {"used": False,
+                "reason": "这个包还没有检测项，请先解析安装包"},
+                "crossChecked": bool(result.get("crossChecked")),
+                "crossPolicySig": result.get("crossPolicySig") or "",
+                "aiCrossChecked": False}
     try:
         ai = _artifact_ai(
             result, platform, req, policy_text=policy, policy_obj=policy_obj,
@@ -929,15 +1031,13 @@ def judge_stats(findings):
 def _policy_obj_from_upload(b64, name):
     """把前端传来的政策文件（docx/pdf/txt/md）解成 Policy 对象，用完即删临时文件。"""
     import base64
-    import uuid
     name = os.path.basename(name or "policy.docx")
     ext = os.path.splitext(name)[1].lower()
     if ext not in ALLOWED_UPLOAD_EXT:
         raise ValueError("不支持的政策文件格式 %s" % (ext or "(无扩展名)"))
     data = base64.b64decode((b64 or "").split(",")[-1])
     os.makedirs(UPLOAD_DIR, exist_ok=True)
-    safe = "".join(c if (c.isalnum() or c in "._-") else "_" for c in name)
-    path = os.path.join(UPLOAD_DIR, "artifact-%s-%s" % (uuid.uuid4().hex[:10], safe))
+    path = os.path.join(UPLOAD_DIR, _safe_tmp_name(name, "artifact"))
     with open(path, "wb") as f:
         f.write(data)
     try:
@@ -973,13 +1073,13 @@ def _guess_platform(result):
 def cmd_beta(req):
     """读 / 写 Beta 包解析开关。
 
-    不带 enabled 字段 = 只读当前状态；带 enabled = 写入并回读。
+    不带 enabled 字段（或 enabled 为 null）= 只读当前状态；带 enabled = 写入并回读。
     状态落磁盘（~/.privacy-compliance/beta.json）而不是进程内存，
     这样 DSH 插件与本地 Web 服务两个进程看到的是同一个开关，
     切完也不用重启插件。
     """
     from privacy_compliance import flag as flag_mod
-    if "enabled" in req:
+    if "enabled" in req and req.get("enabled") is not None:
         state = flag_mod.set_enabled(req.get("enabled"))
     else:
         state = flag_mod.is_enabled()
@@ -1043,13 +1143,12 @@ ALLOWED_UPLOAD_EXT = (".docx", ".pdf", ".txt", ".md")
 def cmd_upload(req):
     """前端上传的 base64 政策文件解析完毕后立即删除临时文件，避免残留客户资料。"""
     import base64
-    import uuid
-    name = os.path.basename(req.get("fileName") or "policy.docx")
+    name = os.path.basename(_opt_str(req, "fileName") or "policy.docx")
     ext = os.path.splitext(name)[1].lower()
     if ext not in ALLOWED_UPLOAD_EXT:
         return _err("不支持的文件格式 %s，请上传 %s"
                      % (ext or "(无扩展名)", " / ".join(ALLOWED_UPLOAD_EXT)))
-    blob = req.get("fileBase64") or ""
+    blob = _opt_str(req, "fileBase64")
     if not blob:
         return _err("文件内容为空")
     try:
@@ -1057,8 +1156,7 @@ def cmd_upload(req):
     except Exception as exc:
         return _err("文件解码失败：" + str(exc))
     os.makedirs(UPLOAD_DIR, exist_ok=True)
-    safe = "".join(c if (c.isalnum() or c in "._-") else "_" for c in name)
-    path = os.path.join(UPLOAD_DIR, "upload-%s-%s" % (uuid.uuid4().hex[:10], safe))
+    path = os.path.join(UPLOAD_DIR, _safe_tmp_name(name, "upload"))
     with open(path, "wb") as f:
         f.write(data)
     try:
@@ -1078,12 +1176,15 @@ def cmd_test_model(req):
     测个 Key 还得先记住某个具体模型名。
     """
     from privacy_compliance.providers import normalize_base_url
-    base_url = normalize_base_url(req.get("baseUrl") or "")
-    api_key = (req.get("apiKey") or "").strip()
+    provider = _opt_str(req, "provider").strip().lower()
+    base_url = normalize_base_url(_opt_str(req, "baseUrl"))
+    api_key = _opt_str(req, "apiKey").strip()
+    if provider == "custom" and not base_url:
+        return _err("自定义服务商请先填 baseUrl（例如 https://your-gateway/v1）")
     if not base_url:
         return _err("请先填 baseUrl（例如 https://api.deepseek.com）")
     from privacy_compliance.ai import DeepSeekClient, AiError, resolve_model
-    model = (req.get("model") or "").strip() or resolve_model(base_url, "")
+    model = _opt_str(req, "model").strip() or resolve_model(base_url, "")
     if not model:
         return _err("该接口地址没预置默认模型，请手填模型名")
     try:
@@ -1109,9 +1210,9 @@ def cmd_list_models(req):
     from privacy_compliance.providers import PROVIDERS, normalize_base_url, provider_for_base_url
     from privacy_compliance.ai import list_models
 
-    base_url = normalize_base_url(req.get("baseUrl") or "")
-    api_key = (req.get("apiKey") or "").strip()
-    provider = (req.get("provider") or "").strip()
+    base_url = normalize_base_url(_opt_str(req, "baseUrl"))
+    api_key = _opt_str(req, "apiKey").strip()
+    provider = _opt_str(req, "provider").strip()
     preset = PROVIDERS.get(provider) or {}
     if not base_url:
         base_url = (preset.get("baseUrl") or "").strip()
@@ -1129,7 +1230,7 @@ def cmd_list_models(req):
                 "note": "未填 baseUrl，只能给出预置模型名。"}
 
     result = list_models(api_key, base_url=base_url,
-                         timeout=int(req.get("timeout") or 20))
+                         timeout=_int_param(req, "timeout", 20, lo=1, hi=120))
     if result.get("ok") and result.get("models"):
         # 服务商返回的列表未必包含预置的特殊模型名（如 deepseek-reasoner 在老账号上），
         # 合并去重，让用户既能选到新的也能选到惯用的。
@@ -1168,7 +1269,7 @@ def cmd_health(req):
     两个宿主（本地 Web 服务 / DSH 插件）都调这一个，避免「面板显示 undefined」。
     """
     from privacy_compliance.providers import PROVIDERS
-    out = (req.get("outDir") or "").strip() or os.path.join(
+    out = _opt_str(req, "outDir").strip() or os.path.join(
         os.path.expanduser("~"), ".privacy-compliance", "out")
     version = "0.0.0"
     try:
@@ -1193,7 +1294,7 @@ def cmd_projects(_req):
 
 def cmd_project_get(req):
     from privacy_compliance import projects as store
-    pid = (req.get("id") or req.get("pid") or "").strip()
+    pid = (_opt_str(req, "id") or _opt_str(req, "pid")).strip()
     rec = store.load(pid) if pid else None
     if rec is None:
         return _err("项目不存在", code="not-found")
@@ -1202,14 +1303,14 @@ def cmd_project_get(req):
 
 def cmd_project_save(req):
     from privacy_compliance import projects as store
-    pid = (req.get("id") or "").strip()
+    pid = _opt_str(req, "id").strip()
     rec = store.patch(pid, req) if pid else store.save(req)
     return {"ok": True, "id": rec["id"], "updatedAt": rec["updatedAt"]}
 
 
 def cmd_project_delete(req):
     from privacy_compliance import projects as store
-    pid = (req.get("id") or req.get("pid") or "").strip()
+    pid = (_opt_str(req, "id") or _opt_str(req, "pid")).strip()
     return {"ok": True, "deleted": store.delete(pid) if pid else False}
 
 
@@ -1217,7 +1318,7 @@ def cmd_fetch_url(req):
     """把一个公网网页抓成纯文本（用于第三方 SDK 清单网址）。"""
     from privacy_compliance.fetch import fetch_text
     try:
-        return fetch_text(req.get("url") or "")
+        return fetch_text(_opt_str(req, "url"))
     except ValueError as exc:
         return _err(str(exc))
 
@@ -1226,16 +1327,16 @@ def cmd_probe_links(req):
     """主动探测隐私政策/SDK 清单内的链接可达性并分析对端正文。"""
     from privacy_compliance import links as links_mod
     policy = None
-    if req.get("text") or req.get("path") or req.get("fileBase64"):
+    if _opt_str(req, "text") or _opt_str(req, "path") or _opt_str(req, "fileBase64"):
         policy = _policy_from_request(req)
-    sdk_text = req.get("sdkText") or ""
+    sdk_text = _opt_str(req, "sdkText")
     artifact = req.get("artifact") if isinstance(req.get("artifact"), dict) else None
     report = links_mod.probe_policy_links(
         policy,
         sdk_text=sdk_text,
         artifact=artifact,
-        max_links=int(req.get("maxLinks") or 20),
-        timeout=int(req.get("linkTimeout") or 8),
+        max_links=_int_param(req, "maxLinks", 20, lo=0, hi=100),
+        timeout=_int_param(req, "linkTimeout", 8, lo=1, hi=60),
     )
     return {"ok": True, "links": links_mod.public_report(report)}
 

@@ -184,7 +184,7 @@ def _safe(name: str) -> bool:
     normal = name.replace("\\", "/")
     if normal.startswith("/") or ".." in normal.split("/"):
         return False
-    if re.match(r"^[A-Za-z]:($|/)", normal):
+    if re.match(r"^[A-Za-z]:", normal):
         return False
     return True
 
@@ -245,6 +245,8 @@ def _parse_one(raw: bytes, variant: str) -> Optional[WxPackage]:
     if count < 0 or count > MAX_FILES:
         return None
 
+    MAX_TOTAL_EXTRACTED = 200 * 1024 * 1024
+    total_extracted = 0
     pkg = WxPackage(header=raw[:header_len].hex(), variant=variant)
     pos = base + 17
     for _ in range(count):
@@ -265,28 +267,28 @@ def _parse_one(raw: bytes, variant: str) -> Optional[WxPackage]:
             continue
         if size > MAX_ENTRY or offset + size > len(raw):
             continue
+        if total_extracted + size > MAX_TOTAL_EXTRACTED:
+            pkg.error = "extracted size limit exceeded"
+            return pkg
+        total_extracted += size
         pkg.files.append(WxFile(name=clean_name, offset=offset, size=size,
                                 data=raw[offset:offset + size]))
     return pkg
 
 
 def parse_wxapkg(data) -> dict:
-    """解析一个 wxapkg，返回与 analyze_bytes 同风格的 dict。
-
-    结构异常不抛异常（上层把它当「无法解析」处理即可），
-    因为真实样本里损坏包/加密包很常见，一个坏包不该让整次分析失败。
-    """
+    """解析一个 wxapkg，返回与 analyze_bytes 同风格的 dict。"""
+    from .limits import MAX_FILE_SIZE, check_size
     if hasattr(data, "read"):
-        raw = data.read()
+        raw = data.read(MAX_FILE_SIZE + 1)
     else:
         raw = bytes(data or b"")
-    from .limits import check_size
     check_size(len(raw))
 
     pkg: Optional[WxPackage] = None
     for variant in ("standard", "extra4", "no_magic"):
         pkg = _parse_one(raw, variant)
-        if pkg is not None and pkg.files:
+        if pkg is not None and not pkg.error:
             break
         if pkg is not None and pkg.error:
             break
@@ -338,24 +340,31 @@ def _read_app_config(pkg: WxPackage) -> dict:
         return {"_parseError": True}
     if not isinstance(cfg, dict):
         return {"_parseError": True}
+    pages = cfg.get("pages")
+    perm = cfg.get("permission")
+    req_priv = cfg.get("requiredPrivateInfos")
+    plugins = cfg.get("plugins")
+    sub_raw = cfg.get("subPackages") if isinstance(cfg.get("subPackages"), list) else cfg.get("subpackages")
     out = {
-        "pages": cfg.get("pages") or [],
-        "entryPagePath": cfg.get("entryPagePath") or "",
+        "pages": pages if isinstance(pages, list) else [],
+        "entryPagePath": cfg.get("entryPagePath") if isinstance(cfg.get("entryPagePath"), str) else "",
         "tabBar": bool(cfg.get("tabBar")),
-        "window": cfg.get("window") or {},
-        "networkTimeout": cfg.get("networkTimeout") or {},
-        "permission": cfg.get("permission") or {},
-        "requiredPrivateInfos": cfg.get("requiredPrivateInfos") or [],
-        "plugins": list((cfg.get("plugins") or {}).keys()),
+        "window": cfg.get("window") if isinstance(cfg.get("window"), dict) else {},
+        "networkTimeout": cfg.get("networkTimeout") if isinstance(cfg.get("networkTimeout"), dict) else {},
+        "permission": perm if isinstance(perm, dict) else {},
+        "requiredPrivateInfos": req_priv if isinstance(req_priv, list) else [],
+        "plugins": list(plugins.keys()) if isinstance(plugins, dict) else [],
         "subPackages": [],
     }
-    for sub in cfg.get("subPackages") or cfg.get("subpackages") or []:
-        if isinstance(sub, dict):
-            out["subPackages"].append({
-                "root": sub.get("root") or "",
-                "name": sub.get("name") or "",
-                "pages": sub.get("pages") or [],
-            })
+    if isinstance(sub_raw, list):
+        for sub in sub_raw:
+            if isinstance(sub, dict):
+                sp = sub.get("pages")
+                out["subPackages"].append({
+                    "root": sub.get("root") if isinstance(sub.get("root"), str) else "",
+                    "name": sub.get("name") if isinstance(sub.get("name"), str) else "",
+                    "pages": sp if isinstance(sp, list) else [],
+                })
     return out
 
 
@@ -367,18 +376,37 @@ _WX_REQUIRED_PRIVATE_INFOS = frozenset({
 })
 
 
+_MAX_JS_SCAN_BYTES = 16 * 1024 * 1024
+
+
+def _collect_js_blob(pkg: WxPackage) -> str:
+    parts = []
+    used = 0
+    for f in pkg.by_suffix(".js")[:400]:
+        if used >= _MAX_JS_SCAN_BYTES:
+            break
+        t = f.text
+        rem = _MAX_JS_SCAN_BYTES - used
+        if len(t) > rem:
+            t = t[:rem]
+        parts.append(t)
+        used += len(t)
+    return "\n".join(parts)
+
+
 def _scan_apis(pkg: WxPackage) -> List[dict]:
     """扫 js 里用到的隐私相关 API（静态能力清单，不代表运行时一定调用）。"""
-    blob = "\n".join(f.text for f in pkg.by_suffix(".js")[:400])
+    blob = _collect_js_blob(pkg)
     if not blob:
         return []
     cfg = _read_app_config(pkg)
     found = []
     for api, info, desc in _API_PATTERNS:
-        n = blob.count(api)
         if api == "getPhoneNumber":
-            # 避免把 wx.getPhoneNumber / my.getPhoneNumber 重复计入裸 getPhoneNumber
-            n -= blob.count("wx.getPhoneNumber") + blob.count("my.getPhoneNumber")
+            pat = r"(?<![A-Za-z0-9_$.])getPhoneNumber(?![A-Za-z0-9_$])"
+        else:
+            pat = r"(?<![A-Za-z0-9_$])" + re.escape(api) + r"(?![A-Za-z0-9_$])"
+        n = len(re.findall(pat, blob))
         if n > 0:
             found.append({"api": api, "infoType": info, "desc": desc,
                           "count": n, "declared": _declared(api, pkg, cfg)})
@@ -405,7 +433,7 @@ def _declared(api: str, pkg: WxPackage, cfg: Optional[dict] = None) -> Optional[
 
 
 def _scan_third_party(pkg: WxPackage) -> List[dict]:
-    blob = "\n".join(f.text for f in pkg.by_suffix(".js")[:400]).lower()
+    blob = _collect_js_blob(pkg).lower()
     if not blob:
         return []
     out = []
@@ -458,14 +486,20 @@ def parse_multi(packages: Sequence[bytes]) -> dict:
             else:
                 third[key] = dict(t)
         pages.extend(p.get("policyPages") or [])
+    merged_cfg = next((p.get("appConfig") for p in parts if p.get("appConfig") and not p["appConfig"].get("_parseError")), None) or (parts[0].get("appConfig") or {})
+    merged_caps = sorted(caps.values(), key=lambda c: -c.get("count", 0))
+    dummy_pkg = WxPackage()
+    for c in merged_caps:
+        if c.get("api"):
+            c["declared"] = _declared(c["api"], dummy_pkg, merged_cfg)
     return {
         "format": "wxapkg",
         "parts": len(parts),
         "encrypted": any(p.get("encrypted") for p in parts),
         "fileCount": len(files),
         "files": files[:2000],
-        "appConfig": parts[0].get("appConfig") or {},
-        "capabilities": sorted(caps.values(), key=lambda c: -c.get("count", 0)),
+        "appConfig": merged_cfg,
+        "capabilities": merged_caps,
         "thirdParty": sorted(third.values(), key=lambda c: -c.get("count", 0)),
         "policyPages": sorted(set(pages)),
     }

@@ -37,7 +37,7 @@ from pathlib import Path
 PKG_RE = re.compile(r'^(\s*"name"\s*:\s*")([^"]+)(")', re.M)
 ROW_ID_RE = re.compile(r"^(\s*- id:\s*)(\S+)(\s*)$", re.M)
 ROW_NAME_RE = re.compile(r"^(\s*name:\s*)(\S+)(\s*)$", re.M)
-CLIENT_ID_RE = re.compile(r'(__ModuleLoader__\.load\(\{\s*\n\s*id:\s*")([^"]+)(")')
+CLIENT_ID_RE = re.compile(r'(__ModuleLoader__\.load\(\{\s*id:\s*")([^"]+)(")')
 PLUGIN_NAME_RE = re.compile(r'(const PLUGIN_NAME = ")([^"]+)(")')
 
 
@@ -85,6 +85,9 @@ def main(argv: list[str]) -> int:
     if check_only:
         print(f"stamp_identity: 检查 {root}" + (f"（要求 {name}）" if name else ""))
     else:
+        if not re.fullmatch(r"[A-Za-z0-9._@-]+", name):
+            print(f"stamp_identity: 非法插件身份名：{name}", file=sys.stderr)
+            return 2
         print(f"stamp_identity: {root} -> {name}")
         _sub_once(root / "package.json", PKG_RE, name, '"name"')
         _sub_once(root / "cordis.patch.yml", ROW_ID_RE, name, "行 id")

@@ -7,6 +7,7 @@ from __future__ import annotations
 import json, re, sqlite3
 from pathlib import Path
 from typing import Any, Iterable, Mapping
+from urllib.parse import quote
 
 _SCHEMA = Path(__file__).with_name("kb_schema.sql").read_text(encoding="utf-8")
 _MAX = 512
@@ -19,7 +20,8 @@ def _clean(value: Any, *, max_len: int = _MAX) -> str:
 
 def _json(value: Any) -> str:
     if not isinstance(value, Mapping): value = {}
-    return json.dumps(dict(value), ensure_ascii=False, sort_keys=True, allow_nan=False)[:4096]
+    encoded = json.dumps(dict(value), ensure_ascii=False, sort_keys=True, allow_nan=False)
+    return encoded if len(encoded) <= 4096 else "{}"
 
 def _confidence(value: Any) -> float:
     try: n = float(value)
@@ -35,7 +37,7 @@ class KnowledgeBase:
         else:
             path = Path(db_path).expanduser().absolute()
             if self.read_only:
-                self._db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+                self._db = sqlite3.connect(f"file:{quote(str(path), safe='/')}?mode=ro", uri=True)
             else:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 self._db = sqlite3.connect(path)
@@ -62,8 +64,9 @@ class KnowledgeBase:
 
     def emit_facts(self, artifact_key=None, *, facts=None, analysis=None):
         """Return normalized facts; this is read-only and never persists input."""
-        key = _clean(artifact_key or (analysis or {}).get("artifact_key"))
-        source = facts if facts is not None else ((analysis or {}).get("facts", {}) if isinstance(analysis, Mapping) else {})
+        an = analysis if isinstance(analysis, Mapping) else {}
+        key = _clean(artifact_key or an.get("artifact_key"))
+        source = facts if facts is not None else an.get("facts", {})
         out = []
         if isinstance(source, Mapping): items = source.items()
         elif isinstance(source, Iterable) and not isinstance(source, (str, bytes)): items = ((str(i), v) for i, v in enumerate(source))
@@ -79,17 +82,18 @@ class KnowledgeBase:
 
     def upsert(self, *, signatures=(), facts=()):
         self._write_guard(); count = 0
-        for item in signatures:
-            d = dict(item); name, kind, pattern, value = (_clean(d.get(k)) for k in ("name", "kind", "pattern", "value"))
-            if not (name and pattern): continue
-            self._db.execute("""INSERT INTO signatures(name,kind,pattern,value,source,confidence,metadata_json)
-                VALUES(?,?,?,?,?,?,?) ON CONFLICT(name,kind,pattern,value) DO UPDATE SET source=excluded.source,confidence=excluded.confidence,metadata_json=excluded.metadata_json,updated_at=CURRENT_TIMESTAMP""", (name, kind or "generic", pattern, value, _clean(d.get("source")) or "local", _confidence(d.get("confidence")), _json(d.get("metadata")))); count += 1
-        for item in facts:
-            d = dict(item); key, fk, fv = (_clean(d.get(k)) for k in ("artifact_key", "fact_key", "fact_value"))
-            if not (key and fk and fv): continue
-            self._db.execute("""INSERT INTO facts(artifact_key,fact_key,fact_value,source,confidence,metadata_json) VALUES(?,?,?,?,?,?)
-                ON CONFLICT(artifact_key,fact_key,fact_value) DO UPDATE SET source=excluded.source,confidence=excluded.confidence,metadata_json=excluded.metadata_json,updated_at=CURRENT_TIMESTAMP""", (key, fk, fv, _clean(d.get("source")) or "learned", _confidence(d.get("confidence")), _json(d.get("metadata")))); count += 1
-        self._db.commit(); return count
+        with self._db:
+            for item in signatures:
+                d = dict(item); name, kind, pattern, value = (_clean(d.get(k)) for k in ("name", "kind", "pattern", "value"))
+                if not (name and pattern): continue
+                self._db.execute("""INSERT INTO signatures(name,kind,pattern,value,source,confidence,metadata_json)
+                    VALUES(?,?,?,?,?,?,?) ON CONFLICT(name,kind,pattern,value) DO UPDATE SET source=excluded.source,confidence=excluded.confidence,metadata_json=excluded.metadata_json,updated_at=CURRENT_TIMESTAMP""", (name, kind or "generic", pattern, value, _clean(d.get("source")) or "local", _confidence(d.get("confidence")), _json(d.get("metadata")))); count += 1
+            for item in facts:
+                d = dict(item); key, fk, fv = (_clean(d.get(k)) for k in ("artifact_key", "fact_key", "fact_value"))
+                if not (key and fk and fv): continue
+                self._db.execute("""INSERT INTO facts(artifact_key,fact_key,fact_value,source,confidence,metadata_json) VALUES(?,?,?,?,?,?)
+                    ON CONFLICT(artifact_key,fact_key,fact_value) DO UPDATE SET source=excluded.source,confidence=excluded.confidence,metadata_json=excluded.metadata_json,updated_at=CURRENT_TIMESTAMP""", (key, fk, fv, _clean(d.get("source")) or "learned", _confidence(d.get("confidence")), _json(d.get("metadata")))); count += 1
+        return count
 
     def learn(self, *, signatures=(), facts=()):
         return self.upsert(signatures=signatures, facts=facts)

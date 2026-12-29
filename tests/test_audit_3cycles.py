@@ -72,7 +72,24 @@ class TestCycle1Fixes(unittest.TestCase):
             {"no": "5.1.3.3", "title": "t3", "suggested": "需实测", "confidence": "high", "evidence": ["e3"]},
         ]
         brief = pkg_ai_judge.default_report_standard("android")
-        key = pkg_ai_judge._cache_key(pkg, "android", "mock-c1", "strict", brief, "", "")
+        enriched_t = []
+        for f in findings:
+            r = rules_by_no.get(f["no"])
+            g = dict(f)
+            if r is not None:
+                g["requirement"] = getattr(r, "requirement", "") or ""
+                g["standard"] = getattr(r, "standard", "") or ""
+                g["title"] = g.get("title") or getattr(r, "title", "")
+            enriched_t.append(g)
+        import hashlib as _hl
+        target_digest = _hl.sha1(json.dumps(
+            [(f.get("no"), f.get("suggested"), f.get("confidence"), (f.get("evidence") or [])[:4]) for f in enriched_t],
+            ensure_ascii=False,
+        ).encode("utf-8")).hexdigest()[:8]
+        key = pkg_ai_judge._cache_key(
+            pkg, "android", "mock-c1", "strict", brief, "", "",
+            base_url="http://127.0.0.1:1/v1", target_digest=target_digest,
+        )
         pkg_ai_judge._cache_put(key, {
             "5.1.3.1": {"conclusion": "符合", "reason": "cached", "evidence": "", "advice": "无", "confidence": 0.9, "by": "ai"}
         })

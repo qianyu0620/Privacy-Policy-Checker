@@ -78,7 +78,7 @@ window.__ModuleLoader__.load({
       const onMessage = async (ev) => {
         const d = ev.data;
         if (!d || d.type !== "pc-download" || !d.url) return;
-        if (typeof window !== "undefined" && window.location && ev.origin && ev.origin !== window.location.origin) {
+        if (typeof window !== "undefined" && window.location && window.location.origin && window.location.origin !== "null" && ev.origin && ev.origin !== window.location.origin) {
           return;
         }
         let targetUrl = "";
@@ -96,7 +96,10 @@ window.__ModuleLoader__.load({
           payload = { type: "pc-download-done", ok: false, error: String(err && err.message ? err.message : err), name: d.name };
         }
         try {
-          ev.source.postMessage(payload, window.location.origin || "*");
+          const targetOrigin = (typeof window !== "undefined" && window.location && window.location.origin && window.location.origin !== "null")
+            ? window.location.origin
+            : "*";
+          ev.source?.postMessage(payload, targetOrigin);
         } catch (err) {
           console.error("[dsh-privacy-compliance] postMessage back failed:", err);
         }

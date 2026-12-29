@@ -24,6 +24,7 @@
   }
 
   let current = -1;
+  let currentMask = "";
 
   function paint() {
     const y = window.scrollY + 120; // 让面板标题进入视口上沿就算当前
@@ -37,8 +38,10 @@
     if (nearBottom && targets.length > 1 && usable(targets[targets.length - 1])) {
       idx = targets.length - 1;
     }
-    if (idx === current) return;
+    const mask = targets.map((t) => (usable(t) ? "1" : "0")).join("");
+    if (idx === current && mask === currentMask) return;
     current = idx;
+    currentMask = mask;
 
     targets.forEach((t, i) => {
       t.link.classList.toggle("on", i === idx);
@@ -108,7 +111,7 @@
     return null;
   }
   window.addEventListener("message", (ev) => {
-    if (typeof window !== "undefined" && window.location && ev.origin && ev.origin !== window.location.origin) {
+    if (typeof window !== "undefined" && window.location && window.location.origin && window.location.origin !== "null" && ev.origin && ev.origin !== window.location.origin) {
       return;
     }
     const d = ev.data;

@@ -18,7 +18,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RULES = os.path.join(ROOT, "data", "rules")
 SNS = ("weixin", "gzghao", "zhifubao")
-APP = ("miniapp", "harmony", "app")
+APP = ("miniapp", "harmony", "app", "ios")
 
 
 def _load(name):

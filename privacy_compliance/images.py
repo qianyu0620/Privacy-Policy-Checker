@@ -4,6 +4,7 @@ import base64
 import binascii
 import io
 import re
+import struct
 from typing import Iterable, Mapping
 
 MAX_IMAGES_PER_FIELD = 4
@@ -20,7 +21,8 @@ def decode_image(value: str) -> bytes:
     if not m:
         raise ValueError("图片必须是 PNG/JPEG data URL")
     try:
-        raw = base64.b64decode(m.group(2), validate=True)
+        b64 = re.sub(r"\s+", "", m.group(2))
+        raw = base64.b64decode(b64, validate=True)
     except (binascii.Error, ValueError) as exc:
         raise ValueError("图片 base64 无效") from exc
     if not raw or len(raw) > MAX_IMAGE_BYTES:
@@ -31,11 +33,43 @@ def decode_image(value: str) -> bytes:
         with Image.open(io.BytesIO(raw)) as im:
             if im.format not in ("PNG", "JPEG"):
                 raise ValueError("图片格式必须为 PNG/JPEG")
-            if im.width * im.height > MAX_PIXELS:
+            if im.width <= 0 or im.height <= 0 or im.width * im.height > MAX_PIXELS:
                 raise ValueError("图片像素数量过大")
-            im.verify()
+            im.load()
     except ImportError:
-        if not (raw.startswith(b"\x89PNG\r\n\x1a\n") or raw.startswith(b"\xff\xd8\xff")):
+        if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+            if len(raw) < 24:
+                raise ValueError("图片内容无效")
+            w, h = struct.unpack(">II", raw[16:24])
+            if w <= 0 or h <= 0 or w * h > MAX_PIXELS:
+                raise ValueError("图片像素数量过大")
+        elif raw.startswith(b"\xff\xd8\xff"):
+            pos = 2
+            dims = None
+            while pos + 4 <= len(raw):
+                if raw[pos] != 0xFF:
+                    break
+                while pos < len(raw) and raw[pos] == 0xFF:
+                    pos += 1
+                if pos >= len(raw):
+                    break
+                marker = raw[pos]
+                pos += 1
+                if marker in (0xD8, 0xD9) or (0xD0 <= marker <= 0xD7):
+                    continue
+                if pos + 2 > len(raw):
+                    break
+                seg_len = struct.unpack(">H", raw[pos:pos + 2])[0]
+                if seg_len < 2 or pos + seg_len > len(raw):
+                    break
+                if marker in (0xC0, 0xC1, 0xC2) and seg_len >= 7:
+                    h, w = struct.unpack(">HH", raw[pos + 3:pos + 7])
+                    dims = (w, h)
+                    break
+                pos += seg_len
+            if dims is not None and (dims[0] <= 0 or dims[1] <= 0 or dims[0] * dims[1] > MAX_PIXELS):
+                raise ValueError("图片像素数量过大")
+        else:
             raise ValueError("图片格式必须为 PNG/JPEG")
     except ValueError:
         raise
@@ -51,9 +85,10 @@ def validate_images(rows: Iterable[Mapping]) -> None:
         if not isinstance(row, Mapping):
             continue
         for field in ("processImages", "adviceImages"):
-            images = row.get(field) or []
-            if not isinstance(images, list):
+            raw_images = row.get(field)
+            if raw_images is not None and not isinstance(raw_images, list):
                 raise ValueError(f"{field} 必须是数组")
+            images = raw_images or []
             if len(images) > MAX_IMAGES_PER_FIELD:
                 raise ValueError(f"{field} 每项最多 4 张图片")
             for value in images:

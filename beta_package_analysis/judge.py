@@ -212,6 +212,14 @@ def _hits(perm: str, meta: Dict[str, Any]) -> List[tuple]:
     return [(perm, r) for r in (meta.get("ruleNos") or [])]
 
 
+def _as_dict(v: Any) -> Dict[str, Any]:
+    return v if isinstance(v, dict) else {}
+
+
+def _as_list(v: Any) -> List[Any]:
+    return v if isinstance(v, list) else []
+
+
 def _facts(pkg: Dict[str, Any]) -> Dict[str, Any]:
     """把 APK 的 `manifest` 子字典摊到顶层，让 iOS/Android/小程序三种载荷同构。
 
@@ -244,16 +252,18 @@ def _perm_without_api_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
     这样规则库改动后两边自动同步，不会出现两套表互相漂移。
     """
     pkg = _facts(pkg)
-    refs = (pkg.get("apiRefs") or {}).get("hits") or []
+    refs = [r for r in _as_list(_as_dict(pkg.get("apiRefs")).get("hits")) if isinstance(r, dict)]
     if not refs:
         return []          # 一个 marker 都没扫到，多半是加固/混淆，不做推断
     covered_rules = set()
     for r in refs:
-        covered_rules.update(r.get("rules") or [])
+        covered_rules.update(x for x in _as_list(r.get("rules")) if isinstance(x, str))
 
     pm = _perm_map()
     suspects: List[str] = []
-    for perm in (pkg.get("permissions") or []):
+    for perm in _as_list(pkg.get("permissions")):
+        if not isinstance(perm, str) or not perm:
+            continue
         meta = pm.get(perm.lower()) or {}
         rules = set(meta.get("ruleNos") or [])
         if not rules:
@@ -282,13 +292,15 @@ def _api_ref_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
     但它仍不证明执行路径可达、不证明运行时被触发、不证明数据被上传，
     所以一律「需实测」，绝不因命中而改判。
     """
-    refs = (pkg.get("apiRefs") or {}).get("hits") or []
+    refs = [r for r in _as_list(_as_dict(pkg.get("apiRefs")).get("hits")) if isinstance(r, dict)]
     out: List[Dict[str, Any]] = []
     for ref in refs:
         label = ref.get("label") or ref.get("marker")
         info = ref.get("info") or "个人信息"
         count = ref.get("count") or 1
-        for r in (ref.get("rules") or []):
+        for r in _as_list(ref.get("rules")):
+            if not isinstance(r, str) or not r:
+                continue
             out.append(_ev(
                 "api", r,
                 "dex 中引用了 %s（%s），涉及：%s，共出现 %d 次"
@@ -318,20 +330,20 @@ def _policy_entry_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
     所以「有」只给需实测，「没有」也给需实测但置信度更高并写明理由，
     绝不直接判不符合（有的 App 把政策文本整段写进代码，不含「隐私政策」字样）。
     """
-    pe = pkg.get("policyEntry") or {}
+    pe = _as_dict(pkg.get("policyEntry"))
     if not pe or pe.get("error"):
         return []
     out: List[Dict[str, Any]] = []
-    urls = pe.get("urls") or []
+    urls = [str(u) for u in _as_list(pe.get("urls")) if isinstance(u, str) and u]
     if pe.get("hasEntry"):
         detail = []
-        if pe.get("phrases"):
+        phrases = _as_dict(pe.get("phrases"))
+        if phrases:
             detail.append("含字样 %s" % "、".join(
-                "%s×%d" % (k, v) for k, v in list(pe["phrases"].items())[:4]))
+                "%s×%d" % (k, v if isinstance(v, (int, float)) else 1)
+                for k, v in list(phrases.items())[:4]))
         if urls:
             detail.append("含链接 %s" % "、".join(urls[:3]))
-        # 有入口只说明「存在」，能不能打开是另一条规则（5.1.1.3 无法正常访问），
-        # 必须分开给，否则使用者会以为「包里有链接」就等于这条过了。
         out.append(_ev(
             "policy", "5.1.1.3",
             "包内存在隐私政策入口痕迹：%s" % "；".join(detail),
@@ -341,7 +353,7 @@ def _policy_entry_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
             out.append(_ev(
                 "policy", "5.8.6.1",
                 "包内隐私政策入口只有明文 http 链接：%s" % "、".join(
-                    pe.get("httpUrls") or []),
+                    str(u) for u in _as_list(pe.get("httpUrls"))[:5]),
                 "抓包确认该页面是否真以明文 HTTP 加载，以及是否会被劫持替换",
                 "倾向不符合", "high", source="policyEntry.plaintext"))
     else:
@@ -349,7 +361,7 @@ def _policy_entry_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
             "policy", "5.1.1.1",
             "包内未检出任何隐私政策入口痕迹（已扫描 %d 个文本类条目，"
             "未命中「隐私政策」等字样，也未命中含 privacy 的链接）"
-            % len(pe.get("scanned") or []),
+            % len(_as_list(pe.get("scanned"))),
             "在真机上逐个页面查找隐私政策入口；若确实没有，则该条成立",
             "需实测", "medium", source="policyEntry.absent"))
     return out
@@ -358,7 +370,7 @@ def _policy_entry_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
 def _android_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
     pkg = _facts(pkg)
     out: List[Dict[str, Any]] = []
-    perms: List[str] = [p for p in (pkg.get("permissions") or []) if p]
+    perms: List[str] = [p for p in _as_list(pkg.get("permissions")) if isinstance(p, str) and p]
     pm = _perm_map()
 
     for perm in perms:
@@ -426,10 +438,10 @@ def _android_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
                        "检查该 xml 里的 cleartextTrafficPermitted 例外域名",
                        "需实测", "medium", source="manifest.networkSecurityConfig"))
 
-    exported = [c for c in (pkg.get("components") or [])
-                if c.get("exported") and not c.get("permission")]
+    exported = [c for c in _as_list(pkg.get("components"))
+                if isinstance(c, dict) and c.get("exported") and not c.get("permission")]
     if exported:
-        names = "、".join(c.get("name") or "?" for c in exported[:6])
+        names = "、".join(str(c.get("name") or "?") for c in exported[:6])
         # 归入 5.8.6.1（传输和存储未采用加密等安全措施）而不是某个更细的条目：
         # 规则库里没有专门的「组件访问控制」项，而本条的「等安全措施」是唯一
         # 能容纳它的口袋条款。为了报告读起来不别扭，证据写成「可由任意应用调起」
@@ -452,50 +464,53 @@ def _android_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def _ios_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
+    pkg = _as_dict(pkg)
     out: List[Dict[str, Any]] = []
-    for u in pkg.get("usage") or []:
-        text = (u.get("text") or "").strip()
+    for u in _as_list(pkg.get("usage")):
+        if not isinstance(u, dict) or not u.get("key"):
+            continue
+        ukey = str(u.get("key") or "")
+        uapi = str(u.get("api") or "")
+        uinfo = str(u.get("info") or "")
+        text = str(u.get("text") or "").strip()
         vague = len(text) < _MIN_USAGE_LEN or bool(_VAGUE_USAGE.search(text))
         for r in IOS_USAGE_RULES:
             out.append(_ev(
                 "usage", r,
                 "Info.plist %s 已声明用途：「%s」（对应 %s，涉及 %s）"
-                % (u["key"], text, u["api"], u["info"]),
+                % (ukey, text, uapi, uinfo),
                 "确认该用途说明是否与隐私政策中声明的处理目的、范围一致",
                 "倾向符合" if not vague else "需实测",
                 "high" if not vague else "medium",
-                source=u["key"],
+                source=ukey,
             ))
-        # 用途说明敷衍本身是独立问题：系统弹窗给用户看的就是这句话
         if vague:
             out.append(_ev(
                 "usage", "5.1.3.6",
-                "Info.plist %s 的用途说明过于笼统或过短：「%s」" % (u["key"], text),
+                "Info.plist %s 的用途说明过于笼统或过短：「%s」" % (ukey, text),
                 "确认该文案是否为最终上架文案；用户看到的系统弹窗即此句，"
                 "需能说明具体目的与信息类型",
-                "倾向不符合", "high", source=u["key"] + ":vague",
+                "倾向不符合", "high", source=ukey + ":vague",
             ))
-        # 权限申请与政策声明的对应关系（专项检测）
-        if u.get("rule"):
+        if isinstance(u.get("rule"), str) and u.get("rule"):
             out.append(_ev(
                 "usage", u["rule"],
-                "iOS 通过 %s 申请访问「%s」" % (u["api"], u["info"]),
+                "iOS 通过 %s 申请访问「%s」" % (uapi, uinfo),
                 "抓包/实测确认该信息的采集范围、上传情况，与政策声明比对",
-                "需实测", "high", source=u["key"],
+                "需实测", "high", source=ukey,
             ))
 
-    # 缺少某条 NS*UsageDescription：说明 App 不走那条系统弹窗路径，
-    # 但有对应能力不等于缺说明就违规（可能确实没用该能力）。
-    # 所以只对「政策里宣称会采集、但包内没有用途说明」的情况给方向，
-    # 这个交叉核对在 _cross_check 里做，这里只出事实。
-    for mu in pkg.get("missingUsage") or []:
+    for mu in _as_list(pkg.get("missingUsage")):
+        if not isinstance(mu, dict):
+            continue
+        mkey = str(mu.get("key") or "")
         out.append(_ev(
             "usage-missing", "5.1.3.6",
             "Info.plist 未声明 %s（对应 %s，涉及 %s）"
-            % (mu.get("key"), mu.get("api"), mu.get("info")),
+            % (mkey, mu.get("api"), mu.get("info")),
             "确认 App 是否实际具备该采集能力；若政策声称会采而包内无用途说明，"
             "则该条成立（政策与实现不一致）",
-            "需实测", "low", source=mu.get("key") + ":missing",
+            "需实测", "low", source=mkey + ":missing",
         ))
 
     # iOS 侧的 dex 等价物：Mach-O 里的敏感选择器引用
@@ -518,7 +533,9 @@ def _ios_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
     out.extend(_sdk_evidence(pkg, "ios"))
     out.extend(_privacy_manifest_evidence(pkg))
 
-    for fw in pkg.get("thirdPartyFrameworks") or []:
+    for fw in _as_list(pkg.get("thirdPartyFrameworks")):
+        if not isinstance(fw, str) or not fw:
+            continue
         out.append(_ev(
             "framework", "5.1.3.3",
             "Frameworks 内含第三方框架 %s" % fw,
@@ -529,15 +546,8 @@ def _ios_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def _privacy_manifest_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """iOS 17 隐私清单（PrivacyInfo.xcprivacy）→ 证据。
-
-    清单是包方自己写给苹果的声明，比 Info.plist 弹窗文案更接近
-    「采集了什么」的官方口径，但它仍只是**声明**：声明了不代表真的采了，
-    没声明也不代表没采（老包/未适配新 Xcode 的包会整个缺失）。
-    所以全部只出「需实测」，唯一的方向性信号是「声明了跟踪却没写 ATT 说明」。
-    """
     out: List[Dict[str, Any]] = []
-    manifests = pkg.get("privacyManifests") or []
+    manifests = [m for m in _as_list(pkg.get("privacyManifests")) if isinstance(m, dict)]
     if not manifests:
         if pkg.get("privacyManifestMissing"):
             out.append(_ev(
@@ -550,20 +560,25 @@ def _privacy_manifest_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
         return out
 
     for m in manifests:
-        owner = m.get("owner") or "main"
+        owner = str(m.get("owner") or "main")
         where = "主 App" if owner == "main" else "组件 %s" % owner
-        for a in m.get("accessedAPIs") or []:
+        for a in _as_list(m.get("accessedAPIs")):
+            if not isinstance(a, dict):
+                continue
+            reasons = [str(r) for r in _as_list(a.get("reasons")) if r]
             out.append(_ev(
                 "privacy-manifest", "5.7.3.1",
                 "%s 的隐私清单声明使用 %s（理由码 %s）"
                 % (where, a.get("label") or a.get("category"),
-                   "、".join(a.get("reasons") or []) or "未填"),
+                   "、".join(reasons) or "未填"),
                 "Required Reason API 是设备指纹的常见来源；核对其申报理由与实际用途，"
                 "确认未用于跨应用用户关联",
                 "需实测", "medium", source="xcprivacy:" + owner + ":" + str(a.get("category")),
             ))
-        for c in m.get("collectedDataTypes") or []:
-            cats = "、".join(c.get("categories") or []) or "未分类"
+        for c in _as_list(m.get("collectedDataTypes")):
+            if not isinstance(c, dict):
+                continue
+            cats = "、".join(str(x) for x in _as_list(c.get("categories")) if x) or "未分类"
             out.append(_ev(
                 "privacy-manifest", "5.1.3.1",
                 "%s 的隐私清单声明收集：%s%s"
@@ -573,7 +588,7 @@ def _privacy_manifest_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "与隐私政策的信息收集清单逐项比对，确认类别、关联性与用途一致",
                 "需实测", "medium", source="xcprivacy:collect:" + owner + ":" + cats,
             ))
-        domains = m.get("trackingDomains") or []
+        domains = [str(d) for d in _as_list(m.get("trackingDomains")) if d]
         if m.get("tracking") or domains:
             if not pkg.get("trackingEnabled"):
                 out.append(_ev(
@@ -594,13 +609,24 @@ def _privacy_manifest_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
+def _is_collecting_sdk(sdk: Dict[str, Any]) -> bool:
+    collects = [str(c).strip() for c in (sdk.get("collects") or []) if str(c).strip()]
+    if not collects:
+        return False
+    if all(("本身不采集" in c) or c.startswith("插件可能采集") or c == "无" for c in collects):
+        return False
+    return True
+
+
 def _sdk_evidence(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
-    """SDK 命中 → 披露义务与专项规则。"""
+    """SDK 命中 → 披露义务与专项规则（通用非采集框架不触发披露义务）。"""
     out: List[Dict[str, Any]] = []
     sdks = _detect_sdks(pkg, platform)
     if not sdks:
         return out
     for sdk in sdks:
+        if not _is_collecting_sdk(sdk):
+            continue
         collects = [c for c in (sdk.get("collects") or []) if c]
         name = sdk.get("name") or sdk.get("id")
         rules = list(SDK_DISCLOSURE_RULES)
@@ -645,19 +671,38 @@ def _seg_match(hay: str, key: str) -> bool:
 
 
 def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
-    """按包名/类名/asset/so 命中的 SDK。"""
+    """按包名/类名/asset/so/framework 命中的 SDK。"""
+    pkg = _as_dict(pkg)
     rows = _sdk_index()
     found: Dict[str, Dict[str, Any]] = {}
 
-    # 三组候选，各自按对应规则匹配：包名走分段、资产与 so 走文件名精确/前缀
     pkg_names: List[str] = []
-    pkg_names += [str(p).lower() for p in (pkg.get("packages") or [])]
-    pkg_names += [str(e).lower() for e in (pkg.get("entries") or [])]
-    pkg_names += [str(fw).lower() for fw in (pkg.get("thirdPartyFrameworks") or [])]
+    pkg_names += [str(p).lower() for p in _as_list(pkg.get("packages")) if isinstance(p, str)]
+    pkg_names += [str(e).lower() for e in _as_list(pkg.get("entries")) if isinstance(e, str)]
+    pkg_names += [str(fw).lower() for fw in _as_list(pkg.get("thirdPartyFrameworks")) if isinstance(fw, str)]
 
-    asset_names = [str(a).rsplit("/", 1)[-1].lower() for a in (pkg.get("assets") or [])]
-    so_names = [str(s).rsplit("/", 1)[-1].lower() for s in (pkg.get("nativeLibs") or [])]
-    fw_names = [str(f).lower() for f in (pkg.get("thirdPartyFrameworks") or [])]
+    def _norm_asset_rel(s: str) -> str:
+        rel = s.replace("\\", "/").strip("/").lower()
+        return rel[len("assets/"):] if rel.startswith("assets/") else rel
+
+    raw_assets = [str(a) for a in _as_list(pkg.get("assets")) if isinstance(a, str)]
+    asset_rels = [_norm_asset_rel(a) for a in raw_assets]
+    asset_names = [a.rsplit("/", 1)[-1].lower() for a in raw_assets]
+    for fobj in _as_list(pkg.get("files")):
+        fn = str(fobj.get("name") if isinstance(fobj, dict) else (fobj if isinstance(fobj, str) else "")).strip()
+        if fn:
+            pkg_names.append(fn.lower())
+            asset_rels.append(_norm_asset_rel(fn))
+            asset_names.append(fn.rsplit("/", 1)[-1].lower())
+    so_names = [str(s).rsplit("/", 1)[-1].lower() for s in _as_list(pkg.get("nativeLibs")) if isinstance(s, str)]
+    fw_stems = []
+    for f in _as_list(pkg.get("thirdPartyFrameworks")):
+        if not isinstance(f, str) or not f:
+            continue
+        stem = f.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        if stem.endswith(".framework"):
+            stem = stem[:-len(".framework")]
+        fw_stems.append(stem)
 
     eff_plat = "android" if platform == "app" else ("miniapp" if platform == "harmony" else platform)
     for key, sdk, kind in rows:
@@ -668,9 +713,14 @@ def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
         if kind == "pkg":
             hit = any(_seg_match(n, key) for n in pkg_names)
         elif kind == "asset":
-            hit = any(n == key or n.startswith(key) for n in asset_names)
+            if "/" in key:
+                k_rel = _norm_asset_rel(key)
+                hit = any(r == k_rel or r.endswith("/" + k_rel) for r in asset_rels)
+            else:
+                hit = any(n == key or n.startswith(key) for n in asset_names)
         elif kind == "fw":
-            hit = any(n == key or n.startswith(key) for n in fw_names)
+            k_fw = key[:-len(".framework")] if key.endswith(".framework") else key
+            hit = any(stem == k_fw for stem in fw_stems)
         else:  # so
             hit = any(n == key for n in so_names)
         if hit:
@@ -687,14 +737,15 @@ _MINIAPP_INFRA_APIS = frozenset({
 
 
 def _miniapp_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
+    pkg = _as_dict(pkg)
     out: List[Dict[str, Any]] = []
-    caps = pkg.get("capabilities") or []
+    caps = [c for c in _as_list(pkg.get("capabilities")) if isinstance(c, dict)]
     privacy_hooks = {"wx.getPrivacySetting", "wx.onNeedPrivacyAuthorization",
                      "wx.requirePrivacyAuthorize"}
     undeclared_private = False
 
     for cap in caps:
-        api = cap.get("api") or ""
+        api = str(cap.get("api") or "")
         is_declared = cap.get("declared")
         if api not in _MINIAPP_INFRA_APIS:
             out.append(_ev(
@@ -715,14 +766,27 @@ def _miniapp_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "倾向不符合", "high", source=api + ":undeclared",
             ))
 
-    if undeclared_private and not ((pkg.get("appConfig") or {}).get("requiredPrivateInfos") or []):
+    if undeclared_private and not _as_list(_as_dict(pkg.get("appConfig")).get("requiredPrivateInfos")):
         out.append(_ev(
             "capability", "5.2.1.7",
             "app-config.json 未配置 requiredPrivateInfos，但代码中存在必须声明的位置/地址类隐私接口调用",
             "确认隐私接口的声明与告知流程是否缺失",
             "倾向不符合", "medium", source="requiredPrivateInfos"))
 
-    for tp in pkg.get("thirdParty") or []:
+    sdk_evs = _sdk_evidence(pkg, "miniapp")
+    out.extend(sdk_evs)
+    detected_names = set()
+    for s in _detect_sdks(pkg, "miniapp"):
+        detected_names.add(str(s.get("id") or "").lower())
+        detected_names.add(str(s.get("name") or "").lower())
+
+    for tp in _as_list(pkg.get("thirdParty")):
+        if not isinstance(tp, dict):
+            continue
+        tp_name = str(tp.get("name") or "")
+        tp_sig = str(tp.get("signature") or "")
+        if any(tp_sig.lower() in dn or tp_name.lower() in dn for dn in detected_names if dn):
+            continue
         out.append(_ev(
             "sdk", "5.1.3.3",
             "小程序代码命中第三方特征：%s（%s，%s 次）"
@@ -730,7 +794,7 @@ def _miniapp_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
             "核对政策第三方 SDK 清单是否披露该服务商",
             "需实测", "medium", source=tp.get("signature") or ""))
 
-    if not (pkg.get("policyPages") or []):
+    if not _as_list(pkg.get("policyPages")):
         out.append(_ev(
             "capability", "5.1.1.3",
             "包内未发现隐私政策/协议页面（按文件名与内容特征扫描）",
@@ -758,26 +822,31 @@ def _miniapp_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 _NAME_SPLIT = re.compile(r"[（(].*?[）)]")
+_UMBRELLA_VENDORS = frozenset({
+    "腾讯", "华为", "小米", "百度", "阿里", "阿里巴巴", "字节", "字节跳动",
+    "网易", "京东", "快手", "魅族", "谷歌", "开源", "google", "oppo", "vivo",
+})
 
 
 def _sdk_mentioned(sdk: Dict[str, Any], policy: str) -> bool:
     """政策里有没有提到这个 SDK。
 
-    判据从严：必须出现「名称主干」或「厂商」，只出现 `设备信息` 这种通用词不算。
-    友盟统计（U-App）→ 主干 `友盟统计`，括号里的别名 `U-App` 单独也认。
+    判据从严：必须出现「名称主干」或「具体厂商」，只出现 `设备信息` 或母品牌名不算。
     """
     if not policy:
         return False
     text = policy.lower()
     name = sdk.get("name") or ""
-    stems = {s for s in _NAME_SPLIT.split(name) if len(s) >= 2}
+    stems = {s.strip() for s in _NAME_SPLIT.split(name) if len(s.strip()) >= 2}
     for m in re.findall(r"[（(](.*?)[）)]", name):
-        if len(m) >= 3:
-            stems.add(m)
+        ms = m.strip()
+        if len(ms) >= 3 and ms.lower() not in _UMBRELLA_VENDORS:
+            stems.add(ms)
     vendor = sdk.get("vendor") or ""
     for part in re.split(r"[/、,，]", vendor):
-        if len(part.strip()) >= 2:
-            stems.add(part.strip())
+        ps = part.strip()
+        if len(ps) >= 2 and ps.lower() not in _UMBRELLA_VENDORS:
+            stems.add(ps)
     for sid in [sdk.get("id") or ""]:
         if sid:
             stems.add(sid)
@@ -882,34 +951,52 @@ def _collect_info_kinds(pkg: Dict[str, Any], platform: str) -> Dict[str, List[st
         if src not in kinds[kind]:
             kinds[kind].append(src)
 
+    _PERM_CAT_MAP = {
+        "拍摄": "摄像头",
+        "录音": "麦克风",
+        "设备信息": "设备标识",
+        "存储文件": "",
+        "其他": "",
+    }
     pm = _perm_map()
-    for perm in (pkg.get("permissions") or []):
+    for perm in _as_list(pkg.get("permissions")):
+        if not isinstance(perm, str) or not perm:
+            continue
         meta = pm.get(perm.lower()) or {}
-        info = " ".join(meta.get("infoTypes") or [])
-        for kind, terms in _INFO_TERMS.items():
-            if any(t in info for t in terms[:3]):
-                add(kind, "权限 " + perm.rsplit(".", 1)[-1])
-                break
+        cat_raw = str(meta.get("personalInfoCategory") or "").strip()
+        k = ""
+        if cat_raw:
+            k = _PERM_CAT_MAP[cat_raw] if cat_raw in _PERM_CAT_MAP else _canonical_kind(cat_raw)
+        if not k and cat_raw not in _PERM_CAT_MAP:
+            k = _canonical_kind(" ".join(str(x) for x in _as_list(meta.get("infoTypes"))))
+        if k:
+            add(k, "权限 " + perm.rsplit(".", 1)[-1])
 
-    # iOS 用途说明是最可靠的信息类型来源（键本身就说明了信息种类）
-    for u in pkg.get("usage") or []:
-        k = _canonical_kind(u.get("info") or "")
+    for u in _as_list(pkg.get("usage")):
+        if not isinstance(u, dict):
+            continue
+        k = _canonical_kind(str(u.get("info") or ""))
         if k:
-            add(k, "Info.plist " + str(u.get("key")))
-    # dex/Mach-O 里的 API 引用
-    for ref in (pkg.get("apiRefs") or {}).get("hits") or []:
-        k = _canonical_kind(ref.get("info") or "")
+            add(k, "Info.plist " + str(u.get("key") or ""))
+    for ref in _as_list(_as_dict(pkg.get("apiRefs")).get("hits")):
+        if not isinstance(ref, dict):
+            continue
+        k = _canonical_kind(str(ref.get("info") or ""))
         if k:
-            add(k, "API " + str(ref.get("marker")))
-    for cap in (pkg.get("capabilities") or []):
+            add(k, "API " + str(ref.get("marker") or ""))
+    for cap in _as_list(pkg.get("capabilities")):
+        if not isinstance(cap, dict):
+            continue
         api = str(cap.get("api") or "")
         if not api or api in _MINIAPP_INFRA_APIS:
             continue
         k = _canonical_kind(str(cap.get("infoType") or "") + " " + str(cap.get("desc") or ""))
         if k:
             add(k, "小程序接口 " + api)
-    for pc in (pkg.get("privacyCollected") or []):
-        for cat in (pc.get("categories") or []):
+    for pc in _as_list(pkg.get("privacyCollected")):
+        if not isinstance(pc, dict):
+            continue
+        for cat in _as_list(pc.get("categories")):
             k = _canonical_kind(str(cat))
             if k:
                 add(k, "iOS 隐私清单 " + str(cat))
@@ -942,29 +1029,48 @@ def _cross_check_info(policy: str, pkg: Dict[str, Any], platform: str,
 
 def _cross_check(findings: List[Dict[str, Any]], pkg: Dict[str, Any],
                  platform: str, policy: str) -> None:
-    """政策文本与包内 SDK 事实比对：没提 = 5.1.3.3 基本成立。就地改 suggested。"""
-    sdks = _detect_sdks(pkg, platform)
-    if not sdks:
-        tps = [t for t in (pkg.get("thirdParty") or []) if isinstance(t, dict)]
-        if not tps:
-            return
-        for tp in tps:
-            sig = str(tp.get("signature") or "")
-            name = str(tp.get("name") or "")
-            mentioned = _sdk_mentioned({"name": name, "id": sig}, policy)
-            for f in findings:
-                if f["no"] == "5.1.3.3" and f["kind"] == "sdk" and f["source"] == sig:
-                    if mentioned:
-                        f["suggested"] = "倾向符合"
-                        f["evidence"] += "｜政策中已提及该第三方服务商"
-                    else:
-                        f["suggested"] = "倾向不符合"
-                        f["confidence"] = "high"
-                        f["evidence"] += "｜政策全文未出现该第三方服务商"
-                        f["ask"] = "在政策「第三方SDK」章节补充该服务商的名称、收集的信息类型与使用目的"
+    """政策文本与包内 SDK/thirdParty 事实比对：没提 = 5.1.3.3 基本成立。就地改 suggested。"""
+    pkg = _as_dict(pkg)
+    sdks = [s for s in _detect_sdks(pkg, platform) if _is_collecting_sdk(s)]
+    detected_names = set()
+    for s in sdks:
+        detected_names.add(str(s.get("id") or "").lower())
+        detected_names.add(str(s.get("name") or "").lower())
+    tps = []
+    for t in _as_list(pkg.get("thirdParty")):
+        if not isinstance(t, dict):
+            continue
+        tp_sig = str(t.get("signature") or "")
+        tp_name = str(t.get("name") or "")
+        if any((tp_sig and tp_sig.lower() in dn) or (tp_name and tp_name.lower() in dn) for dn in detected_names if dn):
+            continue
+        tps.append(t)
+
+    if not sdks and not tps:
         return
-    missing = [s for s in sdks if not _sdk_mentioned(s, policy)]
-    present = [s for s in sdks if _sdk_mentioned(s, policy)]
+
+    missing_sdks = [s for s in sdks if not _sdk_mentioned(s, policy)]
+    present_sdks = [s for s in sdks if _sdk_mentioned(s, policy)]
+    missing_tps = []
+    present_tps = []
+    for tp in tps:
+        sig = str(tp.get("signature") or "")
+        name = str(tp.get("name") or "")
+        mentioned = _sdk_mentioned({"name": name, "id": sig}, policy)
+        if mentioned:
+            present_tps.append(tp)
+        else:
+            missing_tps.append(tp)
+        for f in findings:
+            if f["no"] == "5.1.3.3" and f["kind"] == "sdk" and f["source"] == sig:
+                if mentioned:
+                    f["suggested"] = "倾向符合"
+                    f["evidence"] += "｜政策中已提及该第三方服务商"
+                else:
+                    f["suggested"] = "倾向不符合"
+                    f["confidence"] = "high"
+                    f["evidence"] += "｜政策全文未出现该第三方服务商"
+                    f["ask"] = "在政策「第三方SDK」章节补充该服务商的名称、收集的信息类型与使用目的"
 
     for f in findings:
         if f["no"] != "5.1.3.3" or f["kind"] != "sdk":
@@ -973,7 +1079,7 @@ def _cross_check(findings: List[Dict[str, Any]], pkg: Dict[str, Any],
         sdk = next((s for s in sdks if (s.get("id") or "") == sid), None)
         if sdk is None:
             continue
-        if sdk in missing:
+        if sdk in missing_sdks:
             f["suggested"] = "倾向不符合"
             f["confidence"] = "high"
             f["evidence"] += "｜政策全文未出现该 SDK 的名称或厂商"
@@ -983,20 +1089,24 @@ def _cross_check(findings: List[Dict[str, Any]], pkg: Dict[str, Any],
             f["suggested"] = "倾向符合"
             f["evidence"] += "｜政策中已提及该 SDK"
 
-    # 汇总一条：整体披露完整度
-    if findings and missing:
-        names = "、".join((s.get("name") or s.get("id")) for s in missing[:8])
+    total_count = len(sdks) + len(tps)
+    missing_count = len(missing_sdks) + len(missing_tps)
+    present_count = len(present_sdks) + len(present_tps)
+    if sdks and findings and missing_count:
+        miss_names = [s.get("name") or s.get("id") for s in missing_sdks]
+        miss_names += [str(t.get("name") or t.get("signature")) for t in missing_tps]
+        names = "、".join(str(x) for x in miss_names[:8])
         findings.append(_ev(
             "sdk", "5.8.4.3",
-            "包内共检出 %d 个第三方 SDK，其中 %d 个未在政策中出现：%s"
-            % (len(sdks), len(missing), names),
+            "包内共检出 %d 个第三方 SDK/服务商，其中 %d 个未在政策中出现：%s"
+            % (total_count, missing_count, names),
             "核对「已收集个人信息清单」与「与第三方共享个人信息清单」是否覆盖上述 SDK",
             "倾向不符合", "high", source="sdk-coverage",
         ))
-    elif findings and present:
+    elif sdks and findings and present_count:
         findings.append(_ev(
             "sdk", "5.8.4.3",
-            "包内检出的 %d 个第三方 SDK 均能在政策中找到对应披露" % len(sdks),
+            "包内检出的 %d 个第三方 SDK/服务商均能在政策中找到对应披露" % total_count,
             "抽查披露内容与实际采集行为是否一致（信息类型、目的）",
             "倾向符合", "medium", source="sdk-coverage",
         ))
@@ -1014,10 +1124,16 @@ def evaluate(pkg: Dict[str, Any], platform: str = "android",
       no / title / kind（取该组最强证据的种类）/ conclusion（恒 PENDING）
       / suggested / confidence / evidence（字符串列表）/ ask / sources
     """
-    raw: List[Dict[str, Any]] = []
-    fmt = (pkg.get("format") or "").lower()
-    if pkg.get("error") and not (pkg.get("permissions") or pkg.get("usage")):
+    if not isinstance(pkg, dict):
         return []
+    raw: List[Dict[str, Any]] = []
+    fmt = str(pkg.get("format") or "").lower()
+    if pkg.get("error") and not (_as_list(pkg.get("permissions")) or _as_list(pkg.get("usage"))):
+        return []
+    if platform_mismatch(pkg, platform):
+        want = _FORMAT_PLATFORM.get(fmt)
+        if want:
+            platform = want[0]
 
     if fmt == "ipa":
         raw = _ios_evidence(pkg)
@@ -1083,7 +1199,7 @@ _FORMAT_PLATFORM = {
 
 def platform_mismatch(pkg: Dict[str, Any], platform: str) -> str:
     """口径与包格式不一致时返回一句人话，一致或无法判定时返回空串。"""
-    fmt = (pkg.get("format") or "").lower()
+    fmt = str(pkg.get("format") or "").lower() if isinstance(pkg, dict) else ""
     want = _FORMAT_PLATFORM.get(fmt)
     if not want:
         return ""                      # zip/dex/unknown 不参与判定
@@ -1101,22 +1217,20 @@ def summarize(findings: List[Dict[str, Any]]) -> Dict[str, Any]:
     """工作清单的统计。total/hit 是同义词（历史字段名），byKind 按证据种类分组。"""
     by_kind: Dict[str, int] = {}
     by_suggest: Dict[str, int] = {}
-    for f in findings:
-        # 统计层必须容忍缺字段：补跑接口（/artifact/ai）收到的 artifact 可能来自
-        # 旧版解析结果或被手工裁剪过，用 f["kind"] 会抛 KeyError，而统计只是
-        # 附带信息，不能因为它把已经跑完的 AI 研判结果一起废掉。
+    valid_findings = [f for f in _as_list(findings) if isinstance(f, dict)]
+    for f in valid_findings:
         kind = f.get("kind") or "未知"
         suggested = f.get("suggested") or "需实测"
         by_kind[kind] = by_kind.get(kind, 0) + 1
         by_suggest[suggested] = by_suggest.get(suggested, 0) + 1
     return {
-        "total": len(findings),
-        "hit": len(findings),
+        "total": len(valid_findings),
+        "hit": len(valid_findings),
         "byKind": by_kind,
         "bySuggested": by_suggest,
-        "highConfidence": sum(1 for f in findings if f.get("confidence") == "high"),
+        "highConfidence": sum(1 for f in valid_findings if f.get("confidence") == "high"),
         "suspectedNonconform": sum(
-            1 for f in findings if f.get("suggested") == "倾向不符合"),
+            1 for f in valid_findings if f.get("suggested") == "倾向不符合"),
         "note": "均为待核实证据，不构成结论；运行时行为需抓包确认",
     }
 

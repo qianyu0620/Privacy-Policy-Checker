@@ -28,6 +28,9 @@ from __future__ import annotations
 import zipfile
 from typing import Dict, Iterable, List, Optional
 
+from .limits import ZIP_ERRORS
+from .safety import safe_name
+
 # (marker, 人话标签, 涉及的信息, 规则号, 方向)
 # 方向只有两种：需实测（多数）/ 倾向不符合（本身即违规形态，如隐藏 API 绕过）。
 MARKERS: List[tuple] = [
@@ -243,15 +246,10 @@ def _is_ios_binary(name: str) -> bool:
 
 
 def scan_ios_zip(zf: zipfile.ZipFile, max_bytes: int = 96 * 1024 * 1024) -> Dict[str, object]:
-    """扫 IPA 内的 iOS 敏感 API 引用痕迹。
-
-    Mach-O 的字符串常量是明文 ASCII，ObjC 选择器名也以明文存放，所以直接
-    在字节流上搜即可；不解析符号表——那要处理 fat binary、加密段与
-    符号剥离，成本高而收益为零（剥了符号选择器名还在）。
-    """
+    """扫 IPA 内的 iOS 敏感 API 引用痕迹。"""
     try:
-        infos = [i for i in zf.infolist() if _is_ios_binary(i.filename)]
-    except (zipfile.BadZipFile, OSError) as exc:
+        infos = [i for i in zf.infolist() if safe_name(i.filename) and _is_ios_binary(i.filename)]
+    except ZIP_ERRORS as exc:
         return {"hits": [], "scanned": [], "error": str(exc)[:120]}
 
     acc = Acc(markers=IOS_MARKERS)
@@ -263,15 +261,13 @@ def scan_ios_zip(zf: zipfile.ZipFile, max_bytes: int = 96 * 1024 * 1024) -> Dict
         try:
             with zf.open(info) as f:
                 scanned.append(info.filename)
-                while True:
-                    b = f.read(_CHUNK)
+                while budget > 0:
+                    b = f.read(min(_CHUNK, budget))
                     if not b:
                         break
                     budget -= len(b)
                     acc.feed(b)
-                    if budget <= 0:
-                        break
-        except (zipfile.BadZipFile, OSError, RuntimeError):
+        except ZIP_ERRORS:
             pass
         acc.flush()
     acc.flush()
@@ -352,8 +348,8 @@ def scan_zip(zf: zipfile.ZipFile, max_bytes: int = 80 * 1024 * 1024) -> Dict[str
     """扫 APK 内所有 dex 的 API 引用痕迹。"""
     try:
         infos = [i for i in zf.infolist()
-                 if i.filename.lower().endswith(_DEX_SUFFIX)]
-    except (zipfile.BadZipFile, OSError) as exc:
+                 if safe_name(i.filename) and i.filename.lower().endswith(_DEX_SUFFIX)]
+    except ZIP_ERRORS as exc:
         return {"hits": [], "scanned": [], "error": str(exc)[:120]}
 
     acc = Acc()
@@ -365,15 +361,13 @@ def scan_zip(zf: zipfile.ZipFile, max_bytes: int = 80 * 1024 * 1024) -> Dict[str
         try:
             with zf.open(info) as f:
                 scanned.append(info.filename)
-                while True:
-                    b = f.read(_CHUNK)
+                while budget > 0:
+                    b = f.read(min(_CHUNK, budget))
                     if not b:
                         break
                     budget -= len(b)
                     acc.feed(b)
-                    if budget <= 0:
-                        break
-        except (zipfile.BadZipFile, OSError, RuntimeError):
+        except ZIP_ERRORS:
             # 加固壳/加密 dex 读不出来，跳过并如实反映在 scanned 里
             pass
         acc.flush()

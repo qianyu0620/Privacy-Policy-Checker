@@ -40,10 +40,28 @@ HEADER_VALUE_KEYS = {
     "整改建议": "_advice",
 }
 
-# 模板里实测的列宽，用于新增行时保持一致
-COL_WIDTHS = [12.3240740740741, 17.5648148148148, 14.3425925925926, 18.5833333333333,
-              27.4444444444444, 45.2222222222222, 43.0, 16.962962962963,
-              20.6018518518519, 64.1111111111111, 65.2222222222222]
+# 按表头名映射列宽，兼容 11 列号类模板与 13 列 APP 类模板
+HEADER_COL_WIDTHS = {
+    "序号": 12.3,
+    "检测对象": 17.6,
+    "应用类型": 14.3,
+    "问题类型": 18.6,
+    "检测项": 27.4,
+    "检测要求": 45.2,
+    "检测标准规范": 43.0,
+    "检测结果": 17.0,
+    "系统": 13.0,
+    "版本": 13.0,
+    "整改优先级": 20.6,
+    "问题描述": 64.1,
+    "整改建议": 65.2,
+}
+
+
+def _guard_formula_cell(cell, val):
+    if isinstance(val, str) and val.lstrip().startswith(("=", "+", "-", "@")):
+        cell.data_type = "s"
+        cell.quotePrefix = True
 
 
 class XlsxBuilder:
@@ -77,8 +95,7 @@ class XlsxBuilder:
         # 标题
         title_val = _xml_safe("%s检测结果汇总表" % product_name, allow_newline=False)
         ws["A1"] = title_val
-        if title_val.startswith("="):
-            ws["A1"].data_type = "s"
+        _guard_formula_cell(ws["A1"], title_val)
 
         # 采集不符合项
         rows = []
@@ -144,20 +161,30 @@ class XlsxBuilder:
                 if isinstance(val, str):
                     val = _xml_safe(val, allow_newline=True)
                 cell = ws.cell(row=r, column=c, value=val)
-                if isinstance(val, str) and val.startswith("="):
-                    cell.data_type = "s"
+                _guard_formula_cell(cell, val)
                 cell.font = data_font
                 cell.alignment = align
                 if proto_borders.get(c) is not None:
                     cell.border = copy.copy(proto_borders[c])
 
-        # 行高：不写死。模板占位行是 100，但参考产出里数据行是 116~212 ——
-        # 那是 Excel 按内容自动适配出来的高度。写死 100 会把长单元格裁掉，
-        # 所以这里清掉数据行的自定义行高，交给 Excel 按内容自适应。
-        # 注意 openpyxl 的 customHeight 是只读派生属性，删掉 RowDimension 条目即可。
-        for i in range(len(rows)):
-            r = 3 + i
-            ws.row_dimensions.pop(r, None)
+        # 按表头名同步列宽，避免 APP 13 列模板第 9 列之后错位窄列
+        for c, name in headers:
+            col_w = HEADER_COL_WIDTHS.get(name)
+            if col_w:
+                ws.column_dimensions[get_column_letter(c)].width = col_w
+
+        # 行高：清除全部数据行及遗留模板行自定义行高，交给 Excel 自适应。
+        for rk in [k for k in list(ws.row_dimensions) if isinstance(k, int) and k >= 3]:
+            ws.row_dimensions.pop(rk, None)
+
+        # 重置模板遗留的选中区到 A1
+        try:
+            for sv in ws.views.sheetView:
+                for sel in sv.selection:
+                    sel.activeCell = "A1"
+                    sel.sqref = "A1"
+        except Exception:
+            pass
 
         wb.save(out_path)
         return out_path

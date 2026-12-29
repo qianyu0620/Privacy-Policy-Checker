@@ -13,13 +13,16 @@ import base64
 import io
 import json
 import os
+import shutil
 import struct
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
 import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -67,16 +70,36 @@ def get(base, path, timeout=60):
 def main():
     import webui.server as S
     from urllib.parse import quote
+    from privacy_compliance import projects as PS
+    from privacy_compliance import flag as flag_mod
 
-    out_dir = os.path.join("/tmp", "pcweb-selftest-%d" % os.getpid())
+    tmp_root = tempfile.mkdtemp(prefix="pcweb-selftest-")
+    out_dir = os.path.join(tmp_root, "out")
     os.makedirs(out_dir, exist_ok=True)
+    old_out = S.OUT_DIR
+    old_proj_dir = PS.DIR
+    old_flag_file = flag_mod.STATE_FILE
     S.OUT_DIR = out_dir
+    PS.DIR = os.path.join(tmp_root, "projects")
+    flag_mod.STATE_FILE = os.path.join(tmp_root, "beta.json")
     httpd = S.ThreadingHTTPServer(("127.0.0.1", 0), S.Handler)
     port = httpd.server_address[1]
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    time.sleep(0.4)
+    time.sleep(0.2)
     base = "http://127.0.0.1:%d" % port
     demo = os.path.join(ROOT, "examples", "demo_policy.txt")
+    try:
+        return _run_checks(S, PS, flag_mod, base, out_dir, demo, quote)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        S.OUT_DIR = old_out
+        PS.DIR = old_proj_dir
+        flag_mod.STATE_FILE = old_flag_file
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+
+def _run_checks(S, PS, flag_mod, base, out_dir, demo, quote):
 
     print("\n[1] 静态与健康检查")
     st, body = get(base, "/")
@@ -111,9 +134,13 @@ def main():
     check("probe ok", probe.get("ok") is True)
     bad = [c for c in probe.get("checks", []) if not c.get("ok")]
     check("模板与依赖齐全", not bad, str(bad))
-    check("两平台规则各 97 项",
-          probe["platforms"]["weixin"]["rules"] == 97 and
-          probe["platforms"]["zhifubao"]["rules"] == 97)
+    expected_counts = {
+        "weixin": 97, "gzghao": 97, "zhifubao": 97,
+        "miniapp": 182, "harmony": 182,
+        "android": 184, "ios": 184,
+    }
+    actual_counts = {k: probe["platforms"].get(k, {}).get("rules") for k in expected_counts}
+    check("七平台规则数量完整准确", actual_counts == expected_counts, str(actual_counts))
 
     print("\n[3] 政策上传 /api/upload")
     data = open(demo, "rb").read()
@@ -226,13 +253,33 @@ def main():
     st, res = post(base, "/api/test-model", {"baseUrl": "https://x.example", "apiKey": "x", "model": ""})
     check("空 model 被拒 400", st == 400 and "模型" in (res.get("error") or ""))
 
-    print("\n[9] AI 降级不谎报（假 Key 走真网，允许网络失败）")
-    st, an_ai = post(base, "/api/analyze", {
-        "platform": "weixin", "standard": "strict", "useAi": True,
-        "apiKey": "sk-invalid-key-for-selftest",
-        "baseUrl": "https://api.deepseek.com", "model": "deepseek-chat",
-        "productName": "示例银行信用卡服务号", "path": demo,
-    })
+    print("\n[9] AI 降级不谎报（本地模拟 401，不依赖外网）")
+    class _Mock401(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+        def do_POST(self):
+            ln = int(self.headers.get("Content-Length") or 0)
+            if ln > 0:
+                self.rfile.read(ln)
+            body = b'{"error":{"message":"invalid api key"}}'
+            self.send_response(401)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+    mock_srv = ThreadingHTTPServer(("127.0.0.1", 0), _Mock401)
+    mock_port = mock_srv.server_address[1]
+    threading.Thread(target=mock_srv.serve_forever, daemon=True).start()
+    try:
+        st, an_ai = post(base, "/api/analyze", {
+            "platform": "weixin", "standard": "strict", "useAi": True,
+            "apiKey": "sk-invalid-key-for-selftest",
+            "baseUrl": "http://127.0.0.1:%d/v1" % mock_port, "model": "deepseek-chat",
+            "productName": "示例银行信用卡服务号", "path": demo,
+        })
+    finally:
+        mock_srv.shutdown()
+        mock_srv.server_close()
     ai = (an_ai.get("ai") or {})
     if ai.get("used") is False:
         check("AI 全失败时 used=False（不谎报）", True)
@@ -241,47 +288,39 @@ def main():
         check("AI 全失败时 used=False（不谎报）", False, str(ai)[:200])
 
     print("\n[10] 项目库：自动保存 / 恢复 / 列表 / 删除 / 越权")
-    import tempfile
-    from privacy_compliance import projects as PS
-    old_dir = PS.DIR
-    tmp_home = tempfile.mkdtemp(prefix="pcproj-")
-    PS.DIR = os.path.join(tmp_home, "projects")
+    st, raw = get(base, "/api/projects")
+    lst = json.loads(raw.decode())
+    check("空项目库返回 ok", lst.get("ok") is True and lst.get("projects") == [])
+    st, saved = post(base, "/api/projects/save", {
+        "name": "自测项目", "platform": "weixin", "standard": "strict",
+        "productName": "示例银行服务号", "policyText": "政策正文" * 50,
+        "stats": {"total": 97, "nonconform": 10},
+        "overrides": {"5.1.4.2": {"conclusion": "符合"}},
+    })
+    pid = saved.get("id")
+    check("新建项目拿到 id", st == 200 and bool(pid))
+    st, saved2 = post(base, "/api/projects/save", {
+        "id": pid, "policyText": "改后的正文", "overrides": {"5.2.4.1": {"process": "x"}},
+    })
+    check("局部更新保留 id", saved2.get("id") == pid)
+    st, raw = get(base, "/api/projects/" + pid)
+    proj = json.loads(raw.decode()).get("project") or {}
+    check("恢复后正文是新的", proj.get("policyText") == "改后的正文")
+    check("恢复后覆盖项合并且在", set((proj.get("overrides") or {})) == {"5.2.4.1", "5.1.4.2"})
+    check("恢复后元信息未丢", proj.get("productName") == "示例银行服务号")
+    st, raw = get(base, "/api/projects")
+    lst = json.loads(raw.decode()).get("projects") or []
+    check("列表含该项目且带统计", len(lst) == 1 and lst[0].get("stats", {}).get("total") == 97)
+    check("列表不回传政策全文（只回字数）", "policyText" not in lst[0])
     try:
-        st, raw = get(base, "/api/projects")
-        lst = json.loads(raw.decode())
-        check("空项目库返回 ok", lst.get("ok") is True and lst.get("projects") == [])
-        st, saved = post(base, "/api/projects/save", {
-            "name": "自测项目", "platform": "weixin", "standard": "strict",
-            "productName": "示例银行服务号", "policyText": "政策正文" * 50,
-            "stats": {"total": 97, "nonconform": 10},
-            "overrides": {"5.1.4.2": {"conclusion": "符合"}},
-        })
-        pid = saved.get("id")
-        check("新建项目拿到 id", st == 200 and bool(pid))
-        st, saved2 = post(base, "/api/projects/save", {
-            "id": pid, "policyText": "改后的正文", "overrides": {"5.2.4.1": {"process": "x"}},
-        })
-        check("局部更新保留 id", saved2.get("id") == pid)
-        st, raw = get(base, "/api/projects/" + pid)
-        proj = json.loads(raw.decode()).get("project") or {}
-        check("恢复后正文是新的", proj.get("policyText") == "改后的正文")
-        check("恢复后覆盖项合并且在", set((proj.get("overrides") or {})) == {"5.2.4.1", "5.1.4.2"})
-        check("恢复后元信息未丢", proj.get("productName") == "示例银行服务号")
-        st, raw = get(base, "/api/projects")
-        lst = json.loads(raw.decode()).get("projects") or []
-        check("列表含该项目且带统计", len(lst) == 1 and lst[0].get("stats", {}).get("total") == 97)
-        check("列表不回传政策全文（只回字数）", "policyText" not in lst[0])
-        try:
-            get(base, "/api/projects/" + "z" * 12)
-            check("不存在的项目 404", False)
-        except urllib.error.HTTPError as e:
-            check("不存在的项目 404", e.code == 404, str(e.code))
-        st, res = post(base, "/api/projects/%s/delete" % pid, {})
-        check("删除项目", res.get("deleted") is True)
-        st, raw = get(base, "/api/projects")
-        check("删除后列表为空", json.loads(raw.decode()).get("projects") == [])
-    finally:
-        PS.DIR = old_dir
+        get(base, "/api/projects/" + "z" * 12)
+        check("不存在的项目 404", False)
+    except urllib.error.HTTPError as e:
+        check("不存在的项目 404", e.code == 404, str(e.code))
+    st, res = post(base, "/api/projects/%s/delete" % pid, {})
+    check("删除项目", res.get("deleted") is True)
+    st, raw = get(base, "/api/projects")
+    check("删除后列表为空", json.loads(raw.decode()).get("projects") == [])
 
     print("\n[11] 现场校验指引（onsite）")
     st, an_on = post(base, "/api/analyze", {
@@ -384,8 +423,6 @@ def main():
     # 安装包流式通路：帧格式 = 4 字节大端选项长度 + 选项 JSON + 文件字节。
     # 这条通路存在的理由就是「大包不 base64、不落盘」，所以必须用原始字节打，
     # 不能图省事走 post() 的 JSON —— 那样测到的仍是旧通路。
-    from privacy_compliance import flag as flag_mod
-
     def stream(body):
         req = urllib.request.Request(
             base + "/api/artifact/parse-stream?name=stream.apk",
@@ -425,7 +462,6 @@ def main():
     finally:
         flag_mod.set_enabled(prev_flag)
 
-    httpd.shutdown()
     print("\n" + "=" * 60)
     print("通过 %d 项，失败 %d 项" % (len(PASS), len(FAIL)))
     if FAIL:

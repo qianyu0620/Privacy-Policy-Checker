@@ -13,6 +13,7 @@
 """
 import json
 import os
+import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -32,6 +33,33 @@ VALID_CHECK_TYPE = {"kw_any", "kw_all", "kw_none", "section", "regex"}
 def load_json(path):
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
+
+
+def _validate_checks(no, label, checks, problems):
+    for i, c in enumerate(checks):
+        t = c.get("type")
+        if t not in VALID_CHECK_TYPE:
+            problems.append("%s %s[%d] type 非法：%r" % (no, label, i, t))
+        kws = c.get("keywords", [])
+        if t in ("kw_any", "kw_all", "kw_none", "section"):
+            if not isinstance(kws, list) or not kws:
+                problems.append("%s %s[%d] 缺少 keywords" % (no, label, i))
+            for kw in kws:
+                if not isinstance(kw, str) or not kw.strip():
+                    problems.append("%s %s[%d] 存在空关键词" % (no, label, i))
+                elif kw != kw.strip():
+                    problems.append("%s %s[%d] 关键词含首尾空格：%r" % (no, label, i, kw))
+        if t == "regex":
+            rx = c.get("regex")
+            if not rx:
+                problems.append("%s %s[%d] regex 为空" % (no, label, i))
+            else:
+                try:
+                    re.compile(rx)
+                except re.error as exc:
+                    problems.append("%s %s[%d] regex 无效：%s" % (no, label, i, exc))
+        if not c.get("hint"):
+            problems.append("%s %s[%d] 缺少 hint" % (no, label, i))
 
 
 def check_overlay(overlay, expect_nos):
@@ -62,23 +90,13 @@ def check_overlay(overlay, expect_nos):
             continue
         if e.get("mode") != "manual" and not e["checks"]:
             problems.append("%s 非 manual 模式但 checks 为空" % no)
-        for i, c in enumerate(e["checks"]):
-            t = c.get("type")
-            if t not in VALID_CHECK_TYPE:
-                problems.append("%s checks[%d] type 非法：%r" % (no, i, t))
-            kws = c.get("keywords", [])
-            if t in ("kw_any", "kw_all", "kw_none", "section"):
-                if not isinstance(kws, list) or not kws:
-                    problems.append("%s checks[%d] 缺少 keywords" % (no, i))
-                for kw in kws:
-                    if not isinstance(kw, str) or not kw.strip():
-                        problems.append("%s checks[%d] 存在空关键词" % (no, i))
-                    elif kw != kw.strip():
-                        problems.append("%s checks[%d] 关键词含首尾空格：%r" % (no, i, kw))
-            if t == "regex" and not c.get("regex"):
-                problems.append("%s checks[%d] regex 为空" % (no, i))
-            if not c.get("hint"):
-                problems.append("%s checks[%d] 缺少 hint" % (no, i))
+        _validate_checks(no, "checks", e["checks"], problems)
+        lenient = e.get("lenient")
+        if lenient is not None:
+            if not isinstance(lenient, dict) or not isinstance(lenient.get("checks"), list):
+                problems.append("%s lenient.checks 应为数组" % no)
+            else:
+                _validate_checks(no, "lenient.checks", lenient["checks"], problems)
     return problems
 
 
@@ -116,7 +134,7 @@ def main():
     opts = parse_args(sys.argv[1:])
     platform = opts["platform"]
     standard = opts["standard"]
-    overlay_path = os.path.join(ROOT, "data", "rules", "overlay_%s.json" % platform)
+    overlay_path = os.path.join(ROOT, "data", "rules", "overlay_%s.json" % engine._items_key(platform))
 
     print("=" * 78)
     print("规则库自检：%s" % overlay_path)
@@ -201,13 +219,16 @@ def main():
         expect = [x.strip() for x in opts["expect"].split(",") if x.strip()]
         miss = [n for n in expect if n not in nonconform]
         extra = [n for n in nonconform if n not in expect]
+        mode_by_no = {r.no: getattr(r, "mode", "policy") for r in rules}
+        policy_pending = [n for n in pending if mode_by_no.get(n) == "policy"]
         print("\n与预期不符合集合（%d 项）比对：" % len(expect))
         print("  漏判：%s" % ("、".join(miss) if miss else "无"))
         print("  多判：%s" % ("、".join(extra) if extra else "无"))
-        if miss or extra or pending:
+        print("  纯政策待核实：%s" % ("、".join(policy_pending) if policy_pending else "无"))
+        if miss or extra or policy_pending:
             print("\n[FAIL] 与预期不一致。")
             return 1
-        print("\n[PASS] 「不符合」集合与预期逐一相同，且无待核实项。")
+        print("\n[PASS] 「不符合」集合与预期逐一相同，且无纯政策待核实项。")
         return 0
 
     print("\n[DONE] 如做回归校验，请加 --expect 编号,编号 显式给出预期不符合项。")

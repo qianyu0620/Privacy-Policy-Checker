@@ -61,7 +61,7 @@ class RuleAccuracyTest(unittest.TestCase):
         占位词永远不可能出现在真实政策里，挂着它的 kw_all / kw_any 会让
         该项恒判不符合（或恒判符合），而且不会有任何报错。
         """
-        for platform in ("weixin", "zhifubao", "miniapp", "android", "ios"):
+        for platform in ("weixin", "gzghao", "zhifubao", "miniapp", "harmony", "android", "ios"):
             for rule in engine.load_rules(platform):
                 for chk in rule.checks:
                     for kw in chk.keywords:
@@ -70,6 +70,10 @@ class RuleAccuracyTest(unittest.TestCase):
                             "规则 %s（%s）的关键词「%s」是报告里的脱敏占位词，"
                             "真实政策永远不会这样写，会导致判定恒错"
                             % (rule.no, platform, kw))
+                lenient_block = getattr(rule, "lenient", None) or {}
+                for chk in lenient_block.get("checks") or []:
+                    for kw in chk.keywords:
+                        self.assertNotIn("某", kw, "%s(%s) lenient 关键词含占位词" % (rule.no, platform))
 
     def test_items_text_has_no_bracket_placeholder(self):
         """条目标题/要求里不允许残留「〈第三方小程序〉」这类脱敏占位符。
@@ -100,14 +104,29 @@ class RuleAccuracyTest(unittest.TestCase):
 
         用户会把这些文字直接贴进交付报告，占位词一旦漏进去就是事故。
         """
-        for platform in ("weixin", "zhifubao", "miniapp", "android", "ios"):
+        for platform in ("weixin", "gzghao", "zhifubao", "miniapp", "harmony", "android", "ios"):
             for rule in engine.load_rules(platform):
                 for field in ("pass_note", "fail_note", "advice", "advice_pass"):
                     text = getattr(rule, field, "") or ""
                     self.assertNotIn(
-                        "某银行卡", text,
+                        "某银行", text,
                         "%s 的 %s（%s）含脱敏占位词，会原样出现在报告里"
                         % (rule.no, platform, field))
+                    self.assertNotIn(
+                        "〈", text,
+                        "%s 的 %s（%s）含脱敏占位符〈，会原样出现在报告里"
+                        % (rule.no, platform, field))
+                for t in (rule.topic or []):
+                    self.assertNotIn("某银行", t, "%s(%s) topic 含占位词" % (rule.no, platform))
+                    self.assertNotIn("〈", t, "%s(%s) topic 含占位符" % (rule.no, platform))
+                if platform in ("miniapp", "harmony", "android", "ios"):
+                    for field in ("pass_note", "fail_note", "advice"):
+                        text = getattr(rule, field, "") or ""
+                        for bad in ("支付宝", "生活号", "服务号", "公众号"):
+                            self.assertNotIn(bad, text, "%s(%s).%s 泄漏他端术语 %s" % (rule.no, platform, field, bad))
+                    for t in (rule.topic or []):
+                        for bad in ("支付宝", "生活号", "服务号", "公众号"):
+                            self.assertNotIn(bad, t, "%s(%s) topic 泄漏他端术语 %s" % (rule.no, platform, bad))
 
     @NEED_WX
     def test_weixin_matches_signed_report(self):

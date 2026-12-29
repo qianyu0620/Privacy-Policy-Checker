@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # macOS / Linux 一键启动。Windows 用 start.bat。
 set -e
-cd "$(dirname "$0")"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+cd "$SCRIPT_DIR"
 
 PORT="${PORT:-8765}"
 URL="http://127.0.0.1:${PORT}"
 
 # 若无自定义参数且服务已在运行，直接打开浏览器避免重复拉起占用 8766
 if [ $# -eq 0 ] && command -v curl >/dev/null 2>&1; then
-  if curl -fsS --max-time 1 "${URL}/api/health" 2>/dev/null | grep -q '"ok"[[:space:]]*:[[:space:]]*true'; then
+  HEALTH_JSON="$(curl -fsS --max-time 1 "${URL}/api/health" 2>/dev/null || true)"
+  if echo "$HEALTH_JSON" | grep -q '"ok"[[:space:]]*:[[:space:]]*true' && echo "$HEALTH_JSON" | grep -q '"providers"'; then
     echo "工作台已在运行：${URL}"
     if command -v open >/dev/null 2>&1; then
       open "${URL}" >/dev/null 2>&1 || true
@@ -58,5 +60,16 @@ if [ -z "$PY" ]; then
   exit 1
 fi
 
+HAS_PORT_ARG=0
+for arg in "$@"; do
+  case "$arg" in
+    --port|--port=*|--check|--help|-h) HAS_PORT_ARG=1 ;;
+  esac
+done
+
 echo "使用 Python：$PY"
-exec "$PY" launcher.py "$@"
+if [ "$HAS_PORT_ARG" -eq 1 ]; then
+  exec "$PY" launcher.py "$@"
+else
+  exec "$PY" launcher.py --port "$PORT" "$@"
+fi

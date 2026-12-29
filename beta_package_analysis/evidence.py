@@ -6,6 +6,7 @@ specific policy/rule/finding implementation.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field, asdict
 from typing import Any, Iterable, Mapping, MutableMapping, Sequence
 
@@ -60,7 +61,9 @@ def map_item_type(item: Any) -> str:
 
 
 def _text(item: Any) -> str:
-    value = _get(item, "statement", "text", "content", "process", "description", default="")
+    if isinstance(item, str):
+        return item.strip()
+    value = _get(item, "statement", "text", "content", "process", "description", "requirement", "full_text", default="")
     return str(value or "").strip()
 
 
@@ -97,7 +100,9 @@ def insufficiency(evidence: Any, target: Any = None) -> bool:
     if not statement:
         return True
     confidence = _get(evidence, "confidence", "score")
-    return confidence is not None and isinstance(confidence, (int, float)) and confidence < 0.5
+    if isinstance(confidence, (int, float)) and not isinstance(confidence, bool):
+        return math.isnan(confidence) or confidence < 0.5
+    return False
 
 
 def build_evidence_chain(

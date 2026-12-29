@@ -52,8 +52,19 @@ def _make_mock_server(simulate_429: bool, simulate_think: bool):
             pass
 
         def do_POST(self):
-            length = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+                if not isinstance(body, dict):
+                    raise ValueError("body must be object")
+            except Exception:
+                err = json.dumps({"error": "invalid json"}).encode("utf-8")
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(err)))
+                self.end_headers()
+                self.wfile.write(err)
+                return
             with state["lock"]:
                 state["count"] += 1
                 if simulate_429 and not state["rl_injected"]:
@@ -101,7 +112,10 @@ def _make_mock_server(simulate_429: bool, simulate_think: bool):
             self.end_headers()
             self.wfile.write(resp)
 
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    class _ReuseServer(ThreadingHTTPServer):
+        allow_reuse_address = True
+
+    srv = _ReuseServer(("127.0.0.1", 0), Handler)
     th = threading.Thread(target=srv.serve_forever, daemon=True)
     th.start()
     return srv

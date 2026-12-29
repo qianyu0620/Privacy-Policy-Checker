@@ -5,6 +5,7 @@
 只放行公网 http/https：内网地址、回环、链路本地一律拒绝，防止把本机服务暴露给提示词。
 """
 import http.client
+import io
 import ipaddress
 import re
 import socket
@@ -55,6 +56,18 @@ class _Text(HTMLParser):
         if tag == "title":
             self._in_title = False
 
+    def handle_startendtag(self, tag, attrs):
+        if tag in self.SKIP:
+            return
+        if tag in self.BLOCK:
+            self.parts.append("\n")
+        if tag in ("td", "th"):
+            self.parts.append(" | ")
+
+    def close(self):
+        self._in_title = False
+        super().close()
+
     def handle_data(self, data):
         if self.skip:
             return
@@ -70,6 +83,43 @@ class _Text(HTMLParser):
         return t.strip()
 
 
+_NAT64_NET = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_LOCAL_NET = ipaddress.ip_network("64:ff9b:1::/48")
+_6TO4_RELAY_NET = ipaddress.ip_network("192.88.99.0/24")
+_BENCHMARK_NET = ipaddress.ip_network("198.18.0.0/15")
+
+
+def _is_public_ip(ip) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address):
+        if getattr(ip, "is_site_local", False):
+            return False
+        if ip in _NAT64_LOCAL_NET:
+            return False
+        # 弃用的 IPv4 兼容 IPv6 地址 ::w.x.y.z（不含 :: 和 ::1）
+        ip_int = int(ip)
+        if (ip_int >> 32) == 0:
+            return False
+        embedded = []
+        if ip.ipv4_mapped is not None:
+            embedded.append(ip.ipv4_mapped)
+        if ip.sixtofour is not None:
+            embedded.append(ip.sixtofour)
+        if ip.teredo is not None:
+            embedded.extend(ip.teredo)
+        if ip in _NAT64_NET:
+            embedded.append(ipaddress.IPv4Address(ip_int & 0xFFFFFFFF))
+        for emb in embedded:
+            if not _is_public_ip(emb):
+                return False
+    elif isinstance(ip, ipaddress.IPv4Address):
+        if ip in _6TO4_RELAY_NET or ip in _BENCHMARK_NET:
+            return False
+    return bool(ip.is_global) and not (
+        ip.is_private or ip.is_loopback or ip.is_link_local
+        or ip.is_reserved or ip.is_multicast or ip.is_unspecified
+    )
+
+
 def _is_public(host: str) -> bool:
     try:
         infos = socket.getaddrinfo(host, None)
@@ -77,8 +127,7 @@ def _is_public(host: str) -> bool:
         raise ValueError("域名无法解析：%s" % host) from exc
     for info in infos:
         ip = ipaddress.ip_address(info[4][0])
-        if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
-                or ip.is_multicast or ip.is_unspecified):
+        if not _is_public_ip(ip):
             return False
     return bool(infos)
 
@@ -126,7 +175,7 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         target = urljoin(req.full_url, newurl or "")
-        _validate_public_url(target)
+        target = _validate_public_url(target)
         return super().redirect_request(req, fp, code, msg, headers, target)
 
 
@@ -134,8 +183,7 @@ def _make_opener():
     return urllib.request.build_opener(_SafeRedirectHandler())
 
 
-def _decode_body(raw: bytes, headers) -> Tuple[str, str]:
-    """解压 gzip/deflate（带 2MB 上限）并探测真实字符集（gb2312/gbk → gb18030）。"""
+def _decompress_raw(raw: bytes, headers) -> Tuple[bytes, str]:
     ctype = (headers.get("Content-Type", "") if headers else "") or ""
     cenc = (headers.get("Content-Encoding", "") if headers else "").lower().strip()
     data = raw or b""
@@ -156,6 +204,57 @@ def _decode_body(raw: bytes, headers) -> Tuple[str, str]:
                 pass
     if len(data) > MAX_BYTES:
         data = data[:MAX_BYTES]
+    return data, ctype
+
+
+_BINARY_CTYPES = (
+    "image/", "audio/", "video/", "font/",
+    "application/octet-stream", "application/zip",
+    "application/gzip", "application/x-gzip", "application/x-tar",
+    "application/x-7z-compressed",
+    "application/x-rar", "application/vnd.android.package-archive",
+)
+
+
+def _is_pdf_bytes(data: bytes, ctype: str) -> bool:
+    return ("application/pdf" in (ctype or "").lower()) or data.startswith(b"%PDF-")
+
+
+def _is_binary_bytes(data: bytes, ctype: str) -> bool:
+    low_ct = (ctype or "").lower().strip()
+    if any(low_ct.startswith(p) for p in _BINARY_CTYPES):
+        return True
+    if (data.startswith(b"\x89PNG\r\n\x1a\n")
+            or data.startswith(b"\xff\xd8\xff")
+            or data.startswith((b"GIF87a", b"GIF89a"))
+            or data.startswith(b"PK\x03\x04")):
+        return True
+    return False
+
+
+def _extract_pdf_bytes(data: bytes) -> str:
+    try:
+        import pypdf  # type: ignore
+        reader = pypdf.PdfReader(io.BytesIO(data))
+        return "\n".join((pg.extract_text() or "") for pg in reader.pages).strip()
+    except Exception:
+        pass
+    try:
+        import fitz  # type: ignore
+        doc = fitz.open(stream=data, filetype="pdf")
+        return "\n".join(pg.get_text() for pg in doc).strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _decode_body(raw: bytes, headers, *, decompress: bool = True) -> Tuple[str, str]:
+    """解压 gzip/deflate（带 2MB 上限）并探测真实字符集（gb2312/gbk → gb18030）。"""
+    if decompress:
+        data, ctype = _decompress_raw(raw, headers)
+    else:
+        data = raw or b""
+        ctype = (headers.get("Content-Type", "") if headers else "") or ""
 
     enc = ""
     m = re.search(r"charset\s*=\s*['\"]?([\w-]+)", ctype, re.I)
@@ -221,7 +320,12 @@ def fetch_text(url: str, timeout: int = TIMEOUT) -> Dict:
             headers = resp.headers
             final = resp.geturl()
     except urllib.error.HTTPError as exc:
-        raise ValueError("网页返回 HTTP %s" % exc.code) from exc
+        code = exc.code
+        try:
+            exc.close()
+        except Exception:
+            pass
+        raise ValueError("网页返回 HTTP %s" % code) from exc
     except urllib.error.URLError as exc:
         raise ValueError("网页无法访问：%s" % getattr(exc, "reason", exc)) from exc
     except (TimeoutError, socket.timeout, http.client.HTTPException, OSError, UnicodeError) as exc:
@@ -230,7 +334,16 @@ def fetch_text(url: str, timeout: int = TIMEOUT) -> Dict:
     fh = (urlsplit(final).hostname or "").lower()
     if fh and fh != host and not _is_public(fh):
         raise ValueError("网页跳转到了本机或内网地址，已拒绝")
-    decoded, ctype = _decode_body(raw, headers)
+    data, ctype = _decompress_raw(raw, headers)
+    if _is_pdf_bytes(data, ctype):
+        text = _extract_pdf_bytes(data)
+        if not text:
+            raise ValueError("PDF 网页无法提取正文，请下载后上传")
+        return {"ok": True, "url": final, "title": "PDF",
+                "text": text[:200000], "chars": len(text)}
+    if _is_binary_bytes(data, ctype):
+        raise ValueError("不支持非文本网页内容")
+    decoded, ctype = _decode_body(data, {"Content-Type": ctype}, decompress=False)
     text, title, _ = _parse_html(decoded, ctype)
     if not text:
         raise ValueError("网页里没有可读取的正文")
@@ -294,6 +407,10 @@ def probe_url(url: str, timeout: int = 8) -> Dict:
     except urllib.error.HTTPError as exc:
         code = int(getattr(exc, "code", 0) or 0)
         final = getattr(exc, "url", None) or checked
+        try:
+            exc.close()
+        except Exception:
+            pass
         base["finalUrl"] = final
         base["isHttps"] = final.lower().startswith("https://")
         base["httpStatus"] = code
@@ -340,7 +457,33 @@ def probe_url(url: str, timeout: int = 8) -> Dict:
                 error="跳转目标为非公网地址",
             )
             return base
-        decoded, ctype = _decode_body(raw, headers)
+        data, ctype = _decompress_raw(raw, headers)
+        if _is_pdf_bytes(data, ctype):
+            pdf_text = _extract_pdf_bytes(data)
+            base["finalUrl"] = final
+            base["isHttps"] = final.lower().startswith("https://")
+            base["httpStatus"] = int(http_status) if http_status is not None else 200
+            base["title"] = "PDF"
+            base["reachable"] = True
+            if pdf_text:
+                base["chars"] = len(pdf_text)
+                base["text"] = pdf_text[:MAX_PROBE_TEXT]
+                sample = pdf_text[:15000].lower()
+                hits = sum(1 for kw in _POLICY_KEYWORDS if kw.lower() in sample)
+                base.update(
+                    status="ok_policy" if hits >= 2 else "ok_other",
+                    statusLabel="可访问（PDF政策/声明）" if hits >= 2 else "可访问（PDF文档）",
+                )
+            else:
+                base.update(status="ok_other", statusLabel="PDF文件（需浏览器复核）", chars=0, text="")
+            return base
+        if _is_binary_bytes(data, ctype):
+            base["finalUrl"] = final
+            base["isHttps"] = final.lower().startswith("https://")
+            base["httpStatus"] = int(http_status) if http_status is not None else 200
+            base.update(reachable=True, status="ok_other", statusLabel="非网页二进制资源", chars=0, text="")
+            return base
+        decoded, ctype = _decode_body(data, {"Content-Type": ctype}, decompress=False)
         text, title, is_html = _parse_html(decoded, ctype)
     except Exception as exc:
         msg = str(exc)[:200]

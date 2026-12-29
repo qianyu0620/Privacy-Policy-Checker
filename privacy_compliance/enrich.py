@@ -38,7 +38,10 @@ def _learned() -> Dict:
     return _LEARNED
 
 
-_KEEP_NEG = ("无法", "未能", "不便", "不再", "不当")
+_KEEP_NEG = (
+    "无法", "未能", "不便", "不再", "不当",
+    "未成年", "未来", "未知", "无关", "无障碍", "无需", "无论", "无故", "无条件",
+)
 _DROP = {"未": "", "没有": "", "缺少": "补充", "缺失": "补充", "无": "补充"}
 _KEEP = {"未明确": "明确", "未说明": "说明", "未载明": "载明", "未提供": "提供",
          "未告知": "告知", "未公开": "公开", "未建立": "建立", "未设置": "设置",
@@ -141,23 +144,63 @@ _HEAD = re.compile(r"^\s*(?:[一二三四五六七八九十百]+[、.．]"
 _MAX_HEAD = 40
 
 
+def _best_occurrence(haystack: str, needle: str, full_target: str, limit: int = 32) -> int:
+    """从多次出现中选出与 full_target 前缀匹配最长的那一次，避免命中目录行。"""
+    if not needle:
+        return -1
+    best_pos = -1
+    best_score = -1
+    pos = 0
+    seen = 0
+    max_cmp = min(len(full_target), 240)
+    while seen < limit:
+        idx = haystack.find(needle, pos)
+        if idx < 0:
+            break
+        seen += 1
+        score = len(needle)
+        while score < max_cmp and idx + score < len(haystack) and haystack[idx + score] == full_target[score]:
+            score += 1
+        if score > best_score:
+            best_score = score
+            best_pos = idx
+        pos = idx + 1
+    return best_pos
+
+
 def _locate(policy: Policy, snippet: str):
     """在全文里找到证据原文的位置，并回溯它属于哪个小标题。"""
     text = policy.full_text or ""
+    raw_snip = (snippet or "").strip()
     pos = -1
-    s = re.sub(r"\s+", "", snippet or "")
-    for n in (14, 10, 7):
-        if len(s) >= n:
-            pos = text.find(snippet.strip()[:n])
-            if pos >= 0:
-                break
+    s = re.sub(r"\s+", "", raw_snip)
+    # 若证据含换行（标题 + 正文），优先用正文行定位，避开顶部目录同名标题
+    if "\n" in raw_snip:
+        body_lines = [ln.strip() for ln in raw_snip.splitlines() if len(ln.strip()) >= 8]
+        if len(body_lines) >= 2:
+            body_probe = body_lines[1]
+            for n in (20, 14, 10):
+                if len(body_probe) >= n:
+                    b_pos = _best_occurrence(text, body_probe[:n], body_probe)
+                    if b_pos >= 0:
+                        pos = b_pos
+                        break
+    if pos < 0:
+        for n in (14, 10, 7):
+            if len(s) >= n:
+                probe = raw_snip[:n]
+                if len(probe) >= 4:
+                    cand = _best_occurrence(text, probe, raw_snip)
+                    if cand >= 0:
+                        pos = cand
+                        break
     if pos < 0 and s:
         # 原文里有换行/空格：建立去空白字符到 full_text 原始下标的精确映射
         idx_map = [i for i, ch in enumerate(text) if not ch.isspace()]
         compact = "".join(text[i] for i in idx_map)
         for n in (14, 10, 7):
             if len(s) >= n:
-                c_pos = compact.find(s[:n])
+                c_pos = _best_occurrence(compact, s[:n], s)
                 if c_pos >= 0:
                     pos = idx_map[c_pos]
                     break

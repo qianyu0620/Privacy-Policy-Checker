@@ -110,6 +110,10 @@ def _is_loopback_host(h):
         return False
 
 
+class PayloadTooLargeError(ValueError):
+    """HTTP 请求体超过接口上限（应回 413）。"""
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "PrivacyCompliance/" + VERSION
     protocol_version = "HTTP/1.1"
@@ -123,27 +127,49 @@ class Handler(BaseHTTPRequestHandler):
         addr = (self.client_address[0] if self.client_address else "") or ""
         if not _is_loopback_host(addr):
             return False
-        if self.headers.get("X-Forwarded-For") or self.headers.get("CF-Connecting-IP"):
+        if (self.headers.get("X-Forwarded-For")
+                or self.headers.get("CF-Connecting-IP")
+                or self.headers.get("Forwarded")):
             return False
-        host = (self.headers.get("Host") or "").strip()
-        if not host:
+        hosts = self.headers.get_all("Host") or []
+        if len(hosts) != 1:
+            return False
+        host = (hosts[0] or "").strip()
+        if not host or any(ch in host for ch in "@/?#\\ \t\r\n"):
             return False
         try:
             host_parsed = urlparse("http://" + host)
-            if not _is_loopback_host(host_parsed.hostname):
+            if (host_parsed.username is not None
+                    or host_parsed.password is not None
+                    or (host_parsed.path or "") != ""
+                    or not _is_loopback_host(host_parsed.hostname)):
                 return False
+            host_port = host_parsed.port or 80
         except Exception:
             return False
         sfs = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
         if sfs == "cross-site":
             return False
-        origin = self.headers.get("Origin")
-        if origin is not None:
-            orig_s = origin.strip()
-            if orig_s.lower() == "null":
+        origins = self.headers.get_all("Origin")
+        if origins:
+            if len(origins) != 1:
+                return False
+            orig_s = (origins[0] or "").strip()
+            if not orig_s or orig_s.lower() == "null" or any(ch in orig_s for ch in "@ \t\r\n"):
                 return False
             try:
-                if urlparse(orig_s).netloc.lower() != host.lower():
+                orig_parsed = urlparse(orig_s)
+                if orig_parsed.scheme not in ("http", "https"):
+                    return False
+                if (orig_parsed.username is not None
+                        or orig_parsed.password is not None
+                        or (orig_parsed.path or "") not in ("", "/")
+                        or not _is_loopback_host(orig_parsed.hostname)):
+                    return False
+                orig_port = orig_parsed.port or (443 if orig_parsed.scheme == "https" else 80)
+                if (orig_parsed.hostname or "").lower() != (host_parsed.hostname or "").lower():
+                    return False
+                if orig_port != host_port:
                     return False
             except Exception:
                 return False
@@ -158,8 +184,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        for k, v in (extra_headers or {}).items():
+        extra = extra_headers or {}
+        for k, v in extra.items():
             self.send_header(k, v)
+        if getattr(self, "close_connection", False) and "connection" not in {k.lower() for k in extra}:
+            self.send_header("Connection", "close")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -170,12 +199,18 @@ class Handler(BaseHTTPRequestHandler):
     def _error(self, message, status=400, detail=None):
         self._json({"ok": False, "error": message, "detail": detail}, status)
 
-    def _discard(self, length):
+    def _discard(self, length, max_drain=8 * 1024 * 1024):
         """把 length 字节从连接上读掉扔掉，避免回错时客户端撞上 Broken pipe。"""
+        if length <= 0:
+            return
+        if length > max_drain:
+            self.close_connection = True
+            return
         left = length
         while left > 0:
             chunk = self.rfile.read(min(left, 1 << 16))
             if not chunk:
+                self.close_connection = True
                 break
             left -= len(chunk)
 
@@ -191,28 +226,50 @@ class Handler(BaseHTTPRequestHandler):
             left -= len(chunk)
         return b"".join(chunks)
 
+    def _parse_content_length(self):
+        if self.headers.get("Transfer-Encoding"):
+            self.close_connection = True
+            raise ValueError("不支持 Transfer-Encoding，请提供 Content-Length")
+        cl_headers = self.headers.get_all("Content-Length") or []
+        if len(cl_headers) > 1 or (cl_headers and "," in cl_headers[0]):
+            self.close_connection = True
+            raise ValueError("非法重复 Content-Length")
+        raw_cl = (cl_headers[0] if cl_headers else "").strip()
+        if not raw_cl:
+            return 0
+        try:
+            length = int(raw_cl)
+        except ValueError:
+            self.close_connection = True
+            raise ValueError("非法 Content-Length")
+        if length < 0:
+            self.close_connection = True
+            raise ValueError("非法 Content-Length")
+        return length
+
     def _read_json(self, limit=None):
         """读并解析请求体。limit 用于需要更大体积的路由（如安装包解析）。"""
         cap = MAX_BODY if limit is None else limit
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            raise ValueError("非法 Content-Length")
-        if length <= 0:
+        length = self._parse_content_length()
+        if length == 0:
             return {}
         if length > cap:
-            # 必须先把 body 读掉再回错。直接 raise 会在客户端还在 sendall 时
-            # 关掉连接，浏览器只看到 "Failed to fetch"/Broken pipe，
-            # 我们精心写好的提示一个字都传不到用户眼前。
-            # 分块丢弃，不累计到内存（length 可以声明成任意大的数）。
+            # 必须先把小/中体积 body 读掉再回错；超大声明则直接关连接防 DoS。
             self._discard(length)
-            raise ValueError(
+            raise PayloadTooLargeError(
                 "请求体过大（%.1fMB），本接口上限 %.0fMB。"
                 "安装包会 base64 后传输，体积约为原文件的 1.33 倍，"
                 "请换小一点的包或先精简包内容再试。"
                 % (length / 1048576.0, cap / 1048576.0))
-        raw = self.rfile.read(length)
-        parsed = json.loads(raw.decode("utf-8"))
+        raw = self._read_exact(length)
+        if len(raw) < length:
+            self.close_connection = True
+            raise ValueError("请求体不完整")
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError("请求体不是合法 UTF-8")
+        parsed = json.loads(text)
         if not isinstance(parsed, dict):
             raise ValueError("请求体必须是 JSON 对象")
         return parsed
@@ -232,20 +289,22 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._check_same_origin_loopback():
             try:
-                length = int(self.headers.get("Content-Length") or 0)
+                length = self._parse_content_length()
             except ValueError:
-                length = 0
+                length = -1
             if 0 < length <= 1024 * 1024:
                 self._discard(length)
-            else:
+            elif length != 0:
                 self.close_connection = True
             return self._error("拒绝跨站或非本机请求", 403)
         try:
             self._route_post()
+        except PayloadTooLargeError as exc:
+            self._error(str(exc), 413)
         except json.JSONDecodeError as exc:
             self._error("请求不是合法 JSON：" + str(exc), 400)
-        except ValueError as exc:
-            # 体积超限、必填字段缺失等都在这里：是调用方的问题，不是服务端崩了
+        except (ValueError, RuntimeError) as exc:
+            # 必填字段缺失、非法帧头、缺失 PDF 解析器等都在这里：客户端可理解的错误
             self._error(str(exc), 400)
         except FileNotFoundError as exc:
             self._error(str(exc), 404)
@@ -255,7 +314,7 @@ class Handler(BaseHTTPRequestHandler):
             self._error("服务端异常", 500, traceback.format_exc()[-1500:])
 
     def _route_get(self):
-        path = urlparse(self.path).path
+        path = unquote(urlparse(self.path).path)
         if path in ("/", "/index.html"):
             return self._serve_static("index.html")
         if path == "/api/health":
@@ -284,7 +343,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._error("未知路径：" + path, 404)
 
     def _route_post(self):
-        path = urlparse(self.path).path
+        path = unquote(urlparse(self.path).path)
         if path in ("/api/analyze", "/api/export", "/api/policy", "/api/upload"):
             req = self._read_json()
             return self._handle_command(path[len("/api/"):], req)
@@ -327,6 +386,14 @@ class Handler(BaseHTTPRequestHandler):
                 body["id"] = path[len("/api/projects/"):-len("/delete")] if path != "/api/projects/delete" else ""
             result = privacy_cli.cmd_project_delete(body)
             return self._json(result, 200 if result.get("ok", True) else 400)
+        try:
+            length = self._parse_content_length()
+        except ValueError:
+            length = -1
+        if 0 < length <= 1024 * 1024:
+            self._discard(length)
+        elif length != 0:
+            self.close_connection = True
         return self._error("未知接口：" + path, 404)
 
     # -- 具体处理 --------------------------------------------------------
@@ -369,6 +436,7 @@ class Handler(BaseHTTPRequestHandler):
                         eof_closed = True
                         cancel_event.set()
                         return
+                    stream_done.wait(0.15)
                 except BlockingIOError:
                     continue
                 except (ConnectionResetError, BrokenPipeError, OSError):
@@ -408,6 +476,7 @@ class Handler(BaseHTTPRequestHandler):
             })
         finally:
             stream_done.set()
+            watcher.join(timeout=0.5)
             with write_lock:
                 if not closed and not eof_closed:
                     try:
@@ -519,11 +588,12 @@ class Handler(BaseHTTPRequestHandler):
         """
         from privacy_compliance import flag as flag_mod
         try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
+            length = self._parse_content_length()
+        except ValueError as exc:
+            self.close_connection = True
             return self._json({
                 "ok": False, "code": "bad-request",
-                "error": "非法 Content-Length",
+                "error": str(exc),
             }, 400)
         state = flag_mod.is_enabled()
         if not state.get("enabled"):
@@ -549,6 +619,7 @@ class Handler(BaseHTTPRequestHandler):
             }, 413)
         head = self._read_exact(4)
         if len(head) < 4:
+            self.close_connection = True
             return self._json({
                 "ok": False, "code": "bad-request",
                 "error": "缺少 4 字节帧头",
@@ -575,6 +646,7 @@ class Handler(BaseHTTPRequestHandler):
             }, 413)
         raw_opts = self._read_exact(n)
         if len(raw_opts) < n:
+            self.close_connection = True
             return self._json({
                 "ok": False, "code": "bad-request",
                 "error": "选项区不完整",
@@ -595,6 +667,7 @@ class Handler(BaseHTTPRequestHandler):
             }, 400)
         data = self._read_exact(rem)
         if len(data) < rem:
+            self.close_connection = True
             return self._json({
                 "ok": False, "code": "truncated",
                 "error": "上传不完整：声明 %d 字节，实际收到 %d 字节，请重新选择安装包再解析" % (rem, len(data)),
@@ -620,7 +693,8 @@ class Handler(BaseHTTPRequestHandler):
     # -- 静态与下载 ------------------------------------------------------
     def _serve_static(self, rel):
         rel = rel.replace("\\", "/").lstrip("/")
-        if ".." in rel.split("/"):
+        parts = [p for p in rel.split("/") if p]
+        if any(p == ".." or p.startswith(".") or p.startswith("_") for p in parts):
             return self._error("非法路径", 403)
         # 浏览器会把路径里的 .. 规范化成 /server.py 才发过来，
         # 那不一定还在静态目录里——必须用 realpath 再确认一次。
@@ -652,13 +726,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def _serve_download(self):
         qs = parse_qs(urlparse(self.path).query)
-        target = unquote((qs.get("path") or [""])[0]).strip()
+        target = ((qs.get("path") or [""])[0]).strip()
         if not target:
             return self._error("缺少 path 参数", 400)
         real = os.path.realpath(target)
         out_real = os.path.realpath(OUT_DIR)
-        if not (real == out_real or real.startswith(out_real + os.sep)):
+        if not real.startswith(out_real + os.sep):
             return self._error("只允许下载导出目录内的文件", 403)
+        if os.path.splitext(real)[1].lower() not in (".docx", ".xlsx"):
+            return self._error("只允许下载 .docx / .xlsx 报告文件", 403)
         if not os.path.isfile(real):
             return self._error("文件不存在：" + real, 404)
         with open(real, "rb") as f:
@@ -679,7 +755,14 @@ OUT_DIR = DEFAULT_OUT
 
 def _pick_port(preferred):
     """端口被占用时向后找空闲端口，而不是让用户去改命令行参数。"""
-    for port in range(preferred, preferred + 20):
+    if not isinstance(preferred, int) or isinstance(preferred, bool) or not (1 <= preferred <= 65535):
+        raise SystemExit("端口号必须在 1-65535 之间：%s" % (preferred,))
+    end_port = min(65535, preferred + 19)
+    for port in range(preferred, end_port + 1):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.settimeout(0.05)
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                continue
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
@@ -687,7 +770,7 @@ def _pick_port(preferred):
                 return port
             except OSError:
                 continue
-    raise SystemExit("8080-8099 全部被占用，请用 --port 指定其他端口")
+    raise SystemExit("%d-%d 全部被占用，请用 --port 指定其他端口" % (preferred, end_port))
 
 
 def main(argv=None):

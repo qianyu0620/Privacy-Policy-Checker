@@ -119,11 +119,18 @@ class Policy:
                 spans = []
                 for sec in self.sections:
                     body = sec.text.strip()
-                    anchor = (sec.heading or "").strip() or (body.splitlines()[0].strip() if body else "")
+                    hd = (sec.heading or "").strip()
+                    first_line = body.splitlines()[0].strip() if body else ""
+                    anchor = (hd + "\n" + first_line) if (hd and first_line) else (hd or first_line)
                     sec_start = text.find(anchor, search_pos) if anchor else -1
+                    if sec_start < 0 and hd:
+                        sec_start = text.find(hd, search_pos)
+                    if sec_start < 0 and first_line:
+                        sec_start = text.find(first_line, search_pos)
                     if sec_start >= 0:
                         spans.append((sec_start, sec))
-                        search_pos = sec_start + len(anchor)
+                        step = max(len(anchor), len(body))
+                        search_pos = sec_start + max(1, step)
                 for idx_s, (s_start, sec) in enumerate(spans):
                     s_end = spans[idx_s + 1][0] if idx_s + 1 < len(spans) else len(text)
                     if s_start <= lo < s_end:
@@ -132,13 +139,43 @@ class Policy:
                 if matched_sec is not None:
                     body = matched_sec.text.strip()
                     if len(body) <= max_chars and matched_sec.heading in self.headings:
-                        quote = body if body.startswith(matched_sec.heading) else matched_sec.heading + "\n" + body
+                        cand = body if body.startswith(matched_sec.heading) else matched_sec.heading + "\n" + body
+                        if len(cand) <= max_chars and needle in _norm(cand):
+                            quote = cand
                 else:
                     for sec in self.sections:
                         body = sec.text.strip()
                         if paragraph in body and len(body) <= max_chars and sec.heading in self.headings:
-                            quote = body if body.startswith(sec.heading) else sec.heading + "\n" + body
-                            break
+                            cand = body if body.startswith(sec.heading) else sec.heading + "\n" + body
+                            if len(cand) <= max_chars and needle in _norm(cand):
+                                quote = cand
+                                break
+            hard_cap = max(int(max_chars or 1200), 240)
+            if quote and len(quote) > hard_cap:
+                hit_lo, hit_hi = self._offsets[pos], self._offsets[pos + len(needle) - 1] + 1
+                win_budget = max(16, hard_cap - 2)
+                if len(paragraph) <= hard_cap:
+                    quote = paragraph
+                else:
+                    center = (hit_lo + hit_hi) // 2
+                    w_lo = max(lo, center - win_budget // 2)
+                    w_hi = min(hi if hi >= 0 else len(text), w_lo + win_budget)
+                    if w_hi - w_lo < win_budget:
+                        w_lo = max(lo, w_hi - win_budget)
+                    # 尽量吸附到句界
+                    if w_lo > lo:
+                        p_end = max((text.rfind(sep, w_lo, min(hit_lo, w_lo + 120)) for sep in ("。", "；", "！", "？")), default=-1)
+                        if p_end >= w_lo:
+                            w_lo = p_end + 1
+                    p_end_lim = hi if hi >= 0 else len(text)
+                    if w_hi < p_end_lim:
+                        s_end = max((text.rfind(sep, max(hit_hi, w_hi - 120), w_hi) for sep in ("。", "；", "！", "？")), default=-1)
+                        if s_end >= hit_hi:
+                            w_hi = s_end + 1
+                    body_win = text[w_lo:w_hi].strip()
+                    prefix = "…" if w_lo > lo else ""
+                    suffix = "…" if w_hi < p_end_lim else ""
+                    quote = (prefix + body_win + suffix)[:hard_cap]
             if quote and quote not in found: found.append(quote)
             if len(found) >= max_items: break
         return found
@@ -166,9 +203,10 @@ class Policy:
 
 
 def _fold(ch: str) -> str:
-    if ch.isspace() or ch in "\u200b\ufeff\u00ad":
+    if ch.isspace() or ch == "\u00ad" or unicodedata.category(ch) == "Cf":
         return ""
-    return unicodedata.normalize("NFKC", ch).casefold() if ord(ch) < 128 or ord(ch) >= 0xff00 else ch
+    s = unicodedata.normalize("NFKC", ch).casefold()
+    return "".join(c for c in s if not c.isspace() and c != "\u00ad" and unicodedata.category(c) != "Cf")
 
 
 def _norm(s: str) -> str:
@@ -270,27 +308,43 @@ def _extract_xml_hyperlinks(elem, rels, context: str, heading: str) -> List[Dict
             "source": "docx-hyperlink",
         })
 
-    for hl in elem.iter(hl_tag):
+    def _iter_active(node):
+        del_tags = {"{%s}del" % _W_NS, "{%s}moveFrom" % _W_NS, "{%s}delText" % _W_NS}
+        if node.tag in del_tags:
+            return
+        yield node
+        for ch in node:
+            yield from _iter_active(ch)
+
+    active_nodes = list(_iter_active(elem))
+
+    for hl in active_nodes:
+        if hl.tag != hl_tag:
+            continue
         rid = hl.get(rid_attr)
         if not rid or rid not in rels:
             continue
         rel = rels[rid]
         target = str(getattr(rel, "target_ref", "") or "").strip()
-        anchor = "".join((t.text or "") for t in hl.iter(t_tag)).strip()
+        anchor = "".join((t.text or "") for t in _iter_active(hl) if t.tag == t_tag).strip()
         _push(target, anchor)
 
-    for fs in elem.iter(fld_simple_tag):
+    for fs in active_nodes:
+        if fs.tag != fld_simple_tag:
+            continue
         instr = fs.get(instr_attr) or ""
         m = _FIELD_HYPERLINK_RE.search(instr)
         if not m:
             continue
-        anchor = "".join((t.text or "") for t in fs.iter(t_tag)).strip()
+        anchor = "".join((t.text or "") for t in _iter_active(fs) if t.tag == t_tag).strip()
         _push(m.group(1), anchor)
 
     # Word 复杂域（<w:fldChar begin / separate / end>）常把 HYPERLINK URL 拆到多个 <w:r> 的 instrText 里
     saw_fld_char = False
     stack: List[Dict] = []
-    for r_elem in elem.iter(r_tag):
+    for r_elem in active_nodes:
+        if r_elem.tag != r_tag:
+            continue
         fc = r_elem.find(fld_char_tag)
         if fc is not None:
             saw_fld_char = True
@@ -329,7 +383,9 @@ def _extract_xml_hyperlinks(elem, rels, context: str, heading: str) -> List[Dict
             _push(m.group(1), anchor_full)
 
     if not saw_fld_char:
-        for it in elem.iter(instr_text_tag):
+        for it in active_nodes:
+            if it.tag != instr_text_tag:
+                continue
             instr = it.text or ""
             for m in _FIELD_HYPERLINK_RE.finditer(instr):
                 _push(m.group(1), "")
@@ -457,7 +513,10 @@ def _is_heading_style(st_name: str) -> bool:
 
 def _read_docx_full(path: str):
     import docx
-    d = docx.Document(path)
+    try:
+        d = docx.Document(path)
+    except Exception as exc:
+        raise ValueError("无法解析 DOCX 文件：%s" % exc) from exc
     rels = getattr(d.part, "rels", {}) or {}
     style_map = {}
     try:
@@ -521,36 +580,43 @@ def _read_docx_full(path: str):
                 c_subtbls.append(blk)
         return c_lines, c_paras, c_subtbls
 
+    def _iter_tag_unwrapped(container, target_tag):
+        del_tag = "{%s}del" % _W_NS
+        move_from_tag = "{%s}moveFrom" % _W_NS
+        for ch in container:
+            if ch.tag in (del_tag, move_from_tag):
+                continue
+            if ch.tag == target_tag:
+                yield ch
+            elif ch.tag in _DOCX_WRAPPER_TAGS:
+                yield from _iter_tag_unwrapped(ch, target_tag)
+
     def _walk_table(tbl_elem, heading_now: str) -> None:
         seen_tbl_tc = set()
-        for tr_elem in tbl_elem.findall(tr_tag):
+        for tr_elem in _iter_tag_unwrapped(tbl_elem, tr_tag):
             seen_row_tc = set()
             unique_tcs = []
-            for tc_elem in tr_elem.findall(tc_tag):
-                tc_id = id(tc_elem)
-                if tc_id in seen_row_tc:
+            for tc_elem in _iter_tag_unwrapped(tr_elem, tc_tag):
+                # 直接存元素对象本身，防止 lxml 临时代理对象被 GC 回收后 id() 复用导致漏行/丢链接
+                if tc_elem in seen_row_tc:
                     continue
-                seen_row_tc.add(tc_id)
+                seen_row_tc.add(tc_elem)
                 unique_tcs.append(tc_elem)
             cells: List[str] = []
             cell_payloads = []
             for tc_elem in unique_tcs:
                 c_lines, c_paras, c_subtbls = _cell_lines_and_subtables(tc_elem)
-                c_text = "\n".join(c_lines).strip()
+                c_text = "；".join(c_lines).strip()
                 if c_text and not _cell_is_vmerge_cont(tc_elem):
                     cells.append(c_text)
                 cell_payloads.append((tc_elem, c_text, c_paras, c_subtbls))
             row_text = " | ".join(cells)
             if cells:
-                for ln in row_text.split("\n"):
-                    ln_s = ln.strip()
-                    if ln_s:
-                        parts.append(ln_s)
+                parts.append(row_text)
             for tc_elem, _, c_paras, c_subtbls in cell_payloads:
-                tc_id = id(tc_elem)
-                if tc_id in seen_tbl_tc:
+                if tc_elem in seen_tbl_tc:
                     continue
-                seen_tbl_tc.add(tc_id)
+                seen_tbl_tc.add(tc_elem)
                 if cells:
                     for p_el in c_paras:
                         hyperlinks.extend(_extract_xml_hyperlinks(p_el, rels, row_text, heading_now))
@@ -644,7 +710,9 @@ def _read_pdf_with_links(path: str):
     # 最后兜底：pdftotext
     import subprocess
     try:
-        return subprocess.check_output(["pdftotext", "-layout", path, "-"], text=True), []
+        return subprocess.check_output(
+            ["pdftotext", "-layout", "--", path, "-"], text=True, timeout=30
+        ), []
     except Exception:
         raise RuntimeError("无法解析 PDF，请安装 pypdf 或将政策另存为 docx")
 

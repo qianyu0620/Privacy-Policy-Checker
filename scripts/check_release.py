@@ -53,11 +53,32 @@ FORBIDDEN = (
 
 # 发布包必须包含的关键模块与资源，防止 package.json 的 files 白名单漏配。
 REQUIRED_ENTRIES = (
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
     "privacy_compliance/",
     "beta_package_analysis/",
+    "webui/server.py",
+    "webui/static/index.html",
     "webui/static/app.js",
     "webui/static/chrome.js",
     "webui/static/style.css",
+    "scripts/privacy_cli.py",
+    "data/artifact/sdk_fingerprints.json",
+    "data/items_app.json",
+    "data/items_gzghao.json",
+    "data/items_harmony.json",
+    "data/items_ios.json",
+    "data/items_miniapp.json",
+    "data/items_weixin.json",
+    "data/items_zhifubao.json",
+    "data/rules/overlay_app.json",
+    "data/rules/overlay_gzghao.json",
+    "data/rules/overlay_harmony.json",
+    "data/rules/overlay_ios.json",
+    "data/rules/overlay_miniapp.json",
+    "data/rules/overlay_weixin.json",
+    "data/rules/overlay_zhifubao.json",
     "PRIVACY.md",
     "templates/",
 )
@@ -110,16 +131,16 @@ def _scan_history(root):
 
     每个 blob 只读一次（按 oid 去重），Office 文件照样解到内存里看 XML。
     """
-    oid2path = {}
+    oid2paths = {}
     for line in _git(root, "rev-list", "--all", "--objects").decode().splitlines():
         parts = line.split(" ", 1)
         if len(parts) == 2 and parts[1]:
-            oid2path.setdefault(parts[0], parts[1])
-    if not oid2path:
+            oid2paths.setdefault(parts[0], set()).add(parts[1])
+    if not oid2paths:
         return []
     chk = subprocess.run(
         ["git", "-C", root, "cat-file", "--batch-check"],
-        input="\n".join(oid2path).encode(), capture_output=True, check=True,
+        input="\n".join(oid2paths).encode(), capture_output=True, check=True,
     ).stdout.decode()
     blobs = []
     for line in chk.splitlines():
@@ -141,29 +162,30 @@ def _scan_history(root):
         pos = nl + 1
         data = buf[pos:pos + size]
         pos += size + 1
-        path = oid2path[oid]
-        if any(path == d or path.startswith(d + "/") for d in ss.SKIP_DIRS):
-            continue
-        if path in ss.EXEMPT_FILES:
-            continue
-        texts = []
-        if data[:2] == b"PK":
-            try:
-                with zipfile.ZipFile(io.BytesIO(data)) as zf:
-                    for member in zf.namelist():
-                        if member.endswith(".xml") or member.endswith(".rels"):
-                            texts.append(zf.read(member).decode("utf-8", "ignore"))
-            except Exception:
-                pass
-        elif os.path.splitext(path)[1].lower() in ss.TEXT_EXT:
-            texts.append(data.decode("utf-8", "ignore"))
-        for text in texts:
-            for pat in ss.PATTERNS:
-                if pat in text:
-                    found.setdefault((path, pat), set()).add(oid)
-            for rx, name in ss.SECRET_REGEXES:
-                if rx.search(text):
-                    found.setdefault((path, name), set()).add(oid)
+        for path in sorted(oid2paths[oid]):
+            if any(path == d or path.startswith(d + "/") for d in ss.SKIP_DIRS):
+                continue
+            if path in ss.EXEMPT_FILES:
+                continue
+            texts = []
+            if data[:2] == b"PK":
+                try:
+                    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                        for member in zf.namelist():
+                            if member.endswith(".xml") or member.endswith(".rels"):
+                                texts.append(ss.decode_text_bytes(zf.read(member)))
+                except Exception:
+                    pass
+            elif (os.path.splitext(path)[1].lower() in ss.TEXT_EXT
+                  or os.path.basename(path) in ss.TEXT_NAMES):
+                texts.append(ss.decode_text_bytes(data))
+            for text in texts:
+                for pat in ss.PATTERNS:
+                    if pat in text:
+                        found.setdefault((path, pat), set()).add(oid)
+                for rx, name in ss.SECRET_REGEXES:
+                    if rx.search(text):
+                        found.setdefault((path, name), set()).add(oid)
 
     out = []
     for (path, pat), oids in sorted(found.items()):
@@ -180,10 +202,26 @@ def _scan_history(root):
 
 
 def main(argv):
-    if "--dir" in argv:
-        root = os.path.abspath(argv[argv.index("--dir") + 1])
-    else:
-        root = ROOT
+    root = ROOT
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--dir":
+            if i + 1 >= len(argv) or not argv[i + 1]:
+                print("用法错误：--dir 后必须提供目录路径", file=sys.stderr)
+                return 2
+            root = os.path.abspath(argv[i + 1])
+            i += 2
+            continue
+        if arg.startswith("--dir="):
+            val = arg[len("--dir="):]
+            if not val:
+                print("用法错误：--dir= 后必须提供目录路径", file=sys.stderr)
+                return 2
+            root = os.path.abspath(val)
+            i += 1
+            continue
+        i += 1
     py = sys.executable
     failures = []
     warnings = []
@@ -212,7 +250,14 @@ def main(argv):
             pkgs = json.loads(out)
             pkgs = pkgs if isinstance(pkgs, list) else [pkgs]
             names = [f["path"] for p in pkgs for f in p.get("files", [])]
-            bad = sorted({n for n in names if any(n.startswith(x) for x in FORBIDDEN)})
+            bad = sorted({
+                n for n in names
+                if any(n.startswith(x) for x in FORBIDDEN)
+                or "__pycache__/" in n
+                or "__tests__/" in n
+                or n.startswith("scripts/test_")
+                or n.endswith((".pyc", ".pyo", ".DS_Store"))
+            })
             missing = [
                 req for req in REQUIRED_ENTRIES
                 if not any(n == req or n.startswith(req) for n in names)
@@ -243,15 +288,21 @@ def main(argv):
                     except TypeError:  # Python <3.11.4 / 3.12 才有 filter 参数
                         tf.extractall(dest)
                 pkg_root = os.path.join(dest, "package")
-                rc = subprocess.call([py, os.path.join(root, "scripts", "scan_sensitive.py"), pkg_root])
+                rc = subprocess.call([
+                    py, os.path.join(root, "scripts", "scan_sensitive.py"),
+                    "--include-bytecode", pkg_root,
+                ])
                 if rc:
                     failures.append("发布物里有敏感串")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    _step("[4/5] HEAD 树（会被提交的内容）")
+    _step("[4/5] HEAD 树与工作树（会被提交的内容）")
+    rc_wt = subprocess.call([py, os.path.join(root, "scripts", "scan_sensitive.py"), root])
+    if rc_wt:
+        failures.append("工作树里有敏感串")
     if not _is_git(root):
-        print("  [SKIP] 不是 git 仓库，无法校验会被提交的那棵树")
+        print("  [SKIP] 不是 git 仓库，无法校验 HEAD 树")
         warnings.append("未校验 HEAD 树（非 git 仓库）")
     else:
         rc = _scan_head_tree(root, py)

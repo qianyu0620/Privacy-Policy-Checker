@@ -833,7 +833,8 @@
       "vendor": "华为",
       "category": "推送通知",
       "platforms": [
-        "android"
+        "android",
+        "ios"
       ],
       "packages": [
         "com.huawei.hms",
@@ -1598,7 +1599,10 @@
         "com.amap.api.location.AMapLocationClient",
         "com.amap.api.maps.MapView"
       ],
-      "assets": [],
+      "assets": [
+        "amap-wx.js",
+        "amap-wx.130.js"
+      ],
       "so": [
         "libAMapSDK_MAP_v10.so",
         "libgdinamapv4sdk752.so"
@@ -1648,7 +1652,10 @@
         "com.baidu.location.LocationClient",
         "com.baidu.mapapi.map.MapView"
       ],
-      "assets": [],
+      "assets": [
+        "bmap-wx.js",
+        "bmap-wx.min.js"
+      ],
       "so": [
         "libBaiduMapSDK_base_v7_5_2.so",
         "liblocSDK8a.so"
@@ -4329,12 +4336,11 @@
         "com.cmcc"
       ],
       "classes": [
-        "android.permission.READ_PHONE_STATE",
-        "android.permission.ACCESS_NETWORK_STATE"
+        "com.cmcc.sso.sdk.auth.AuthnHelper",
+        "com.mobile.auth.gatewayauth.PhoneNumberAuthHelper"
       ],
       "assets": [
-        "本机号码认证",
-        "中国移动生态唤起"
+        "UmcConfig.xml"
       ],
       "so": [],
       "collects": [
@@ -4342,7 +4348,10 @@
         "SIM 卡与运营商信息",
         "设备信息"
       ],
-      "permissions": [],
+      "permissions": [
+        "android.permission.READ_PHONE_STATE",
+        "android.permission.ACCESS_NETWORK_STATE"
+      ],
       "purposes": [],
       "sdkType": "第三方SDK",
       "notes": "com.cmcc 是中国移动的通用命名空间，既包含一键登录/认证组件，也可能是中国移动自家 App 的包名（如营业厅、和彩云）。命中后必须结合类名与 so 判断是 SDK 还是仅做 App 唤起，否则易误报。",
@@ -4427,8 +4436,7 @@
       ],
       "packages": [],
       "classes": [
-        "sensors",
-        "sa"
+        "SensorsData"
       ],
       "assets": [
         "sensorsdata.min.js",
@@ -4523,7 +4531,7 @@
       ],
       "sdkType": "第三方SDK",
       "notes": "字节系数据洞察 SDK，银行/证券类 App 常用于行为埋点；初始化时机需实测。",
-      "confidence": "high",
+      "confidence": 0.85,
       "frameworks": [
         "VolcEngineAppLog",
         "AppLog",
@@ -4565,7 +4573,7 @@
       ],
       "sdkType": "第三方SDK",
       "notes": "平台型 SDK，内含分析/推送/热修复等多个子组件；披露时应按实际接入组件逐项列明，不能只写“mPaaS”。",
-      "confidence": "high",
+      "confidence": 0.85,
       "frameworks": [
         "MPaaS",
         "AlipaySDK",
@@ -4576,7 +4584,7 @@
       "id": "topon",
       "name": "TopOn 聚合广告",
       "vendor": "广州塔酷信息科技",
-      "category": "广告",
+      "category": "广告营销",
       "platforms": [
         "android",
         "ios"
@@ -4606,7 +4614,7 @@
       ],
       "sdkType": "第三方SDK",
       "notes": "聚合平台会再下发多家广告源 SDK，披露清单应覆盖实际加载的广告源。",
-      "confidence": "high",
+      "confidence": 0.85,
       "frameworks": [
         "AnyThinkSDK",
         "ATSDK"
@@ -4616,7 +4624,7 @@
       "id": "tradplus",
       "name": "TradPlus 聚合广告",
       "vendor": "上海创之盟信息科技",
-      "category": "广告",
+      "category": "广告营销",
       "platforms": [
         "android",
         "ios"
@@ -4643,7 +4651,7 @@
       ],
       "sdkType": "第三方SDK",
       "notes": "同 TopOn，需核对实际下发的广告源。",
-      "confidence": "medium",
+      "confidence": 0.7,
       "frameworks": [
         "TradPlus",
         "TradPlusAds"
@@ -4653,7 +4661,7 @@
       "id": "inmobi",
       "name": "InMobi 广告",
       "vendor": "InMobi Pte Ltd",
-      "category": "广告",
+      "category": "广告营销",
       "platforms": [
         "android",
         "ios"
@@ -4681,7 +4689,7 @@
       ],
       "sdkType": "第三方SDK",
       "notes": "境外广告 SDK，若涉及出境需单独评估。",
-      "confidence": "high",
+      "confidence": 0.85,
       "frameworks": [
         "InMobiSDK"
       ]

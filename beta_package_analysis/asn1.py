@@ -94,11 +94,18 @@ def oid_str(content: bytes) -> str:
     x = min(first // 40, 2)
     parts = [str(x), str(first - 40 * x)]
     val = 0
+    cont_len = 0
     for b in content[1:]:
+        cont_len += 1
+        if cont_len > 16:
+            raise DerError("OID subidentifier too long")
         val = (val << 7) | (b & 0x7F)
         if not b & 0x80:
             parts.append(str(val))
             val = 0
+            cont_len = 0
+    if cont_len != 0:
+        raise DerError("OID truncated subidentifier")
     return ".".join(parts)
 
 
@@ -159,12 +166,16 @@ def _time_str(tag: int, content: bytes) -> str:
     """Time → 'YYYY-MM-DD HH:MM:SSZ'。"""
     s = content.decode("ascii", "replace")
     if tag == 0x17 and len(s) >= 12:          # UTCTime：YYMMDDHHMMSSZ
+        if not s[:12].isdigit():
+            raise DerError("invalid UTCTime: %r" % s[:20])
         yy = int(s[0:2])
         # RFC 5280：00-49 归 20xx，50-99 归 19xx
         year = 2000 + yy if yy < 50 else 1900 + yy
         return "%04d-%s-%s %s:%s:%sZ" % (year, s[2:4], s[4:6],
                                          s[6:8], s[8:10], s[10:12])
     if tag == 0x18 and len(s) >= 14:          # GeneralizedTime：YYYYMMDDHHMMSSZ
+        if not s[:14].isdigit():
+            raise DerError("invalid GeneralizedTime: %r" % s[:20])
         return "%s-%s-%s %s:%s:%sZ" % (s[0:4], s[4:6], s[6:8],
                                        s[8:10], s[10:12], s[12:14])
     return s
@@ -217,9 +228,12 @@ def _key_info(buf: bytes, node: Tlv) -> Tuple[str, int]:
             bits = int.from_bytes(raw[mod.cstart:mod.cend], "big").bit_length()
         except (DerError, IndexError):
             bits = 0
-    elif name == "EC" and len(alg) >= 2:
-        # 曲线 OID 放在算法参数的 OBJECT IDENTIFIER 里
-        bits = _OID_CURVE.get(oid_str(buf[alg[1].cstart:alg[1].cend]), 0)
+    elif name == "EC" and len(alg) >= 2 and alg[1].tag == 0x06:
+        # 曲线 OID 放在算法参数的 OBJECT IDENTIFIER 里；显式曲线参数为 SEQUENCE，跳过即可
+        try:
+            bits = _OID_CURVE.get(oid_str(buf[alg[1].cstart:alg[1].cend]), 0)
+        except DerError:
+            bits = 0
     return name, bits
 
 

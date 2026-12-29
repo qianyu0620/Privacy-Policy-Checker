@@ -10,11 +10,12 @@
 from __future__ import annotations
 
 import io
+import warnings
 import zipfile
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from .limits import check_entries, check_entry_size, check_size
+from .limits import ZIP_ERRORS, check_entries, check_entry_size, check_size, read_zip_member
 from .safety import safe_name
 
 # wxapkg 首字节固定 0xBE（单字节），不是 4 字节魔数。
@@ -25,7 +26,11 @@ _MAX_DEX_ENTRY = 80 * 1024 * 1024
 
 
 def _looks_like_wxapkg(data: bytes) -> bool:
-    return bool(data) and data[0] == WXAPKG_FIRST_BYTE
+    if not data:
+        return False
+    if data[0] == WXAPKG_FIRST_BYTE:
+        return True
+    return len(data) >= 18 and data[4] == WXAPKG_FIRST_BYTE and data[17] == 0xED
 
 
 def _looks_like_zip(data: bytes) -> bool:
@@ -36,7 +41,7 @@ def _looks_like_apk(zf: zipfile.ZipFile) -> bool:
     """有 AndroidManifest.xml 才是 APK；普通 zip 不算，免得把压缩包当安装包解析。"""
     try:
         names = set(zf.namelist())
-    except (zipfile.BadZipFile, OSError):
+    except ZIP_ERRORS:
         return False
     return "AndroidManifest.xml" in names
 
@@ -47,7 +52,7 @@ def _looks_like_ipa(zf: zipfile.ZipFile) -> bool:
         for n in zf.namelist():
             if n.startswith("Payload/") and n.endswith(".app/Info.plist"):
                 return True
-    except (zipfile.BadZipFile, OSError):
+    except ZIP_ERRORS:
         return False
     return False
 
@@ -87,8 +92,10 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
         "signature": None,
     }
     try:
-        zf = zipfile.ZipFile(io.BytesIO(data))
-    except zipfile.BadZipFile as exc:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            zf = zipfile.ZipFile(io.BytesIO(data))
+    except ZIP_ERRORS as exc:
         out["error"] = "not a valid zip: %s" % exc
         return out
 
@@ -115,7 +122,7 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
                     check_entry_size(i.file_size)
                     from .axml import parse_manifest_safe
                     # 这个函数按契约返回 (Manifest|None, error_msg)，不是抛异常
-                    manifest, err = parse_manifest_safe(zf.read(i))
+                    manifest, err = parse_manifest_safe(read_zip_member(zf, i))
                     if manifest is None:
                         out["manifestError"] = err or "AndroidManifest.xml 解析失败"
                     else:
@@ -192,15 +199,17 @@ def parse_bytes(data: bytes, name: str = "artifact") -> Dict[str, Any]:
 
     if _looks_like_zip(data):
         try:
-            with zipfile.ZipFile(io.BytesIO(data)) as zf:
-                if _looks_like_ipa(zf):
-                    from .ipa import parse_ipa
-                    return parse_ipa(data, name)
-                if _looks_like_apk(zf):
-                    result = _parse_apk(data)
-                    result["name"] = name
-                    return result
-        except (zipfile.BadZipFile, OSError):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                    if _looks_like_ipa(zf):
+                        from .ipa import parse_ipa
+                        return parse_ipa(data, name)
+                    if _looks_like_apk(zf):
+                        result = _parse_apk(data)
+                        result["name"] = name
+                        return result
+        except ZIP_ERRORS:
             pass
         # 是 zip 但不是安装包：如实说明，不猜
         return {"format": "zip", "size": len(data), "name": name,

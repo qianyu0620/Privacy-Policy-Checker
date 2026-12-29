@@ -18,6 +18,7 @@
 - **自动清理**：只保留最近 `MAX_PROJECTS` 个，超出按 `updatedAt` 淘汰。
 """
 import json
+import math
 import os
 import re
 import threading
@@ -47,13 +48,30 @@ def _ensure_dir():
 
 
 def _path(pid: str) -> str:
-    if not _ID_RE.match(pid or ""):
+    if not isinstance(pid, str) or not _ID_RE.match(pid.strip()):
         raise ValueError("非法项目 id")
-    return os.path.join(DIR, pid + ".json")
+    return os.path.join(DIR, pid.strip() + ".json")
 
 
 def new_id() -> str:
     return uuid.uuid4().hex[:12]
+
+
+def _catalog_group(plat) -> str:
+    p = str(plat or "").strip().lower()
+    if p in ("app", "android"):
+        return "app"
+    return p
+
+
+def _finite_ts(val) -> float:
+    if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+        return float(val)
+    return 0.0
+
+
+def _opt_str_field(val) -> str:
+    return val if isinstance(val, str) else ""
 
 
 def _write_atomic(path: str, payload: str):
@@ -76,10 +94,25 @@ def save(project: Dict) -> Dict:
     """整存一个项目，返回补好 id/时间戳的副本。"""
     with _STORE_LOCK:
         _ensure_dir()
+        if not isinstance(project, dict):
+            raise ValueError("项目数据必须是对象")
         rec = {k: project.get(k) for k in FIELDS if k in project}
+        ov_raw = rec.get("overrides")
+        if ov_raw is not None and not isinstance(ov_raw, dict):
+            raise ValueError("overrides 必须是对象")
+        if isinstance(ov_raw, dict):
+            for ok, ov in ov_raw.items():
+                if ov is not None and not isinstance(ov, dict):
+                    raise ValueError("overrides 条目 %s 必须是对象" % ok)
         from .images import validate_images
-        validate_images(list((rec.get('overrides') or {}).values()))
-        pid = rec.get("id") or new_id()
+        validate_images(list((ov_raw or {}).values()))
+        raw_id = rec.get("id")
+        if raw_id is None or (isinstance(raw_id, str) and not raw_id.strip()):
+            pid = new_id()
+        elif isinstance(raw_id, str):
+            pid = raw_id.strip()
+        else:
+            raise ValueError("非法项目 id")
         if not _ID_RE.match(pid):
             raise ValueError("非法项目 id")
         rec["id"] = pid
@@ -94,13 +127,19 @@ def save(project: Dict) -> Dict:
 def patch(pid: str, changes: Dict) -> Dict:
     """局部更新（自动保存走这条，前端每次只发改动的字段）。"""
     with _STORE_LOCK:
+        if not isinstance(pid, str):
+            raise ValueError("非法项目 id")
+        pid = pid.strip()
         rec = load(pid)
         if rec is None:
             rec = {"id": pid}
             rec["createdAt"] = _now()
-        changes = changes or {}
+        changes = changes if isinstance(changes, dict) else {}
+        new_plat = changes.get("platform")
         plat_changed = bool(
-            "platform" in changes and rec.get("platform") and changes["platform"] != rec.get("platform")
+            isinstance(new_plat, str) and new_plat.strip()
+            and rec.get("platform")
+            and _catalog_group(new_plat) != _catalog_group(rec.get("platform"))
         )
         replace_overrides = bool(changes.get("replaceOverrides"))
         if plat_changed and "overrides" not in changes:
@@ -108,14 +147,16 @@ def patch(pid: str, changes: Dict) -> Dict:
         for k, v in changes.items():
             if k not in FIELDS or k in ("id", "createdAt"):
                 continue
-            # overrides：切换平台 / 传空对象 / 显式 replaceOverrides 时整表替换，防止旧平台覆盖项僵尸复活；
-            # 同平台下的局部更新仍按编号合并。
             if k == "overrides" and isinstance(v, dict):
                 if plat_changed or len(v) == 0 or replace_overrides:
-                    rec[k] = dict(v)
+                    rec[k] = {ok: ov for ok, ov in v.items() if ov is not None}
                 else:
                     merged = dict(rec.get("overrides") or {})
-                    merged.update(v)
+                    for ok, ov in v.items():
+                        if ov is None:
+                            merged.pop(ok, None)
+                        else:
+                            merged[ok] = ov
                     rec[k] = merged
             else:
                 rec[k] = v
@@ -131,7 +172,8 @@ def load(pid: str) -> Optional[Dict]:
         return None
     try:
         with open(p, encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
     except Exception:
         return None
 
@@ -160,28 +202,32 @@ def list_projects(limit: int = 100) -> List[Dict]:
                 rec = json.load(f)
         except Exception:
             continue
-        st = rec.get("stats") or {}
+        if not isinstance(rec, dict):
+            continue
+        st = rec.get("stats") if isinstance(rec.get("stats"), dict) else {}
+        ov = rec.get("overrides") if isinstance(rec.get("overrides"), dict) else {}
+        pt = rec.get("policyText")
         out.append({
-            "id": rec.get("id"),
-            "name": rec.get("name") or "",
-            "platform": rec.get("platform") or "",
-            "standard": rec.get("standard") or "strict",
-            "productName": rec.get("productName") or "",
-            "policyName": rec.get("policyName") or "",
-            "policyChars": len(rec.get("policyText") or ""),
-            "overrides": len(rec.get("overrides") or {}),
+            "id": rec.get("id") if isinstance(rec.get("id"), str) else "",
+            "name": _opt_str_field(rec.get("name")),
+            "platform": _opt_str_field(rec.get("platform")),
+            "standard": _opt_str_field(rec.get("standard")) or "strict",
+            "productName": _opt_str_field(rec.get("productName")),
+            "policyName": _opt_str_field(rec.get("policyName")),
+            "policyChars": len(pt) if isinstance(pt, str) else 0,
+            "overrides": len(ov),
             "stats": {k: st.get(k) for k in ("total", "conform", "nonconform", "pending", "na", "issue", "suggest")},
             "exported": bool(rec.get("exported")),
             "aiUsed": bool(rec.get("aiUsed")),
-            "createdAt": rec.get("createdAt") or 0,
-            "updatedAt": rec.get("updatedAt") or 0,
+            "createdAt": _finite_ts(rec.get("createdAt")),
+            "updatedAt": _finite_ts(rec.get("updatedAt")),
         })
-    out.sort(key=lambda r: r["updatedAt"], reverse=True)
+    out.sort(key=lambda r: _finite_ts(r.get("updatedAt")), reverse=True)
     return out[:limit]
 
 
 def _prune():
-    """超出上限时按 updatedAt 淘汰最旧的。"""
+    """超出上限时按 updatedAt 淘汰最旧的（损坏文件优先淘汰）。"""
     with _STORE_LOCK:
         files = [fn for fn in os.listdir(DIR) if fn.endswith(".json")]
         if len(files) <= MAX_PROJECTS:
@@ -189,11 +235,18 @@ def _prune():
         scored = []
         for fn in files:
             p = os.path.join(DIR, fn)
+            ts = -1
             try:
-                scored.append((os.path.getmtime(p), p))
-            except OSError:
-                pass
-        scored.sort()
+                with open(p, encoding="utf-8") as f:
+                    rec = json.load(f)
+                if isinstance(rec, dict) and isinstance(rec.get("updatedAt"), (int, float)) and not isinstance(rec.get("updatedAt"), bool) and math.isfinite(rec.get("updatedAt")):
+                    ts = rec["updatedAt"]
+                elif isinstance(rec, dict):
+                    ts = os.path.getmtime(p)
+            except Exception:
+                ts = -1
+            scored.append((ts, p))
+        scored.sort(key=lambda x: x[0])
         for _mt, p in scored[: max(0, len(scored) - MAX_PROJECTS)]:
             try:
                 os.remove(p)

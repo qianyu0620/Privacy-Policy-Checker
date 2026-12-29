@@ -67,17 +67,21 @@ PLATFORM_TEMPLATES = {
 
 
 def template_paths(platform: str):
-    """返回 (docx 模板, xlsx 模板) 的绝对路径，缺失的按旧默认回退。"""
+    """返回 (docx 模板, xlsx 模板) 的绝对路径，显式设置的环境变量优先。"""
+    env_docx = os.environ.get("PRIVACY_TEMPLATE_DOCX", "").strip()
+    env_xlsx = os.environ.get("PRIVACY_TEMPLATE_XLSX", "").strip()
     names = PLATFORM_TEMPLATES.get(platform)
-    docx_p = TEMPLATE_DOCX
-    xlsx_p = TEMPLATE_XLSX
+    docx_p = env_docx or TEMPLATE_DOCX
+    xlsx_p = env_xlsx or TEMPLATE_XLSX
     if names:
-        cand = os.path.join(_TPL_DIR, names[0])
-        if os.path.exists(cand):
-            docx_p = cand
-        cand = os.path.join(_TPL_DIR, names[1])
-        if os.path.exists(cand):
-            xlsx_p = cand
+        if not env_docx:
+            cand = os.path.join(_TPL_DIR, names[0])
+            if os.path.exists(cand):
+                docx_p = cand
+        if not env_xlsx:
+            cand = os.path.join(_TPL_DIR, names[1])
+            if os.path.exists(cand):
+                xlsx_p = cand
     return docx_p, xlsx_p
 
 W = qn  # 简写
@@ -109,11 +113,14 @@ def _find_chapter(doc, kind: str) -> int:
     for i, el in enumerate(_body_children(doc)):
         if not _is_p(el):
             continue
+        st = _style_name(el, doc)
+        if not (st.lower().startswith("heading") or st.startswith("标题")):
+            continue
         t = Paragraph(el, doc).text.strip()
         if not t:
             continue
         for n in names:
-            if t == n or t.endswith("、" + n) or t.endswith(n):
+            if re.fullmatch(r"(?:[一二三四五六七八九十]+\s*[、.．]\s*)?" + re.escape(n), t):
                 return i
     return -1
 
@@ -139,7 +146,7 @@ PLATFORM_PROFILES = {
         "platform_word": "服务号",          # 用于 3.1 说明段措辞（2026-11 模板已是服务号口径）
         "app_type": "微信服务号",            # 汇总表 C 列
         "overview_suffix": "服务号",         # 概述条目结尾 "；服务号"
-        "cover_placeholders": ("XXX 服务号", "XXX 公众号"),  # 封面占位段（新/旧模板都认）
+        "cover_placeholders": ("XXX 服务号", "XXX 公众号", "XXX 生活号", "XXX支付宝生活号"),  # 封面占位段（新/旧模板都认）
         "info_heading": "2.1 服务号基本信息",
         "info_rows": [                       # (行标题, 占位符 key)
             ("服务号名称", "name"),
@@ -164,7 +171,7 @@ PLATFORM_PROFILES = {
         "platform_word": "生活号",
         "app_type": "支付宝生活号",
         "overview_suffix": "生活号",
-        "cover_placeholders": ("XXX 服务号", "XXX 公众号"),
+        "cover_placeholders": ("XXX 服务号", "XXX 公众号", "XXX 生活号", "XXX支付宝生活号"),
         "info_heading": "2.1 生活号基本信息",
         # 真实 zfb 报告 5.8.5 组标题写「支付宝生活号运营合规要求」，而模板写
         # 「微信{服务号|公众号}运营合规要求」——专指替换必须排在泛词替换之前。
@@ -238,7 +245,7 @@ PLATFORM_PROFILES = {
         "overview_product": "{name}",
         "xlsx_problem_type_suffix": "",
         "policies_extra": [],
-        "policies_drop": [],
+        "policies_drop": ["《App申请安卓系统权限机制分析与建议》（APP专项治理工作组）"],
     },
 
     # ---------------------------------------------------------------- 鸿蒙元服务
@@ -261,7 +268,7 @@ PLATFORM_PROFILES = {
         "overview_product": "{name}",
         "xlsx_problem_type_suffix": "",
         "policies_extra": [],
-        "policies_drop": [],
+        "policies_drop": ["《App申请安卓系统权限机制分析与建议》（APP专项治理工作组）"],
     },
 
     # ---------------------------------------------------------------- APP
@@ -342,7 +349,7 @@ PLATFORM_PROFILES = {
         "overview_product": "{name}",
         "xlsx_problem_type_suffix": "",
         "policies_extra": [],
-        "policies_drop": [],
+        "policies_drop": ["《App申请安卓系统权限机制分析与建议》（APP专项治理工作组）"],
     },
 }
 
@@ -409,7 +416,7 @@ def _para_text(el, doc):
     return Paragraph(el, doc).text
 
 
-_XML_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]")
+_XML_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff\ufffe\uffff]")
 
 
 def _xml_safe(val, allow_newline: bool = True) -> str:
@@ -564,9 +571,10 @@ class ReportBuilder:
         if not os.path.exists(self.template):
             raise FileNotFoundError("找不到报告模板：" + self.template)
 
-    def build(self, out_path: str, findings, rules_by_no: Dict, info: Dict,
+    def build(self, out_path: str, findings, rules_by_no: Dict, info: Optional[Dict] = None,
               product_name: str = "") -> str:
         """findings: List[Finding]（97 项）；rules_by_no: 编号→Rule；info: 2.1 表内容。"""
+        info = dict(info) if isinstance(info, dict) else {}
         shutil.copyfile(self.template, out_path)
         doc = docx.Document(out_path)
 
@@ -576,7 +584,7 @@ class ReportBuilder:
         self._build_overview(doc, findings, rules_by_no, name, p)
         self._build_info_table(doc, info, p)
         self._build_toc(doc, p)
-        self._build_range_section(doc, p, name)
+        self._build_range_section(doc, p, name, rules_by_no=rules_by_no)
         self._build_policies(doc, p)
         self._build_summary_table(doc, findings, rules_by_no)
         self._build_details(doc, findings, rules_by_no)
@@ -745,7 +753,7 @@ class ReportBuilder:
                 anchor.addprevious(upd)
 
     # -- 三、3.1 检测范围说明段 -----------------------------------------
-    def _build_range_section(self, doc, p, name):
+    def _build_range_section(self, doc, p, name, rules_by_no=None):
         idx = _find_para(doc, lambda par: par.text.strip().startswith("3.1"))
         if idx < 0:
             return
@@ -757,22 +765,52 @@ class ReportBuilder:
                 if par.text.strip().startswith("本次") and "合规评估将依据" in par.text:
                     t = par.text
                     w = p["platform_word"]
-                    # App 模板这句写的是「App/小程序/公众号」三合一泛称。
-                    # App 口径（Android / iOS / 历史 app）下报告只覆盖单一平台，
-                    # 留着「小程序/公众号」会让整改方以为还要查另一端 ——
-                    # 必须在下面的平台词替换**之前**收口，否则「公众号」先被换成
-                    # 「应用」，这串就再也匹配不上了。
                     if w == "应用":
                         t = (t.replace("App/小程序/公众号", "App")
                               .replace("App/小程序", "App")
                               .replace("小程序/公众号", "App"))
-                    # 模板源文可能是"公众号"（旧版）或已是"服务号"（2026-11 新版），
-                    # 两个词都归一到当前平台词。注意「小程序」只在
-                    # 微信/鸿蒙口径下才是平台词本身，App 口径下不能换。
                     if w not in ("小程序", "鸿蒙元服务"):
                         t = t.replace("公众号", w).replace("服务号", w)
                     _set_runs_text(el, doc, t)
                     break
+        # 同步 3.1 评估范围汇总表中的「评估层面」「评估项」与合计行
+        if rules_by_no and len(rules_by_no) >= 90:
+            sec_counts = {}
+            sec_groups = {}
+            for no in rules_by_no:
+                parts = str(no).split(".")
+                if len(parts) >= 2 and parts[0] == "5" and parts[1].isdigit():
+                    sec_no = parts[1]
+                    sec_counts[sec_no] = sec_counts.get(sec_no, 0) + 1
+                    if len(parts) >= 3:
+                        sec_groups.setdefault(sec_no, set()).add(".".join(parts[:3]))
+            if len(sec_counts) == 8:
+                for i in range(idx + 1, len(kids)):
+                    el = kids[i]
+                    if _is_p(el) and Paragraph(el, doc).text.strip().startswith("3.2"):
+                        break
+                    if not _is_tbl(el):
+                        continue
+                    tbl = Table(el, doc)
+                    if len(tbl.rows) < 10:
+                        continue
+                    hdr = [c.text.strip() for c in tbl.rows[0].cells]
+                    if "评估类" in hdr and "评估层面" in hdr and "评估项" in hdr:
+                        tot_g = 0
+                        tot_i = 0
+                        for row in tbl.rows[1:9]:
+                            sno = row.cells[0].text.strip()
+                            if sno in sec_counts:
+                                ng = len(sec_groups.get(sno, set()))
+                                ni = sec_counts[sno]
+                                _set_cell_text(row.cells[2], str(ng))
+                                _set_cell_text(row.cells[3], str(ni))
+                                tot_g += ng
+                                tot_i += ni
+                        if tbl.rows[9].cells[1].text.strip() == "合计":
+                            _set_cell_text(tbl.rows[9].cells[2], str(tot_g))
+                            _set_cell_text(tbl.rows[9].cells[3], str(tot_i))
+                        break
 
     # -- 3.2 法规清单 ---------------------------------------------------
     def _build_policies(self, doc, p):
@@ -799,24 +837,34 @@ class ReportBuilder:
                 break
         if not entries:
             return
-        drop = set(p.get("policies_drop") or [])
+        _norm_pol = lambda s: re.sub(r'[\s"“”\'‘’（）()]+', '', s or '')
+        drop_norm = {_norm_pol(x) for x in (p.get("policies_drop") or [])}
         extra = p.get("policies_extra") or []
         # 删除需剔除的条目
         kept = []
+        kept_norm = set()
         for el in entries:
             t = Paragraph(el, doc).text.strip()
-            if t in drop:
+            nt = _norm_pol(t)
+            if nt in drop_norm:
                 el.getparent().remove(el)
             else:
                 kept.append(el)
-        # 追加平台专有条目（复制最后一条的格式）
+                if nt:
+                    kept_norm.add(nt)
+        # 追加平台专有条目（去重，复制最后一条的格式）
         last = kept[-1] if kept else entries[-1]
         prev = last
         for txt in extra:
+            nt = _norm_pol(txt)
+            if nt in kept_norm:
+                continue
             new = copy.deepcopy(last)
             _set_runs_text(new, doc, txt)
             prev.addnext(new)
             prev = new
+            if nt:
+                kept_norm.add(nt)
 
     # -- 检测结果汇总表 --------------------------------------------------
     def _build_summary_table(self, doc, findings, rules_by_no):
@@ -912,7 +960,18 @@ class ReportBuilder:
         if len(items) != len(findings):
             raise RuntimeError("模板检测项 %d 个，结果 %d 个，不匹配" % (len(items), len(findings)))
 
-        for (p_el, tbl_el), f in zip(items, findings):
+        findings_by_no = {f.no: f for f in findings}
+        matched_nos = set()
+        for p_el, tbl_el in items:
+            orig = Paragraph(p_el, doc).text
+            m = re.match(r"^\s*(5(?:\.\d+)+)", orig)
+            tpl_no = m.group(1) if m else ""
+            f = findings_by_no.get(tpl_no)
+            if f is None:
+                raise RuntimeError("模板检测项编号 %r 在结果集中不存在" % (tpl_no or orig[:20],))
+            if tpl_no in matched_nos:
+                raise RuntimeError("模板存在重复检测项编号：%s" % tpl_no)
+            matched_nos.add(tpl_no)
             rule = rules_by_no[f.no]
             self._set_item_heading(p_el, doc, rule, f)
             if tbl_el is None:
@@ -947,13 +1006,13 @@ class ReportBuilder:
         if len(rows) < 5:
             return
         sub = lambda s: _sub_platform(self.profile, s)
-        # 前 3 行用规则库文本（统一平台措辞），只做空格归一
+        # 前 2 行统一平台措辞；标准规范、测试过程、整改建议保留原文（避免误改规范名或用户录入内容）
         _set_cell_text(rows[0].cells[1], sub(_clean(rule.requirement)))
         _set_cell_text(rows[1].cells[1], sub(_clean(rule.classification)))
-        _set_cell_text(rows[2].cells[1], sub(_clean(rule.standard)))
-        _set_cell_text(rows[3].cells[1], sub((f.process or "").strip()))
+        _set_cell_text(rows[2].cells[1], _clean(rule.standard))
+        _set_cell_text(rows[3].cells[1], (f.process or "").strip())
         _append_images(rows[3].cells[1], getattr(f, "processImages", None))
-        _set_cell_text(rows[4].cells[1], sub((f.advice or "无").strip()))
+        _set_cell_text(rows[4].cells[1], (f.advice or "").strip() or "无")
         _append_images(rows[4].cells[1], getattr(f, "adviceImages", None))
 
 
@@ -965,10 +1024,39 @@ def _append_images(cell, images):
         from .images import decode_image
         from docx.shared import Inches
         p = cell.add_paragraph()
+        max_w = Inches(4.85)
+        max_h = Inches(7.2)
         for value in images:
             raw = decode_image(value)
+            pic_stream = io.BytesIO(raw)
+            width = max_w
+            height = None
+            try:
+                from PIL import Image
+                with Image.open(io.BytesIO(raw)) as im:
+                    iw, ih = im.size
+                    if iw > 0 and ih > 0:
+                        w_fit = max_w
+                        h_fit = max(1, int(w_fit * (ih / iw)))
+                        if h_fit > max_h:
+                            h_fit = max_h
+                            w_fit = max(1, int(h_fit * (iw / ih)))
+                        width = w_fit
+                        height = h_fit
+                    # 无 JFIF/Exif 头的 JPEG 或非 RGB JPEG（CMYK/L/RGBA）重编码为标准 RGB JFIF，
+                    # 防止 python-docx 解析头部时抛出 UnrecognizedImageError。
+                    if im.format == "JPEG" and (im.mode != "RGB" or ("jfif" not in im.info and "exif" not in im.info)):
+                        buf = io.BytesIO()
+                        im.convert("RGB").save(buf, format="JPEG", quality=92)
+                        buf.seek(0)
+                        pic_stream = buf
+            except ImportError:
+                pass
             run = p.add_run()
-            run.add_picture(io.BytesIO(raw), width=Inches(5.5))
+            if height is not None:
+                run.add_picture(pic_stream, width=width, height=height)
+            else:
+                run.add_picture(pic_stream, width=width)
     except Exception as exc:
         raise ValueError("插入图片失败") from exc
 

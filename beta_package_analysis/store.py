@@ -26,14 +26,17 @@ def _identifier(value):
 
 class JobStore:
     def __init__(self, db_path, *, enabled=False, ttl_seconds=86400,
-                 lease_seconds=60, clock=time.time):
+                 lease_seconds=60, max_jobs=None, clock=time.time):
         if enabled is not True:
             raise JobsDisabled('beta jobs disabled')
         if not all(math.isfinite(v) and v > 0 for v in (ttl_seconds, lease_seconds)):
             raise ValueError('TTL and lease must be finite positive seconds')
+        if max_jobs is not None and (type(max_jobs) is not int or max_jobs < 1):
+            raise ValueError('max_jobs must be a positive integer')
         self.path = Path(db_path).absolute()
         self.ttl_seconds = ttl_seconds
         self.lease_seconds = lease_seconds
+        self.max_jobs = max_jobs
         self.clock = clock
         self.path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         os.close(os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600))
@@ -97,6 +100,11 @@ class JobStore:
             raise ValueError('job metadata exceeds 1 MiB')
         job_id = uuid4().hex
         with self._transaction() as (db, now):
+            if self.max_jobs is not None:
+                self._reap(db, now)
+                active = db.execute("SELECT COUNT(*) FROM beta_jobs WHERE status IN ('queued','running')").fetchone()[0]
+                if active >= self.max_jobs:
+                    raise ValueError('job queue is full')
             db.execute('''INSERT INTO beta_jobs(id,status,project_id,platform,input_revision,
                        schema_version,created_at,updated_at,expires_at,payload)
                        VALUES(?,'queued',?,?,?,?,?,?,?,?)''', (job_id,project_id,platform,

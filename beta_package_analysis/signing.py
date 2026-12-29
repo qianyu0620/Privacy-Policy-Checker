@@ -23,6 +23,8 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from .asn1 import DerError, children, parse_certificate, read_tlv
+from .limits import ZIP_ERRORS, read_zip_member
+from .safety import safe_name
 
 # APK Signing Block 的魔数，位于块尾 16 字节
 _MAGIC = b"APK Sig Block 42"
@@ -48,7 +50,7 @@ def _read_signing_block(zf: zipfile.ZipFile) -> Optional[bytes]:
         # zipfile 把中央目录的起始偏移记在 start_dir 上；签名块就贴在它前面。
         # 不能顺序扫文件头——签名块在包尾部，且长度可达数 MB。
         eocd_off = getattr(zf, "start_dir", None)
-        if not eocd_off:
+        if not eocd_off or eocd_off < 32:
             return None
         # 魔数在中央目录起点前 16 字节
         zf.fp.seek(eocd_off - 16)
@@ -56,6 +58,8 @@ def _read_signing_block(zf: zipfile.ZipFile) -> Optional[bytes]:
             return None
         zf.fp.seek(eocd_off - 24)
         (blk_size,) = struct.unpack("<Q", zf.fp.read(8))
+        if blk_size < 24 or blk_size > 16 * 1024 * 1024:
+            return None
         start = eocd_off - blk_size - 8
         if start < 0:
             return None
@@ -138,13 +142,15 @@ def _certs_from_v1(zf: zipfile.ZipFile) -> List[bytes]:
     """从 META-INF 的 PKCS#7 签名文件里取证书。"""
     out: List[bytes] = []
     for name in zf.namelist():
+        if not safe_name(name):
+            continue
         if not name.startswith("META-INF/"):
             continue
         if not name.upper().endswith(_V1_SUFFIXES):
             continue
         try:
-            blob = zf.read(name)
-        except (KeyError, OSError, zipfile.BadZipFile):
+            blob = read_zip_member(zf, name, 8 * 1024 * 1024)
+        except (KeyError, *ZIP_ERRORS):
             continue
         out.extend(_certs_from_pkcs7(blob))
         if out:
@@ -249,7 +255,7 @@ def extract_signature(data: bytes) -> Dict[str, Any]:
     """从 APK 字节里提签名信息。任何一步失败都只记 error，不抛。"""
     try:
         zf = zipfile.ZipFile(_wrap(data))
-    except (zipfile.BadZipFile, OSError) as exc:
+    except ZIP_ERRORS as exc:
         out = _empty()
         out["error"] = "不是有效 zip：%s" % exc
         return out

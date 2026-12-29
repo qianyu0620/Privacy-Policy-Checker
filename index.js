@@ -12,6 +12,7 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { BlockList, isIP } from "node:net";
 import { existsSync, mkdirSync, readFileSync, realpathSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, resolve as resolvePath, basename, sep } from "node:path";
 import { homedir } from "node:os";
@@ -85,20 +86,27 @@ function detectPython() {
   return "python3";
 }
 
+let cachedPython = "";
+function getDetectedPython() {
+  if (!cachedPython) cachedPython = detectPython();
+  return cachedPython;
+}
+
 /** 默认工作目录与解释器。UI 上可改，改完存在浏览器本地。 */
 const DEFAULTS = {
   // 插件包与后端（privacy_compliance/ + scripts/）平级，默认工作目录就是包根。
   projectRoot: process.env.PRIVACY_ROOT || REPO_ROOT,
-  python: detectPython(),
+  python: "",
   outDir: "",
 };
 
 const JSON_HEADERS = {
   "content-type": "application/json; charset=utf-8",
   "cache-control": "no-store",
+  "x-content-type-options": "nosniff",
 };
 
-const BODY_LIMIT = 24 * 1024 * 1024; // 政策 docx 转 base64 后可能上 M，留足余量
+const BODY_LIMIT = 64 * 1024 * 1024; // 政策 docx 转 base64 后可能上 M，与本地 Web 版对齐
 
 // 安装包解析的三条线。
 // 为什么要有流式通路：169MB 的银行 APK，base64 后 226MB，走 JSON 意味着浏览器、
@@ -118,26 +126,24 @@ function writeJson(res, status, body, headers = {}) {
   res.end(payload);
 }
 
-function isIPv4Loopback(v4) {
-  const parts = v4.split(".");
-  return (
-    parts.length === 4 &&
-    parts[0] === "127" &&
-    parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255)
-  );
-}
+const LOOPBACK_BLOCKLIST = new BlockList();
+LOOPBACK_BLOCKLIST.addSubnet("127.0.0.0", 8, "ipv4");
+LOOPBACK_BLOCKLIST.addAddress("::1", "ipv6");
+LOOPBACK_BLOCKLIST.addSubnet("::ffff:127.0.0.0", 104, "ipv6");
 
 function isLoopbackAddress(address) {
-  if (address === undefined) return false;
-  const normalized = address.toLowerCase();
-  if (normalized === "::1") return true;
-  if (normalized.startsWith("::ffff:")) return isIPv4Loopback(normalized.slice(7));
-  return isIPv4Loopback(normalized);
+  if (!address) return false;
+  const clean = String(address).trim().replace(/^\[|\]$/g, "").split("%")[0].toLowerCase();
+  const family = isIP(clean);
+  if (family === 4) return LOOPBACK_BLOCKLIST.check(clean, "ipv4");
+  if (family === 6) return LOOPBACK_BLOCKLIST.check(clean, "ipv6");
+  return false;
 }
 
 function isLoopbackHostname(hostname) {
-  if (hostname === "localhost" || hostname === "[::1]") return true;
-  return isIPv4Loopback(hostname);
+  const clean = String(hostname || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (clean === "localhost") return true;
+  return isLoopbackAddress(clean);
 }
 
 /**
@@ -149,21 +155,29 @@ function isLoopbackHostname(hostname) {
  */
 function isLoopbackRequest(request) {
   if (!isLoopbackAddress(request.socket?.remoteAddress)) return false;
-  if (request.headers["cf-connecting-ip"] || request.headers["x-forwarded-for"]) return false;
+  if (request.headers["cf-connecting-ip"] || request.headers["x-forwarded-for"] || request.headers["forwarded"]) {
+    return false;
+  }
   const host = request.headers.host;
-  if (typeof host !== "string") return false;
+  if (typeof host !== "string" || !host.trim() || /[@/?#\\\s]/.test(host)) return false;
   let hostUrl;
   try {
-    hostUrl = new URL("http://" + host);
+    hostUrl = new URL("http://" + host.trim());
   } catch {
     return false;
   }
-  if (!isLoopbackHostname(hostUrl.hostname)) return false;
+  if (hostUrl.username || hostUrl.password || !isLoopbackHostname(hostUrl.hostname)) return false;
   if (request.headers["sec-fetch-site"] === "cross-site") return false;
   const origin = request.headers.origin;
   if (origin === undefined) return true;
+  if (typeof origin !== "string" || !origin.trim() || origin.trim().toLowerCase() === "null" || /[@\s]/.test(origin)) {
+    return false;
+  }
   try {
-    return new URL(origin).host === hostUrl.host;
+    const origUrl = new URL(origin.trim());
+    if (origUrl.protocol !== "http:" && origUrl.protocol !== "https:") return false;
+    if (origUrl.username || origUrl.password) return false;
+    return origUrl.host.toLowerCase() === hostUrl.host.toLowerCase();
   } catch {
     return false;
   }
@@ -177,10 +191,29 @@ function isLoopbackRequest(request) {
  */
 function readBody(req, cap = BODY_LIMIT) {
   return new Promise((resolve, reject) => {
+    if (!req) return resolve({});
+    if (req.destroyed) {
+      const err = new Error("request aborted");
+      err.statusCode = 400;
+      return reject(err);
+    }
     const chunks = [];
     let size = 0;
     let over = false;
-    req.on("data", (chunk) => {
+    let settled = false;
+    const cleanup = () => {
+      req.off("data", onData);
+      req.off("end", onEnd);
+      req.off("error", onError);
+      req.off("close", onClose);
+    };
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+    const onData = (chunk) => {
       size += chunk.length;
       if (over) return;
       if (size > cap) {
@@ -189,8 +222,9 @@ function readBody(req, cap = BODY_LIMIT) {
         return;
       }
       chunks.push(chunk);
-    });
-    req.on("end", () => {
+    };
+    const onEnd = () => {
+      if (settled) return;
       if (over) {
         const error = new Error(
           "请求体过大（" + (size / 1048576).toFixed(1) + "MB），本接口上限 " +
@@ -198,9 +232,11 @@ function readBody(req, cap = BODY_LIMIT) {
           "安装包请走 " + API_PREFIX + "/artifact/parse-stream 流式上传。"
         );
         error.statusCode = 413;
-        reject(error);
+        fail(error);
         return;
       }
+      settled = true;
+      cleanup();
       if (!chunks.length) return resolve({});
       try {
         const text = Buffer.concat(chunks).toString("utf8");
@@ -218,8 +254,19 @@ function readBody(req, cap = BODY_LIMIT) {
         err.statusCode = 400;
         reject(err);
       }
-    });
-    req.on("error", reject);
+    };
+    const onError = (error) => fail(error);
+    const onClose = () => {
+      if (!settled && !req.complete && !req.readableEnded) {
+        const err = new Error("request aborted");
+        err.statusCode = 400;
+        fail(err);
+      }
+    };
+    req.on("data", onData);
+    req.once("end", onEnd);
+    req.once("error", onError);
+    req.once("close", onClose);
   });
 }
 
@@ -233,13 +280,28 @@ function runtimeConfig(input = {}) {
   const projectRoot = String(
     input.projectRoot || DEFAULTS.projectRoot || process.env.PRIVACY_ROOT || REPO_ROOT,
   );
-  const python = String(input.python || DEFAULTS.python || detectPython(projectRoot));
+  const python = String(input.python || DEFAULTS.python || getDetectedPython());
   // 默认导出到本地版同一个目录：抓包/实测由本人做，报告往往两边都开，
   // 同一个 out 目录才不会出现「面板里导出的找不到」。
   const outDir = String(
     input.outDir || DEFAULTS.outDir || join(homedir(), ".privacy-compliance", "out"),
   );
   return { projectRoot, python, outDir };
+}
+
+function sanitizeHttpPayload(body) {
+  const out = { ...(body || {}) };
+  delete out.python;
+  delete out.projectRoot;
+  delete out.outDir;
+  return out;
+}
+
+let exportQueue = Promise.resolve();
+function withExportLock(fn) {
+  const next = exportQueue.then(fn, fn);
+  exportQueue = next.catch(() => {});
+  return next;
 }
 
 /* ────────────────────────── Python 桥 ────────────────────────── */
@@ -414,13 +476,15 @@ function runCli(command, payload, cfg, { timeoutMs = 600000, onProgress = null, 
 const ALLOWED_UPLOAD_EXT = new Set([".docx", ".pdf", ".txt", ".md"]);
 
 function persistUpload(fileName, base64) {
-  const safeName = basename(String(fileName || "policy.docx")).replace(/[\\/:*?"<>|]/g, "_");
-  const ext = extname(safeName).toLowerCase();
+  const rawBase = basename(String(fileName || "policy.docx")).replace(/[\\/:*?"<>|]/g, "_");
+  const ext = extname(rawBase).toLowerCase();
   if (!ALLOWED_UPLOAD_EXT.has(ext)) {
     const err = new Error("不支持的文件格式：" + (ext || "(无扩展名)"));
     err.statusCode = 400;
     throw err;
   }
+  const stem = (basename(rawBase, ext) || "policy").slice(0, 40);
+  const safeName = stem + ext;
   const raw = String(base64 || "").replace(/^data:[^,]*,/, "");
   const dir = join(tmpdir(), "dsh-privacy-compliance");
   mkdirSync(dir, { recursive: true });
@@ -490,7 +554,7 @@ function runBetaPython(script, payload, cfg, { onProgress = null, resForCancel =
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(cfg.python || detectPython(), ["-c", script], {
+      child = spawn(cfg.python || getDetectedPython(), ["-c", script], {
         cwd: cfg.projectRoot,
         env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
         stdio: ["pipe", "pipe", "pipe"],
@@ -568,7 +632,7 @@ function runBetaStream(prefix, req, cfg, declared, { onProgress = null, resForCa
     try {
       const env = { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" };
       if (onProgress) env.PRIVACY_STREAM_PROGRESS = "1";
-      child = spawn(cfg.python || detectPython(), ["-c", BETA_STREAM_SCRIPT], {
+      child = spawn(cfg.python || getDetectedPython(), ["-c", BETA_STREAM_SCRIPT], {
         cwd: cfg.projectRoot,
         env,
         stdio: ["pipe", "pipe", "pipe"],
@@ -614,7 +678,10 @@ function runBetaStream(prefix, req, cfg, declared, { onProgress = null, resForCa
     // 记账：声明长度与实际转发字节不一致 = 中途丢了块。宁可报错，也不能拿残包去解析。
     let forwarded = prefix.length;
     const onBodyData = (chunk) => { forwarded += chunk.length; };
-    const onBodyError = (error) => finish({ ok: false, code: "upload-failed", error: "上传中断：" + String(error?.message || error) });
+    const onBodyError = (error) => {
+      try { child.kill("SIGTERM"); } catch {}
+      finish({ ok: false, code: "upload-failed", error: "上传中断：" + String(error?.message || error) });
+    };
     req.on("data", onBodyData);
     req.once("error", onBodyError);
     child.on("close", () => {
@@ -658,16 +725,21 @@ function runBetaStream(prefix, req, cfg, declared, { onProgress = null, resForCa
     });
     child.stdin.on("error", () => {});
     child.stdin.write(prefix);
-    req.pipe(child.stdin);
+    if (req.readableEnded || (declared > 0 && prefix.length >= declared)) {
+      child.stdin.end();
+    } else {
+      req.pipe(child.stdin);
+    }
   });
 }
 
 // 与本地 Web 版走同一段逻辑（privacy_cli.cmd_artifact_parse），
 // 否则同一个安装包在 DSH 面板和本地页面里会给出两套结果。
-const BETA_PARSE_SCRIPT = `import json,sys
+const BETA_PARSE_SCRIPT = `import json,os,sys
+sys.path.insert(0, os.getcwd())
 from scripts.privacy_cli import cmd_artifact_parse
 p=json.load(sys.stdin)
-req={k:v for k,v in p.items() if k not in ('projectRoot','python')}
+req={k:v for k,v in p.items() if k not in ('projectRoot','python','outDir')}
 try:
   print(json.dumps(cmd_artifact_parse(req), ensure_ascii=False))
 except Exception as e:
@@ -677,11 +749,12 @@ except Exception as e:
  * 补跑包侧 AI 研判：政策与安装包的先后顺序不该影响交叉核对。
  * 与 cmd_artifact_ai 一一对应，payload 里带整个 artifact，所以沿用大包上限。
  */
-const BETA_AI_SCRIPT = `import json,sys
+const BETA_AI_SCRIPT = `import json,os,sys
+sys.path.insert(0, os.getcwd())
 from scripts.privacy_cli import cmd_artifact_ai, _emit_stderr_progress
 p=json.load(sys.stdin)
 sp=bool(p.pop('_streamProgress', False))
-req={k:v for k,v in p.items() if k not in ('projectRoot','python')}
+req={k:v for k,v in p.items() if k not in ('projectRoot','python','outDir')}
 try:
   res=cmd_artifact_ai(req, progress_cb=_emit_stderr_progress if sp else None)
   print(json.dumps(res, ensure_ascii=False))
@@ -701,6 +774,7 @@ function drainRequest(req, { maxBytes = ARTIFACT_MAX_BYTES * 2, maxMs = 120000 }
       req.off("data", onData);
       req.off("end", finish);
       req.off("error", finish);
+      req.off("close", finish);
       done();
     };
     const onData = (chunk) => {
@@ -717,6 +791,7 @@ function drainRequest(req, { maxBytes = ARTIFACT_MAX_BYTES * 2, maxMs = 120000 }
     req.on("data", onData);
     req.once("end", finish);
     req.once("error", finish);
+    req.once("close", finish);
     req.resume();
   });
 }
@@ -727,18 +802,21 @@ function drainRequest(req, { maxBytes = ARTIFACT_MAX_BYTES * 2, maxMs = 120000 }
  */
 function readFramedPrefix(req, maxOptionsBytes, declared = 0) {
   return new Promise((resolve, reject) => {
+    if (!req || req.destroyed) {
+      reject(new Error("request aborted"));
+      return;
+    }
     const chunks = [];
     let size = 0;
     let need = -1;
+    let settled = false;
     const cleanup = () => {
-      // 关键：必须先 pause 再摘监听。流此时仍处于 flowing 模式，摘掉 data 监听到
-      // 下面 req.pipe() 接管之间隔着一个 await 边界，这期间读到的块没有任何消费者，
-      // 会被 Node 直接丢弃 —— 实测 169MB 的包因此少了整整一个 64KiB 块（size
-      // 报 177641070 而不是 177706606），解析结果随之少一条 policy 证据。
+      // 关键：必须先 pause 再摘监听，避免 flowing 模式下丢块。
       req.pause();
       req.off("data", onData);
       req.off("end", onEnd);
       req.off("error", onError);
+      req.off("close", onClose);
     };
     const onData = (chunk) => {
       chunks.push(chunk);
@@ -746,38 +824,54 @@ function readFramedPrefix(req, maxOptionsBytes, declared = 0) {
       if (need < 0 && size >= 4) {
         need = 4 + Buffer.concat(chunks).subarray(0, 4).readUInt32BE(0);
         if (need - 4 > maxOptionsBytes) {
+          settled = true;
           cleanup();
           reject(new Error("选项区超过 " + Math.round(maxOptionsBytes / 1048576) + "MB 上限"));
           return;
         }
         if (declared > 0 && need > declared) {
+          settled = true;
           cleanup();
           reject(new Error("选项长度超出请求体总长度"));
           return;
         }
       }
       if (need > 0 && size >= need) {
+        settled = true;
         cleanup();
-        resolve(Buffer.concat(chunks));
+        resolve({ prefix: Buffer.concat(chunks), headerBytes: need });
       }
     };
     const onEnd = () => {
+      if (settled) return;
+      settled = true;
       cleanup();
       reject(new Error("请求体不完整：缺少帧头或选项区"));
     };
     const onError = (error) => {
+      if (settled) return;
+      settled = true;
       cleanup();
       reject(error);
+    };
+    const onClose = () => {
+      if (!settled && !req.complete && !req.readableEnded) {
+        settled = true;
+        cleanup();
+        reject(new Error("request aborted"));
+      }
     };
     req.on("data", onData);
     req.once("end", onEnd);
     req.once("error", onError);
+    req.once("close", onClose);
   });
 }
 
 // 流式通路的解析入口：帧头里是选项 JSON，其后是安装包原始字节。
 // 与 BETA_PARSE_SCRIPT 走同一个 cmd_artifact_parse，只是把字节直接递进去。
 const BETA_STREAM_SCRIPT = `import json,os,struct,sys
+sys.path.insert(0, os.getcwd())
 from scripts.privacy_cli import cmd_artifact_parse, _emit_stderr_progress
 MAX_RAW=200*1024*1024
 buf=sys.stdin.buffer
@@ -797,7 +891,7 @@ except Exception as e:
 if not isinstance(req,dict):
   print(json.dumps({'ok':False,'code':'bad-request','error':'选项必须是 JSON 对象'},ensure_ascii=False)); sys.exit(0)
 sp=bool(req.pop('_streamProgress', False)) or os.environ.get('PRIVACY_STREAM_PROGRESS')=='1'
-req={k:v for k,v in req.items() if k not in ('projectRoot','python')}
+req={k:v for k,v in req.items() if k not in ('projectRoot','python','outDir')}
 raw=buf.read(MAX_RAW+1)
 if len(raw)>MAX_RAW:
   print(json.dumps({'ok':False,'code':'too-large','error':'安装包超过 200MB 上限，已拒绝解析'},ensure_ascii=False)); sys.exit(0)
@@ -822,17 +916,50 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
     }
   };
 
+  const requirePost = (req, res) => {
+    if (req.method !== "POST") {
+      writeJson(res, 405, { ok: false, error: "只支持 POST" });
+      return false;
+    }
+    return true;
+  };
+
+  const statusForResult = (result, notFoundAs404 = false) => {
+    if (!result || result.ok !== false) return 200;
+    if (result.code === "beta-disabled" || (notFoundAs404 && !result.project)) return 404;
+    if (result.code === "too-large") return 413;
+    return 400;
+  };
+
+  const requireGetOrHead = (req, res) => {
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      writeJson(res, 405, { ok: false, error: "只支持 GET/HEAD" });
+      return false;
+    }
+    return true;
+  };
+
+  const resolveRealWithParent = (p) => {
+    const abs = resolvePath(p);
+    try {
+      return existsSync(abs) ? realpathSync(abs) : join(realpathSync(dirname(abs)), basename(abs));
+    } catch {
+      return abs;
+    }
+  };
+
   const probe = guard(async (req, res) => {
-    const body = await readBody(req).catch(() => ({}));
-    const cfg = runtimeConfig(body);
+    if (!requireGetOrHead(req, res)) return;
+    const cfg = runtimeConfig({});
     const result = await runCli("probe", {}, cfg, { timeoutMs: 60000 });
     writeJson(res, 200, { ...result, config: cfg });
   });
 
   const policy = guard(async (req, res) => {
+    if (!requirePost(req, res)) return;
     const body = await readBody(req);
-    const cfg = runtimeConfig(body);
-    const payload = { ...body };
+    const cfg = runtimeConfig({});
+    const payload = sanitizeHttpPayload(body);
     let tempPath = "";
     if (body.fileBase64) {
       tempPath = persistUpload(body.fileName, body.fileBase64);
@@ -841,16 +968,17 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
     }
     try {
       const result = await runCli("policy", payload, cfg, { timeoutMs: 120000 });
-      writeJson(res, 200, result);
+      writeJson(res, statusForResult(result), result);
     } finally {
       removeTempUpload(tempPath);
     }
   });
 
   const analyze = guard(async (req, res) => {
+    if (!requirePost(req, res)) return;
     const body = await readBody(req);
-    const cfg = runtimeConfig(body);
-    const payload = { ...body };
+    const cfg = runtimeConfig({});
+    const payload = sanitizeHttpPayload(body);
     let tempPath = "";
     if (body.fileBase64) {
       tempPath = persistUpload(body.fileName, body.fileBase64);
@@ -863,6 +991,7 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
         res.writeHead(200, {
           "content-type": "application/x-ndjson; charset=utf-8",
           "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
           "x-accel-buffering": "no",
         });
         const onProgress = (evt) => {
@@ -881,22 +1010,25 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
         return;
       }
       const result = await runCli("analyze", payload, cfg, { timeoutMs: 900000 });
-      writeJson(res, 200, result);
+      writeJson(res, statusForResult(result), result);
     } finally {
       removeTempUpload(tempPath);
     }
   });
 
   const exportRoute = guard(async (req, res) => {
+    if (!requirePost(req, res)) return;
     const body = await readBody(req);
-    const cfg = runtimeConfig(body);
-    const result = await runCli("export", { ...body, outDir: cfg.outDir }, cfg, {
+    const cfg = runtimeConfig({});
+    const payload = { ...sanitizeHttpPayload(body), outDir: cfg.outDir };
+    const result = await withExportLock(() => runCli("export", payload, cfg, {
       timeoutMs: 300000,
-    });
-    writeJson(res, 200, result);
+    }));
+    writeJson(res, statusForResult(result), result);
   });
 
   const download = guard(async (req, res) => {
+    if (!requireGetOrHead(req, res)) return;
     const url = new URL(req.url ?? "/", "http://localhost");
     const raw = url.searchParams.get("path") ?? "";
     if (!raw) {
@@ -904,6 +1036,19 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
       return;
     }
     const candidate = resolvePath(raw);
+    const targetApprox = resolveRealWithParent(candidate);
+    const cfg = runtimeConfig({});
+    const allowed = [resolveRealWithParent(cfg.outDir), resolveRealWithParent(join(cfg.projectRoot, "out"))];
+    const inAllowedApprox = allowed.some((dir) => targetApprox.startsWith(dir + sep));
+    if (!inAllowedApprox) {
+      writeJson(res, 403, { ok: false, error: "只允许下载导出目录内的文件" });
+      return;
+    }
+    const ext = extname(targetApprox).toLowerCase();
+    if (ext !== ".docx" && ext !== ".xlsx") {
+      writeJson(res, 403, { ok: false, error: "只允许下载 .docx / .xlsx 报告文件" });
+      return;
+    }
     if (!existsSync(candidate)) {
       writeJson(res, 404, { ok: false, error: "文件不存在：" + candidate });
       return;
@@ -915,15 +1060,7 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
       writeJson(res, 404, { ok: false, error: "文件不存在：" + candidate });
       return;
     }
-    // 只允许下载本插件产出目录里的真实普通文件，防御软链逃逸与目录 EISDIR
-    const cfg = runtimeConfig({});
-    const allowed = [resolvePath(cfg.outDir), resolvePath(join(cfg.projectRoot, "out"))].map((dir) => {
-      try {
-        return existsSync(dir) ? realpathSync(dir) : dir;
-      } catch {
-        return dir;
-      }
-    });
+    // 真实路径二次边界校验，防御软链逃逸
     const inAllowed = allowed.some((dir) => target.startsWith(dir + sep));
     if (!inAllowed) {
       writeJson(res, 403, { ok: false, error: "只允许下载导出目录内的文件" });
@@ -940,18 +1077,22 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
       writeJson(res, 404, { ok: false, error: "目标不是普通文件：" + target });
       return;
     }
-    const buf = readFileSync(target);
     const name = basename(target);
-    const isDocx = name.endsWith(".docx");
+    const isDocx = name.toLowerCase().endsWith(".docx");
     res.writeHead(200, {
       "content-type": isDocx
         ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      "content-length": String(buf.length),
+      "content-length": String(st.size),
       "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
       "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
     });
-    res.end(buf);
+    if (req.method === "HEAD") {
+      res.end();
+      return;
+    }
+    res.end(readFileSync(target));
   });
 
   const WEB_STATIC = join(REPO_ROOT, "webui", "static");
@@ -975,15 +1116,17 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
       "content-type": CTYPES[ext] ?? "application/octet-stream",
       // 界面文件名固定、内容随版本变；关掉强缓存，重载插件后立刻生效
       "cache-control": "no-cache",
+      "x-content-type-options": "nosniff",
     });
     res.end(readFileSync(full));
   }
 
-  const uiApp = guard(async (req, res) => sendStatic(res, "app.js"));
-  const uiChrome = guard(async (req, res) => sendStatic(res, "chrome.js"));
-  const uiStyle = guard(async (req, res) => sendStatic(res, "style.css"));
+  const uiApp = guard(async (req, res) => { if (!requireGetOrHead(req, res)) return; sendStatic(res, "app.js"); });
+  const uiChrome = guard(async (req, res) => { if (!requireGetOrHead(req, res)) return; sendStatic(res, "chrome.js"); });
+  const uiStyle = guard(async (req, res) => { if (!requireGetOrHead(req, res)) return; sendStatic(res, "style.css"); });
 
   const uiIndex = guard(async (req, res) => {
+    if (!requireGetOrHead(req, res)) return;
     const full = join(WEB_STATIC, "index.html");
     if (!existsSync(full)) {
       writeJson(res, 404, { ok: false, error: "找不到界面文件：index.html" });
@@ -995,7 +1138,11 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
     html = html.split('src="/static/').join('src="' + API_PREFIX + '/ui/');
     const boot = '<script>window.__PC_API_BASE__ = ' + JSON.stringify(API_PREFIX) + ';</script>';
     html = html.replace("</head>", boot + "</head>");
-    res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" });
+    res.writeHead(200, {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-cache",
+      "x-content-type-options": "nosniff",
+    });
     res.end(html);
   });
 
@@ -1007,49 +1154,77 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
    * 把这个页面嵌进中间栏，界面和接口各只有一份实现。
    */
   const uploadRoute = guard(async (req, res) => {
+    if (!requirePost(req, res)) return;
     const body = await readBody(req);
-    const cfg = runtimeConfig(body);
-    const result = await runCli("upload", body, cfg, { timeoutMs: 180000 });
-    writeJson(res, 200, result);
+    const cfg = runtimeConfig({});
+    const result = await runCli("upload", sanitizeHttpPayload(body), cfg, { timeoutMs: 180000 });
+    writeJson(res, statusForResult(result), result);
   });
 
   const testModel = guard(async (req, res) => {
+    if (!requirePost(req, res)) return;
     const body = await readBody(req);
-    const cfg = runtimeConfig(body);
-    const result = await runCli("test_model", body, cfg, { timeoutMs: 90000 });
-    writeJson(res, 200, result);
+    const cfg = runtimeConfig({});
+    const result = await runCli("test_model", sanitizeHttpPayload(body), cfg, { timeoutMs: 90000 });
+    writeJson(res, statusForResult(result), result);
   });
 
   const listModels = guard(async (req, res) => {
+    if (!requirePost(req, res)) return;
     const body = await readBody(req);
-    const cfg = runtimeConfig(body);
-    const result = await runCli("list_models", body, cfg, { timeoutMs: 60000 });
+    const cfg = runtimeConfig({});
+    const result = await runCli("list_models", sanitizeHttpPayload(body), cfg, { timeoutMs: 60000 });
     writeJson(res, 200, result);
   });
 
+  const projectSave = guard(async (req, res) => {
+    if (!requirePost(req, res)) return;
+    const body = await readBody(req);
+    const cfg = runtimeConfig({});
+    const result = await runCli("project_save", sanitizeHttpPayload(body), cfg, { timeoutMs: 60000 });
+    writeJson(res, statusForResult(result), result);
+  });
+
+  const projectDelete = guard(async (req, res) => {
+    if (!requirePost(req, res)) return;
+    const body = await readBody(req);
+    const cfg = runtimeConfig({});
+    const result = await runCli("project_delete", sanitizeHttpPayload(body), cfg, { timeoutMs: 60000 });
+    writeJson(res, statusForResult(result), result);
+  });
+
   const projects = guard(async (req, res) => {
+    if (req.method === "POST") {
+      return projectSave(req, res);
+    }
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      writeJson(res, 405, { ok: false, error: "只支持 GET/POST" });
+      return;
+    }
     const url = new URL(req.url ?? "/", "http://localhost");
     const id = (url.searchParams.get("id") ?? "").trim();
     const cfg = runtimeConfig({});
     const result = await runCli(id ? "project_get" : "projects", id ? { id } : {}, cfg, {
       timeoutMs: 60000,
     });
-    writeJson(res, 200, result);
+    writeJson(res, statusForResult(result, Boolean(id)), result);
   });
 
   // 第三方 SDK 清单网址：模型不能上网，由本机把网页抓成纯文本再交给模型。
   const fetchUrl = guard(async (req, res) => {
+    if (!requirePost(req, res)) return;
     const body = await readBody(req);
     const cfg = runtimeConfig({});
-    const result = await runCli("fetch_url", body, cfg, { timeoutMs: 45000 });
-    writeJson(res, 200, result);
+    const result = await runCli("fetch_url", sanitizeHttpPayload(body), cfg, { timeoutMs: 45000 });
+    writeJson(res, statusForResult(result), result);
   });
 
   // 主动探测政策内含 SDK / 应用链接并拉取对端内容摘要。
   const probeLinks = guard(async (req, res) => {
+    if (!requirePost(req, res)) return;
     const body = await readBody(req);
-    const cfg = runtimeConfig(body);
-    const payload = { ...body };
+    const cfg = runtimeConfig({});
+    const payload = sanitizeHttpPayload(body);
     let tempPath = "";
     if (body.fileBase64) {
       tempPath = persistUpload(body.fileName, body.fileBase64);
@@ -1058,24 +1233,10 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
     }
     try {
       const result = await runCli("probe_links", payload, cfg, { timeoutMs: 90000 });
-      writeJson(res, 200, result);
+      writeJson(res, statusForResult(result), result);
     } finally {
       removeTempUpload(tempPath);
     }
-  });
-
-  const projectSave = guard(async (req, res) => {
-    const body = await readBody(req);
-    const cfg = runtimeConfig(body);
-    const result = await runCli("project_save", body, cfg, { timeoutMs: 60000 });
-    writeJson(res, 200, result);
-  });
-
-  const projectDelete = guard(async (req, res) => {
-    const body = await readBody(req);
-    const cfg = runtimeConfig(body);
-    const result = await runCli("project_delete", body, cfg, { timeoutMs: 60000 });
-    writeJson(res, 200, result);
   });
 
   /**
@@ -1116,15 +1277,16 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
       });
       return;
     }
-    let prefix;
+    let framed;
     try {
-      prefix = await readFramedPrefix(req, ARTIFACT_OPTIONS_MAX, declared);
+      framed = await readFramedPrefix(req, ARTIFACT_OPTIONS_MAX, declared);
     } catch (error) {
       await drainRequest(req);
       writeJson(res, 400, { ok: false, code: "bad-request", error: String(error?.message ?? error) });
       return;
     }
-    if (declared > 0 && declared - prefix.length > ARTIFACT_MAX_BYTES) {
+    const { prefix, headerBytes } = framed;
+    if (declared > 0 && declared - headerBytes > ARTIFACT_MAX_BYTES) {
       await drainRequest(req);
       writeJson(res, 413, {
         ok: false, code: "too-large",
@@ -1136,6 +1298,7 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
       res.writeHead(200, {
         "content-type": "application/x-ndjson; charset=utf-8",
         "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
         "x-accel-buffering": "no",
       });
       const onProgress = (evt) => {
@@ -1147,19 +1310,22 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
         onProgress,
         resForCancel: res,
       });
+      if (!req.readableEnded && !req.destroyed) await drainRequest(req);
       if (!res.writableEnded) {
         res.end(JSON.stringify({ type: "result", data: result }) + "\n");
       }
       return;
     }
     const result = await runBetaStream(prefix, req, cfg, declared);
+    if (!req.readableEnded && !req.destroyed) await drainRequest(req);
     const status = result && result.code === "too-large"
       ? 413
-      : (result && (result.code === "bad-request" || result.code === "truncated") ? 400 : 200);
+      : (result && (result.code === "bad-request" || result.code === "truncated") ? 400 : statusForResult(result));
     writeJson(res, status, result);
   });
 
   const betaParse = guard(async (req, res) => {
+    if (!requirePost(req, res)) return;
     // 准入判断放在请求里而不是注册时：用户切开关立刻生效，不用重启插件。
     const cfg = runtimeConfig({});
     const state = await betaState(cfg);
@@ -1171,15 +1337,17 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
       });
       return;
     }
-    const body = await readBody(req, ARTIFACT_JSON_LIMIT);
+    const body = sanitizeHttpPayload(await readBody(req, ARTIFACT_JSON_LIMIT));
     if (!body.path && !body.dataBase64) {
       writeJson(res, 400, { ok: false, error: "path or dataBase64 is required" });
       return;
     }
-    writeJson(res, 200, await runBetaPython(BETA_PARSE_SCRIPT, body, cfg));
+    const result = await runBetaPython(BETA_PARSE_SCRIPT, body, cfg);
+    writeJson(res, statusForResult(result), result);
   });
 
   const artifactAi = guard(async (req, res) => {
+    if (!requirePost(req, res)) return;
     const cfg = runtimeConfig({});
     const state = await betaState(cfg);
     if (!state.enabled) {
@@ -1190,7 +1358,7 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
       });
       return;
     }
-    const body = await readBody(req, ARTIFACT_JSON_LIMIT);
+    const body = sanitizeHttpPayload(await readBody(req, ARTIFACT_JSON_LIMIT));
     if (!body.artifact) {
       writeJson(res, 400, { ok: false, error: "artifact is required" });
       return;
@@ -1201,6 +1369,7 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
       res.writeHead(200, {
         "content-type": "application/x-ndjson; charset=utf-8",
         "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
         "x-accel-buffering": "no",
       });
       const onProgress = (evt) => {
@@ -1219,34 +1388,40 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
       }
       return;
     }
-    writeJson(res, 200, await runBetaPython(BETA_AI_SCRIPT, { ...body, useAi: true }, cfg));
+    const result = await runBetaPython(BETA_AI_SCRIPT, { ...body, useAi: true }, cfg);
+    writeJson(res, statusForResult(result), result);
   });
 
   const betaRoute = guard(async (req, res) => {
     const cfg = runtimeConfig({});
-    let body = {};
     if (req.method === "POST") {
-      body = await readBody(req) || {};
+      const body = await readBody(req) || {};
       if (!("enabled" in body)) {
-        writeJson(res, 400, { ok: false, error: "缺少 enabled 字段" });
+        writeJson(res, 200, await betaState(cfg));
         return;
       }
       writeJson(res, 200, await betaState(cfg, body.enabled));
+      return;
+    }
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      writeJson(res, 405, { ok: false, error: "只支持 GET/POST" });
       return;
     }
     writeJson(res, 200, await betaState(cfg));
   });
 
   const health = guard(async (req, res) => {
+    if (!requireGetOrHead(req, res)) return;
     // 面板里嵌的是本地版界面，它读 python / outDir / providers 来填顶栏与下拉;
     // 这里必须回同一份形状，否则界面上会显示 undefined。
     const cfg = runtimeConfig({});
+    const pubDefaults = { ...DEFAULTS, python: DEFAULTS.python || getDetectedPython() };
     const info = await runCli("health", { outDir: cfg.outDir }, cfg, { timeoutMs: 30000 });
     if (!info.ok) {
-      writeJson(res, 200, { ok: false, error: info.error, config: cfg, defaults: DEFAULTS });
+      writeJson(res, 200, { ok: false, error: info.error, config: cfg, defaults: pubDefaults });
       return;
     }
-    writeJson(res, 200, { ...info, plugin: PLUGIN_NAME, config: cfg, defaults: DEFAULTS });
+    writeJson(res, 200, { ...info, plugin: PLUGIN_NAME, config: cfg, defaults: pubDefaults });
   });
 
   return [
@@ -1295,7 +1470,7 @@ function summarizeAnalyze(result, limit = 12) {
     `平台：${result.platform}`,
     `判定标准：${stdLabel}`,
     `政策：${result.policy?.name || "未命名"}（${result.policy?.chars ?? result.policy?.n_chars ?? 0} 字）`,
-    `合计 ${st.total} 项：符合 ${st.conform}、不符合 ${st.nonconform}、待核实 ${st.pending}`,
+    `合计 ${st.total} 项：符合 ${st.conform}、不符合 ${st.nonconform}、待核实 ${st.pending}、不适用 ${st.na ?? 0}`,
     `其中问题项 ${st.issue}、建议项 ${st.suggest}`,
     result.ai?.used ? `AI 研判：已启用（${result.ai.model}）` : `AI 研判：未启用${result.ai?.reason ? "（" + result.ai.reason + "）" : ""}`,
   ];
@@ -1313,6 +1488,37 @@ function summarizeAnalyze(result, limit = 12) {
       .join("、");
     lines.push("", `待人工处理 ${ws.needed} 项${kinds ? "（" + kinds + "）" : ""}`);
   }
+  return lines.join("\n");
+}
+
+function summarizeBeta(value, limit = 15) {
+  if (!value || value.ok === false) {
+    return "包解析失败：" + (value?.error || "未知错误");
+  }
+  const ident = value.bundleId || value.manifest?.package || value.appId || "";
+  const ver = value.versionFull || value.versionName || value.manifest?.versionName || "";
+  const perms = (value.manifest?.permissions || []).length;
+  const sdks = (value.detectedSdks || value.sdks || []).length;
+  const st = value.judgeStats || {};
+  const lines = [
+    `格式：${value.format || "未知"}　口径：${value.platform || "未知"}`,
+    ident ? `标识：${ident}${ver ? "　版本：" + ver : ""}` : (ver ? `版本：${ver}` : ""),
+    `权限：${perms} 项　SDK/框架：${sdks || (value.thirdPartyFrameworks || []).length} 个`,
+    `命中待核实检测项：${st.total ?? (value.findings || []).length} 项` + (st.suspectedNonconform ? `（倾向不符合 ${st.suspectedNonconform} 项）` : ""),
+  ].filter(Boolean);
+  if (value.ai?.used) {
+    lines.push(`AI 研判：已启用（${value.ai.aiJudged ?? 0} 项）`);
+  }
+  const findings = value.findings || [];
+  if (findings.length) {
+    lines.push("", `重点证据（前 ${Math.min(limit, findings.length)}/${findings.length} 项）：`);
+    for (const f of findings.slice(0, limit)) {
+      const aiPart = f.aiConclusion ? ` / AI建议：${f.aiConclusion}` : "";
+      lines.push(`- ${f.no} ${f.title || ""}（${f.suggested || "需实测"}${aiPart}）`);
+    }
+    if (findings.length > limit) lines.push(`- 其余 ${findings.length - limit} 项见完整结果`);
+  }
+  if (value.aiNote) lines.push("", value.aiNote);
   return lines.join("\n");
 }
 
@@ -1412,6 +1618,10 @@ function makeTools(ctx, logger, pluginConfig = {}) {
         path: { type: "string", description: "隐私政策文件路径（docx/txt/md/pdf）。" },
         text: { type: "string", description: "或直接给政策正文纯文本。" },
         name: { type: "string", description: "政策名称，用于报告标题。" },
+        productName: { type: "string", description: "检测对象名称。" },
+        appType: { type: "string", description: "服务/应用类型描述（如「手机银行」「金融营销」），用于 5.3.1.4/5.3.1.5 互斥判定。" },
+        serviceType: { type: "string", enum: ["auto", "standard", "nonstandard"], description: "强制指定服务类型：auto（默认）/ standard / nonstandard。" },
+        sdkText: { type: "string", description: "第三方 SDK 清单纯文本（每行一个），用于逐项披露核对与 AI 上下文。" },
         useAi: {
           type: "boolean",
           description: "是否用模型做语义研判（需 apiKey + baseUrl，任意 OpenAI 兼容服务商）。不填则只用本地关键词规则。",
@@ -1511,7 +1721,7 @@ function makeTools(ctx, logger, pluginConfig = {}) {
       delete payload.projectRoot;
       delete payload.python;
       payload.outDir = cfg.outDir;
-      return runCli("export", payload, cfg, { timeoutMs: 300000 });
+      return withExportLock(() => runCli("export", payload, cfg, { timeoutMs: 300000 }));
     },
   };
 
@@ -1529,10 +1739,12 @@ function makeTools(ctx, logger, pluginConfig = {}) {
       apiKey: { type: "string", description: "服务商 API Key；useAi=true 时必填。" },
       baseUrl: { type: "string", description: "接口地址，默认 https://api.deepseek.com" },
       model: { type: "string", description: "模型名。留空则按 baseUrl 用该服务商的快速档。" },
+      sdkText: { type: "string", description: "第三方 SDK 清单纯文本（每行一个）。" },
+      probeLinks: { type: "boolean", description: "是否联网核验政策内含的 SDK/应用链接。默认 false。" },
       reportStandard: { type: "string", description: "报告判定要求摘录（如检测依据/判定标准原文）。给了模型会按这套要求判，而不是凭通用经验。" },
       ...commonParams,
     } },
-    output: { schema: { type: "object", additionalProperties: true }, render(_args, value) { return textBlocks(JSON.stringify(value)); } },
+    output: { schema: { type: "object", additionalProperties: true }, render(_args, value) { return textBlocks(summarizeBeta(value)); } },
     async execute(args) {
       const cfg = runtimeConfig(args || {});
       // 同样在调用时判开关，而不是在注册时——开关状态变了立刻生效。
@@ -1594,6 +1806,7 @@ export function apply(ctx, config = {}) {
   const logger = ctx.logger ?? console;
   if (config?.projectRoot) DEFAULTS.projectRoot = String(config.projectRoot);
   if (config?.python) DEFAULTS.python = String(config.python);
+  if (config?.outDir) DEFAULTS.outDir = String(config.outDir);
 
   ctx.effect(() => {
     const disposers = makeRoutes(ctx, logger, config).map((route) => {

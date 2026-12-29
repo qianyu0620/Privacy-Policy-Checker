@@ -162,9 +162,20 @@ def main(argv=None):
         cmd += ["--out", args.out]
     if args.no_browser:
         cmd += ["--no-browser"]
+    proc = None
     try:
-        return subprocess.call(cmd)
+        proc = subprocess.Popen(cmd)
+        return proc.wait()
     except KeyboardInterrupt:
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=3)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
         return 0
 
 

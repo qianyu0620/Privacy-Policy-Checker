@@ -54,13 +54,31 @@ EXEMPT_FILES = {
 SKIP_DIRS = {".git", "__pycache__", "node_modules", ".DS_Store", "out"}
 TEXT_EXT = {
     ".js", ".py", ".md", ".json", ".yml", ".yaml", ".txt", ".csv",
-    ".ts", ".sh", ".toml", ".html", ".css", ".cjs", ".mjs", ".bat", ".command",
+    ".ts", ".sh", ".toml", ".html", ".htm", ".css", ".cjs", ".mjs",
+    ".bat", ".command", ".svg", ".xml", ".rels", ".ini", ".cfg", ".conf", ".env",
 }
+TEXT_NAMES = {".gitignore", ".npmignore", "LICENSE", "Makefile", "Dockerfile"}
 
 
-def iter_files(root):
+def decode_text_bytes(raw: bytes) -> str:
+    if raw.startswith(b"\xff\xfe"):
+        return raw[2:].decode("utf-16-le", "ignore")
+    if raw.startswith(b"\xfe\xff"):
+        return raw[2:].decode("utf-16-be", "ignore")
+    try:
+        text = raw.decode("utf-8")
+        return text[1:] if text.startswith("\ufeff") else text
+    except UnicodeDecodeError:
+        try:
+            return raw.decode("gb18030")
+        except Exception:
+            return raw.decode("utf-8", "ignore")
+
+
+def iter_files(root, include_bytecode=False):
+    skip = SKIP_DIRS - {"__pycache__"} if include_bytecode else SKIP_DIRS
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        dirnames[:] = [d for d in dirnames if d not in skip]
         for name in filenames:
             if name == ".DS_Store":
                 continue
@@ -87,7 +105,7 @@ def scan_text(text, label, hits):
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def scan_file(path, base_root, hits):
+def scan_file(path, base_root, hits, include_bytecode=False):
     rel = os.path.relpath(path, base_root).replace(os.sep, "/")
     rel_repo = os.path.relpath(path, REPO_ROOT).replace(os.sep, "/")
     if rel in EXEMPT_FILES or rel_repo in EXEMPT_FILES:
@@ -104,20 +122,59 @@ def scan_file(path, base_root, hits):
                         continue
                     scan_text(data, "%s!%s" % (rel, member), hits)
         except zipfile.BadZipFile:
-            print("[SKIP] 不是合法 zip：%s" % rel)
+            hits.append((rel, "corrupt-office-zip(BadZipFile)"))
         return
+    base = os.path.basename(path)
     ext = os.path.splitext(path)[1].lower()
-    if ext not in TEXT_EXT:
+    if include_bytecode and ext in (".pyc", ".pyo"):
+        try:
+            with open(path, "rb") as fh:
+                raw = fh.read()
+        except Exception:
+            return
+        seen_before = len(hits)
+        scan_text(raw.decode("utf-8", "ignore"), rel, hits)
+        # 避免 latin-1 与 utf-8 重复报同一条，但捕获 utf-8 忽略掉的字节模式
+        utf8_pats = {p for _, p in hits[seen_before:]}
+        tmp_hits = []
+        scan_text(raw.decode("latin-1", "ignore"), rel, tmp_hits)
+        for lbl, pat in tmp_hits:
+            if pat not in utf8_pats:
+                hits.append((lbl, pat))
+        return
+    if ext not in TEXT_EXT and base not in TEXT_NAMES:
+        if ext != "":
+            return
+        try:
+            if os.path.getsize(path) > 2 * 1024 * 1024:
+                return
+            with open(path, "rb") as fh:
+                raw = fh.read()
+        except Exception:
+            return
+        if b"\x00" in raw[:4096]:
+            return
+        scan_text(decode_text_bytes(raw), rel, hits)
         return
     try:
-        data = open(path, encoding="utf-8").read()
+        with open(path, "rb") as fh:
+            raw = fh.read()
     except Exception:
         return
-    scan_text(data, rel, hits)
+    scan_text(decode_text_bytes(raw), rel, hits)
 
 
 def main():
-    raw_targets = sys.argv[1:] or ["."]
+    args = sys.argv[1:]
+    include_bytecode = False
+    raw_targets = []
+    for a in args:
+        if a == "--include-bytecode":
+            include_bytecode = True
+        else:
+            raw_targets.append(a)
+    if not raw_targets:
+        raw_targets = ["."]
     hits = []
     scanned = 0
     for raw_t in raw_targets:
@@ -126,11 +183,11 @@ def main():
             print("[FAIL] 扫描路径不存在：%s" % target)
             return 2
         if os.path.isfile(target):
-            scan_file(target, REPO_ROOT, hits)
+            scan_file(target, REPO_ROOT, hits, include_bytecode=include_bytecode)
             scanned += 1
         else:
-            for path in iter_files(target):
-                scan_file(path, target, hits)
+            for path in iter_files(target, include_bytecode=include_bytecode):
+                scan_file(path, target, hits, include_bytecode=include_bytecode)
                 scanned += 1
 
     if hits:

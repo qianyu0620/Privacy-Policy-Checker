@@ -89,6 +89,32 @@ def normalize_base_url(base_url: str) -> str:
     return u
 
 
+def validate_http_base_url(base_url: str) -> str:
+    """规范化并校验 baseUrl 必须为 http:// 或 https:// 且含有效主机名。"""
+    from urllib.parse import urlsplit
+    u = normalize_base_url(base_url)
+    if not u:
+        raise ValueError("接口地址不能为空")
+    sp = urlsplit(u)
+    if sp.scheme.lower() not in ("http", "https") or not sp.hostname:
+        raise ValueError("接口地址只支持 http:// 或 https://")
+    return u
+
+
+def sanitize_api_key(api_key: str) -> str:
+    """清理不可见零宽字符与误粘贴的 Bearer 前缀，并拒绝非法控制/非 ASCII 字符。"""
+    import re
+    s = str(api_key or "").translate({
+        0x200B: None, 0x200C: None, 0x200D: None, 0xFEFF: None, 0x2060: None,
+    }).strip()
+    s = re.sub(r"^bearer\s+", "", s, flags=re.I).strip()
+    for ch in s:
+        code = ord(ch)
+        if code < 0x20 or code >= 0x7F:
+            raise ValueError("API Key 包含非法字符（如中文或控制字符），请重新复制粘贴")
+    return s
+
+
 def provider_for_base_url(base_url):
     """按 baseUrl 找回服务商预设（去尾斜杠、归一化端点后缀、忽略大小写）。
 
@@ -106,6 +132,10 @@ def provider_for_base_url(base_url):
             return p
         if p_url == "https://api.deepseek.com" and url == "https://api.deepseek.com/v1":
             return p
+        if p_url == "http://127.0.0.1:11434/v1" and url in (
+            "http://localhost:11434/v1", "http://[::1]:11434/v1"
+        ):
+            return p
     return None
 
 
@@ -118,20 +148,23 @@ def default_model_for(base_url):
 
 
 def is_keyless_base_url(base_url: str) -> bool:
-    """判断接口地址是否允许不填 API Key（如 Ollama 或本机回环 OpenAI 兼容服务）。"""
+    """判断接口地址是否允许不填 API Key（仅限 http/https 的 Ollama 或本机回环服务）。"""
     import ipaddress
-    from urllib.parse import urlparse
+    from urllib.parse import urlsplit
 
-    p = provider_for_base_url(base_url)
-    if p and p.get("requiresKey") is False:
-        return True
     raw = normalize_base_url(base_url)
     if not raw:
         return False
     try:
-        host = (urlparse(raw).hostname or "").strip().lower().strip("[]").rstrip(".")
+        sp = urlsplit(raw)
     except Exception:
         return False
+    if sp.scheme.lower() not in ("http", "https"):
+        return False
+    p = provider_for_base_url(raw)
+    if p and p.get("requiresKey") is False:
+        return True
+    host = (sp.hostname or "").strip().lower().strip("[]").rstrip(".")
     if not host:
         return False
     if host == "localhost":

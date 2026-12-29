@@ -26,8 +26,18 @@ import uuid
 STATE_DIR = os.environ.get("PRIVACY_STATE_DIR") or os.path.join(
     os.path.expanduser("~"), ".privacy-compliance")
 STATE_FILE = os.path.join(STATE_DIR, "beta.json")
+_DEFAULT_STATE_FILE = STATE_FILE
 ENV_VAR = "BETA_PACKAGE_ANALYSIS_ENABLED"
 _FLAG_LOCK = threading.Lock()
+
+
+def _state_path():
+    if STATE_FILE != _DEFAULT_STATE_FILE:
+        return os.path.dirname(STATE_FILE) or ".", STATE_FILE
+    env_dir = os.environ.get("PRIVACY_STATE_DIR")
+    if env_dir:
+        return env_dir, os.path.join(env_dir, "beta.json")
+    return STATE_DIR, STATE_FILE
 
 _TRUE = {"1", "true", "yes", "on", "启用", "开"}
 
@@ -41,20 +51,23 @@ def _from_env():
 
 def _read_state():
     """返回 (bool|None, degraded: bool)。"""
+    _, state_file = _state_path()
     try:
-        with open(STATE_FILE, encoding="utf-8") as f:
+        with open(state_file, encoding="utf-8") as f:
             data = json.load(f)
     except FileNotFoundError:
         return None, False
     except (OSError, ValueError):
         # 文件坏了：不抛，退回环境变量，同时如实告诉调用方
         return None, True
-    val = data.get("enabled") if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None, True
+    val = data.get("enabled")
     if isinstance(val, bool):
         return val, False
     if isinstance(val, str):
         return val.strip().lower() in _TRUE, False
-    return None, False
+    return None, True
 
 
 def is_enabled(config: dict | None = None) -> dict:
@@ -64,9 +77,10 @@ def is_enabled(config: dict | None = None) -> dict:
           "updatedAt": str|None}，source 说明这个值是谁定的，便于前端提示。
     """
     updated = None
+    _, state_file = _state_path()
     try:
-        if os.path.exists(STATE_FILE):
-            updated = _mtime(STATE_FILE)
+        if os.path.exists(state_file):
+            updated = _mtime(state_file)
     except OSError:
         pass
 
@@ -91,14 +105,15 @@ def set_enabled(value) -> dict:
     else:
         value = bool(value)
     with _FLAG_LOCK:
-        os.makedirs(STATE_DIR, exist_ok=True)
-        tmp = "%s.%d.%s.tmp" % (STATE_FILE, os.getpid(), uuid.uuid4().hex[:8])
+        state_dir, state_file = _state_path()
+        os.makedirs(state_dir, exist_ok=True)
+        tmp = "%s.%d.%s.tmp" % (state_file, os.getpid(), uuid.uuid4().hex[:8])
         try:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump({"enabled": value, "envVar": ENV_VAR,
                            "note": "由隐私合规检测工作台写入，勿手改结构"},
                           f, ensure_ascii=False, indent=1)
-            os.replace(tmp, STATE_FILE)
+            os.replace(tmp, state_file)
         finally:
             if os.path.exists(tmp):
                 try:

@@ -701,11 +701,204 @@ def infer(no: str, source: str = "", mode: str = "") -> Dict:
     return base
 
 
-def guide_for(no: str, source: str = "", mode: str = "") -> Dict:
-    """取某项的现场校验指引（显式配置优先，否则兜底推断）。"""
-    g = GUIDES.get(no)
+_TITLE_GUIDE_KEYS = [
+    (("无法正常访问", "无法访问"), "5.1.1.2"),
+    (("主动提示", "首次关注"), "5.1.1.4"),
+    (("难以访问",), "5.1.4.1"),
+    (("4次点击", "四次点击"), "5.1.4.2"),
+    (("固定路径",), "5.1.4.3"),
+    (("字号", "颜色", "对比"), "5.1.4.4"),
+    (("逐一列出", "逐一列明"), "5.1.3.1"),
+    (("同步告知目的",), "5.1.3.5"),
+    (("不满14周岁", "未成年人"), "5.2.1.1"),
+    (("撤回同意",), "5.2.3.1"),
+    (("显著区分个性化",), "5.2.4.2"),
+    (("退出或关闭个性化", "关闭个性化推送"), "5.2.4.5"),
+    (("主动触发敏感功能",), "5.2.7.1"),
+    (("特殊敏感行为", "显著提示"), "5.2.7.2"),
+    (("同步停止", "停止个人信息收集"), "5.2.8.1"),
+    (("投诉处理机制", "投诉渠道"), "5.8.4.1"),
+    (("客服热线号码", "客服热线公示"), "5.8.4.4"),
+    (("客服热线接通",), "5.8.4.5"),
+    (("地理位置", "位置信息"), "5.7.1.1"),
+    (("生物识别", "人脸"), "5.7.2.1"),
+    (("录音", "录像", "拍摄"), "5.7.3.1"),
+    (("相册", "图片"), "5.7.4.1"),
+]
+
+_TITLE_CUSTOM_GUIDES = [
+    (("日历",), {
+        "kind": KIND_CAPTURE,
+        "where": "日程/提醒/活动订阅等功能入口",
+        "how": ["触发需读写日历的业务功能，观察权限弹窗与目的说明", "抓包核对是否读取全量日程信息"],
+        "look": ["是否仅在用户主动添加日程时申请日历权限", "是否读取与当前业务无关的历史日程"],
+        "shot": "日历权限说明弹窗 + 系统权限弹窗截图",
+    }),
+    (("应用程序列表", "软件安装列表", "应用安装列表"), {
+        "kind": KIND_CAPTURE,
+        "where": "应用启动首屏与主要业务页面（配合抓包/行为监控）",
+        "how": ["使用动态检测/抓包工具观察是否调用获取已安装应用列表接口", "核对隐私政策中披露的目的与场景"],
+        "look": ["是否存在无合理业务场景读取全量应用安装列表", "静置期间是否周期性上报安装列表"],
+        "shot": "接口调用日志/抓包截图 + 政策对应条款截图",
+    }),
+    (("设备信息", "设备识别码"), {
+        "kind": KIND_CAPTURE,
+        "where": "应用冷启动及各主要业务页（配合抓包/行为监控）",
+        "how": ["记录启动前后获取 IMEI/IMSI/OAID/Android ID 等字段的时机与频次", "对照隐私政策披露范围"],
+        "look": ["是否收集不可变更的唯一设备识别码", "同意隐私政策前是否提前采集设备标识"],
+        "shot": "行为监控日志/抓包记录 + 同意前网络请求截图",
+    }),
+    (("短信",), {
+        "kind": KIND_CAPTURE,
+        "where": "登录/验证码/消息分享等功能页",
+        "how": ["触发验证码或短信功能，观察是否申请读取短信内容权限", "拒绝权限后确认是否支持手动输入"],
+        "look": ["非默认短信应用是否违规读取短信内容", "拒绝后是否仍可正常使用对应功能"],
+        "shot": "权限申请弹窗 + 手动输入替代路径截图",
+    }),
+    (("通话记录",), {
+        "kind": KIND_CAPTURE,
+        "where": "客服拨号/电话认证相关功能页",
+        "how": ["触发拨号或客服功能，观察是否申请读取通话记录权限", "抓包核对是否上报通话记录"],
+        "look": ["非默认电话应用是否违规申请通话记录权限"],
+        "shot": "拨号界面 + 系统权限弹窗截图",
+    }),
+    (("通讯录",), {
+        "kind": KIND_CAPTURE,
+        "where": "联系人选择/转账/推荐好友等功能页",
+        "how": ["触发通讯录功能，观察是否仅选取单个联系人而非读取全量通讯录", "拒绝权限后确认是否可手动输入号码"],
+        "look": ["是否上传全量通讯录", "申请前是否说明明确使用目的"],
+        "shot": "通讯录选择页/权限弹窗 + 抓包记录",
+    }),
+    (("传感器",), {
+        "kind": KIND_CAPTURE,
+        "where": "应用启动与开屏广告/摇一摇场景",
+        "how": ["监控加速度/陀螺仪等传感器调用频次", "核对隐私政策是否说明使用目的"],
+        "look": ["是否滥用传感器实现违规开屏跳转", "是否超出必要频次收集传感器数据"],
+        "shot": "传感器调用监控截图 + 开屏页截图",
+    }),
+    (("剪贴板", "剪切板"), {
+        "kind": KIND_CAPTURE,
+        "where": "应用启动及前后台切换场景",
+        "how": ["复制一段测试文本后启动或切换回应用，监控是否自动读取剪贴板"],
+        "look": ["是否在无用户粘贴/口令识别需求时悄悄读取剪贴板"],
+        "shot": "剪贴板读取行为监控日志截图",
+    }),
+    (("自启动", "关联启动"), {
+        "kind": KIND_UI,
+        "where": "应用退出后后台进程监控与系统设置",
+        "how": ["关闭应用后观察系统进程与唤醒记录", "检查应用设置内是否提供关联启动开关"],
+        "look": ["非服务必需场景是否发生自启动或关联启动其他应用", "是否由用户自主选择开启"],
+        "shot": "关联启动记录截图 + 应用设置开关截图",
+    }),
+    (("双清单", "共享个人信息基本情况", "收集个人信息基本情况"), {
+        "kind": KIND_HYBRID,
+        "where": "应用内「我的」→ 设置 → 隐私设置 / 个人信息保护双清单",
+        "how": ["在应用内查找「已收集个人信息清单」和「与第三方共享个人信息清单」", "逐项核对内容是否与实际功能及 SDK 一致"],
+        "look": ["双清单是否入口清晰、可直接浏览", "是否包含名称、类型、目的、方式与接收方"],
+        "shot": "双清单入口页 + 两份清单内容截图",
+    }),
+    (("开屏",), {
+        "kind": KIND_UI,
+        "where": "应用冷启动开屏页与弹窗信息窗口",
+        "how": ["多次冷启动观察开屏广告与弹窗关闭/跳过按钮", "测试非按钮区域是否误触发跳转"],
+        "look": ["关闭/跳过按钮是否明显易点", "是否存在整屏跳转诱导或误导点击"],
+        "shot": "开屏页与弹窗完整截图（标注关闭按钮）",
+    }),
+    (("欺骗用户下载", "误导下载"), {
+        "kind": KIND_UI,
+        "where": "应用内广告位、弹窗与下载引导按钮",
+        "how": ["检查弹窗与下载按钮文案是否清晰", "确认点击后是否弹出二次确认且符合预期"],
+        "look": ["是否存在偷梁换柱、伪装关闭按钮诱导下载其他应用"],
+        "shot": "相关弹窗/按钮界面截图",
+    }),
+    (("便捷卸载",), {
+        "kind": KIND_UI,
+        "where": "系统桌面/应用管理卸载流程",
+        "how": ["尝试常规卸载应用，观察是否顺利完成且无诱导挽留障碍"],
+        "look": ["是否可便捷卸载、卸载后无残留后台服务"],
+        "shot": "系统卸载确认页截图",
+    }),
+    (("适龄",), {
+        "kind": KIND_HYBRID,
+        "where": "应用注册登录首屏与适龄提示弹窗",
+        "how": ["查看注册登录界面及信息展示前是否显著显示适龄标识"],
+        "look": ["适龄标识是否清晰醒目且位于显著位置"],
+        "shot": "注册登录页/适龄提示弹窗截图",
+    }),
+]
+
+
+def _guide_by_title(title: str):
+    t = (title or "").strip()
+    if not t:
+        return None
+    for kws, target_no in _TITLE_GUIDE_KEYS:
+        if any(k in t for k in kws):
+            return GUIDES.get(target_no)
+    for kws, g in _TITLE_CUSTOM_GUIDES:
+        if any(k in t for k in kws):
+            return g
+    return None
+
+
+_NON_SNS_PLATFORMS = frozenset({"miniapp", "harmony", "android", "ios", "app"})
+_APP_SECTION_DEFAULT = {
+    "5.1": {"kind": KIND_UI, "where": "应用设置 / 隐私政策入口",
+            "how": ["进入应用按实际入口逐项核对隐私政策与告知文案"],
+            "look": ["界面表现是否与政策声明一致"], "shot": _COMMON_SHOT},
+    "5.2": {"kind": KIND_UI, "where": "首次启动与功能权限弹窗",
+            "how": ["触发对应功能，记录授权弹窗与同意时机"],
+            "look": ["授权时机与文案是否合规"], "shot": "授权弹窗截图"},
+    "5.3": {"kind": KIND_HYBRID, "where": "业务表单与权限触发场景",
+            "how": ["走一遍相关业务表单并观察收集字段"],
+            "look": ["字段是否超出最小必要"], "shot": "表单截图"},
+    "5.4": {"kind": KIND_UI, "where": "应用启动、弹窗与权限设置页",
+            "how": ["观察弹窗、权限申请频次与退出选项"],
+            "look": ["是否存在频繁骚扰、强制或误导"], "shot": "弹窗/设置截图"},
+    "5.5": {"kind": KIND_CAPTURE, "where": "第三方跳转与 SDK",
+            "how": ["抓包核对第三方 SDK 请求"], "look": ["是否有清单外第三方"],
+            "shot": "抓包域名截图"},
+    "5.6": {"kind": KIND_UI, "where": "「我的」/ 设置 / 隐私与账号管理",
+            "how": ["走一遍查询、更正、删除、撤回同意与注销路径"],
+            "look": ["权利是否可顺畅实现"], "shot": "操作截图"},
+    "5.7": {"kind": KIND_CAPTURE, "where": "敏感权限与信息采集场景",
+            "how": ["抓包 + 现场触发"], "look": ["是否超范围采集"],
+            "shot": "抓包与界面截图"},
+    "5.8": {"kind": KIND_HYBRID, "where": "应用全流程与设置页",
+            "how": ["界面表现与政策声明互证"], "look": ["是否存在隐瞒或误导"],
+            "shot": "对照截图"},
+}
+
+
+def _is_non_sns(platform: str, title: str) -> bool:
+    p = (platform or "").strip().lower()
+    if p in _NON_SNS_PLATFORMS:
+        return True
+    if not p and any(k in (title or "") for k in ("App", "APP", "小程序", "元服务")):
+        return True
+    return False
+
+
+def guide_for(no: str, source: str = "", mode: str = "", title: str = "", platform: str = "") -> Dict:
+    """取某项的现场校验指引（按标题语义优先；非号类口径不回退 97 项号类 GUIDES）。"""
+    non_sns = _is_non_sns(platform, title)
+    g = _guide_by_title(title) if title else None
+    if g is None and not non_sns:
+        g = GUIDES.get(no)
     if g is None:
-        g = infer(no, source, mode)
+        if non_sns:
+            sec = _APP_SECTION_DEFAULT.get(_section_of(no), {
+                "kind": KIND_HYBRID, "where": "应用实际功能页面",
+                "how": ["结合政策文本与界面表现核对"],
+                "look": ["行为是否与声明一致"], "shot": _COMMON_SHOT,
+            })
+            g = dict(sec)
+            if source == "功能实测" or mode == "manual":
+                g["kind"] = KIND_CAPTURE if re.search(r"^5\.[2357]\.", no) else g["kind"]
+            elif source == "两者结合" or mode == "hybrid":
+                g["kind"] = KIND_HYBRID
+        else:
+            g = infer(no, source, mode)
     out = dict(g)
     out.setdefault("kind", KIND_UI)
     out["where"] = out.get("where", "")
@@ -713,6 +906,14 @@ def guide_for(no: str, source: str = "", mode: str = "") -> Dict:
     out["look"] = list(out.get("look") or [])
     out["shot"] = out.get("shot", "")
     out["format"] = out.get("format", "")
+    if non_sns:
+        # 避免 _TITLE_GUIDE_KEYS 命中的 SNS 条目把公众号措辞漏给 App/小程序/元服务
+        if "公众号/服务号" in out["where"] or "公众号" in out["where"] or "服务号" in out["where"]:
+            out["where"] = "应用内隐私设置 / 对应功能页面"
+        out["how"] = [
+            s.replace("公众号/服务号", "应用").replace("号内", "应用内")
+            for s in out["how"]
+        ]
     return out
 
 

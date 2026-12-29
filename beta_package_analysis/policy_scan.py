@@ -28,6 +28,9 @@ import re
 import zipfile
 from typing import Dict, Iterable, List, Optional
 
+from .limits import ZIP_ERRORS
+from .safety import safe_name
+
 # 中文短语按「精确子串」匹配，英文按小写子串匹配。
 # 只放**专指短语**：`政策`/`协议`/`隐私` 这类泛词会把「隐私计算」「保密协议」全命中，
 # 用在判断「有没有隐私政策入口」上会造出假阳性（宽松档踩过完全一样的坑）。
@@ -154,7 +157,7 @@ def _entry_reader(zf: zipfile.ZipFile, names: List[str], max_bytes: int):
                     yield b
                     if budget <= 0:
                         return
-        except (zipfile.BadZipFile, OSError, RuntimeError):
+        except ZIP_ERRORS:
             # 加密条目（有的加固壳会把 assets 加密）读不出来，跳过即可
             continue
 
@@ -201,8 +204,8 @@ def _looks_binary_entry(name: str) -> bool:
 def scan_zip(zf: zipfile.ZipFile, max_bytes: int = 64 * 1024 * 1024) -> Dict[str, object]:
     """扫 zip 里所有像文本的条目（APK 与 IPA 通用）。"""
     try:
-        names = [i.filename for i in zf.infolist()]
-    except (zipfile.BadZipFile, OSError):
+        names = [i.filename for i in zf.infolist() if safe_name(i.filename)]
+    except ZIP_ERRORS:
         return {"hasEntry": False, "phrases": {}, "urls": [],
                 "httpsUrls": [], "httpUrls": [], "plaintextEntry": False,
                 "scanned": [], "skipped": "读取条目失败"}
@@ -210,6 +213,7 @@ def scan_zip(zf: zipfile.ZipFile, max_bytes: int = 64 * 1024 * 1024) -> Dict[str
                if (n.lower().endswith(_TEXTY) or _looks_binary_entry(n))
                and not n.endswith("/")]
     acc = _Acc()
+    actual_scanned: List[str] = []
     budget = max_bytes
     for name in targets:
         if budget <= 0:
@@ -218,19 +222,16 @@ def scan_zip(zf: zipfile.ZipFile, max_bytes: int = 64 * 1024 * 1024) -> Dict[str
             info = zf.getinfo(name)
         except KeyError:
             continue
-        if info.file_size > budget:
-            continue
         try:
             with zf.open(info) as f:
-                while True:
-                    b = f.read(_CHUNK)
+                actual_scanned.append(name)
+                while budget > 0:
+                    b = f.read(min(_CHUNK, budget))
                     if not b:
                         break
                     budget -= len(b)
                     acc.feed(b)
-                    if budget <= 0:
-                        break
-        except (zipfile.BadZipFile, OSError, RuntimeError):
+        except ZIP_ERRORS:
             pass
         acc.flush()
     acc.flush()
@@ -244,7 +245,7 @@ def scan_zip(zf: zipfile.ZipFile, max_bytes: int = 64 * 1024 * 1024) -> Dict[str
         "httpsUrls": https,
         "httpUrls": http,
         "plaintextEntry": bool(http) and not https,
-        "scanned": targets[:400],
+        "scanned": actual_scanned[:400],
         "skipped": "",
     }
 

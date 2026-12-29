@@ -6,7 +6,7 @@ def safe_name(name):
     if not isinstance(name, str) or '\x00' in name:
         return False
     normal = name.replace('\\', '/')
-    drive = bool(re.match(r'^[A-Za-z]:($|/)', normal))
+    drive = bool(re.match(r'^[A-Za-z]:', normal))
     return not (normal.startswith('/') or drive or '..' in normal.split('/'))
 
 def redact(value):
