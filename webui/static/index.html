@@ -183,7 +183,7 @@
   <details class="strip" id="card-beta">
     <summary>
       <span class="strip-t">Beta 包解析</span>
-      <span class="strip-n">导入 APK / IPA / 小程序包，读出权限、组件与第三方 SDK，列出该去实测的项</span>
+      <span class="strip-n">导入 APK / IPA / 鸿蒙 HAP / 小程序包，读出权限、组件与第三方 SDK，列出该去实测的项</span>
       <span class="badge" id="betaBadge">已关闭</span>
       <span class="strip-act">设置</span>
     </summary>
@@ -193,7 +193,7 @@
         <span class="mini" id="betaNote">开关本机生效，无需重启。</span>
       </div>
       <p class="hint">开启后可在这里导入安装包。解析只读内存、不落盘执行，条目数与单文件体积都有上限。结果只给「待核实」证据，不代替抓包实测。</p>
-      <label class="f"><span>安装包</span><input type="file" id="betaFile" accept=".apk,.ipa,.wxapkg,.wxa"></label>
+      <label class="f"><span>安装包</span><input type="file" id="betaFile" accept=".apk,.ipa,.hap,.hsp,.wxapkg,.wxa"></label>
       <label class="f"><span>小程序 AppID<em>仅 PC 微信 V1MMWX 加密包离线解密需填</em></span><input id="betaWxid" placeholder="留空即可；遇到 V1MMWX 加密 .wxapkg 时填入 wx… 自动离线解密" spellcheck="false" autocomplete="off"></label>
       <label class="cb block"><input type="checkbox" id="betaUseAi"> 解析后让 AI 研判（用上面「AI 语义研判」的 Key 与模型）</label>
       <p class="hint">静态证据只能证明「包里具备这个能力」，证明不了「运行时真这么干」。勾选后模型会结合权限、Manifest 配置、代码里的敏感 API 引用、SDK 指纹与 iOS 用途说明，对每个检测项给出<strong>建议结论</strong>与依据，并说明还缺什么、该抓什么包。最终结论仍以你的实测为准。</p>

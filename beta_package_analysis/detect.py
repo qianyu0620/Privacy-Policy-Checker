@@ -16,5 +16,7 @@ def detect_format(path_or_bytes):
 def detect_path(path):
     s=str(path).lower()
     if s.endswith('.apk'): return 'apk'
+    if s.endswith('.ipa'): return 'ipa'
+    if s.endswith('.hap') or s.endswith('.hsp'): return 'hap'
     if s.endswith('.wxapkg') or s.endswith('.wxa'): return 'wxapkg'
     return detect_format(path)

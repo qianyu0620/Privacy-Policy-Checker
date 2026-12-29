@@ -84,6 +84,16 @@ _KNOWN_SDK_VENDORS = (
     "firebase", "mob", "sharesdk", "openinstall", "shumei", "数美", "同盾",
     "网易易盾", "阿里云", "腾讯云", "华为hms", "hms", "mipush", "小米推送",
     "oppopush", "vivopush",
+    "卓信", "zxid", "数盟", "shuzilm", "顶象", "dingxiang", "极验", "geetest",
+    "诸葛", "zhuge", "数数", "thinkingdata", "热云", "reyun", "火山引擎",
+    "volcengine", "applog", "快手", "kwad", "百青藤", "sigmob", "topon",
+    "anythink", "tradplus", "京准通", "jadyun", "秒针", "miaozhen", "天翼",
+    "移动认证", "cmic", "闪验", "shanyan", "个验", "秒验", "secverify",
+    "融云", "rongcloud", "环信", "easemob", "云信", "声网", "agora",
+    "即构", "zego", "trtc", "bytertc", "七鱼", "qiyukf", "美洽", "meiqia",
+    "智齿", "sobot", "udesk", "七陌", "合合", "intsig", "旷视", "megvii",
+    "商汤", "sensetime", "慧眼", "讯飞", "iflytek", "银联", "unionpay",
+    "荣耀推送", "hihonor",
 )
 _SDK_FUNC_WORDS = (
     "推送", "统计", "定位", "地图", "崩溃", "风控", "埋点", "广告",
@@ -107,9 +117,11 @@ _CONTEXT_SYNONYMS: Dict[str, Tuple[str, ...]] = {
     "通讯录/通话/短信": ("通讯录", "联系人", "短信", "通话"),
     "IMEI/设备唯一标识": ("设备标识", "唯一标识", "设备识别"),
     "IMSI/SIM信息": ("sim", "运营商"),
-    "OAID/广告标识": ("广告标识", "oaid", "idfa"),
+    "OAID/广告标识": ("广告标识", "oaid", "idfa", "zxid", "卓信", "odid"),
     "MAC地址": ("mac",),
     "剪贴板": ("剪贴", "粘贴板"),
+    "传感器信息": ("传感器", "加速度", "陀螺仪", "摇一摇", "重力"),
+    "生物识别/人脸证照": ("人脸", "生物识别", "活体", "指纹", "声纹", "面容", "身份证"),
 }
 
 _GENERIC_ANCHORS = {
@@ -129,13 +141,14 @@ _REMOTE_DATA_CATEGORIES: List[Tuple[str, Tuple[str, ...], bool]] = [
     ("通讯录/通话/短信", ("通讯录", "联系人信息", "通话记录", "短信内容", "sms", "call log"), True),
     ("IMEI/设备唯一标识", ("imei", "meid", "设备唯一标识", "设备识别码", "硬件序列号", "serial number", "udid", "idfa"), True),
     ("IMSI/SIM信息", ("imsi", "iccid", "sim卡信息", "sim序列号"), True),
-    ("OAID/广告标识", ("oaid", "aaid", "vaid", "广告标识", "idfv", "gaid"), True),
+    ("OAID/广告标识", ("oaid", "aaid", "vaid", "广告标识", "idfv", "gaid", "zxid", "卓信id", "odid"), True),
     ("Android ID", ("android id", "android_id", "安卓id"), True),
     ("IP地址", ("ip地址", "ip address"), False),
     ("设备型号/系统", ("设备型号", "操作系统版本", "设备品牌", "屏幕分辨率"), False),
     ("网络信息", ("网络类型", "网络状态", "运营商"), False),
     ("日志/崩溃信息", ("日志信息", "崩溃信息", "crash", "诊断数据", "错误日志"), False),
-    ("传感器信息", ("传感器", "加速度", "陀螺仪"), False),
+    ("传感器信息", ("传感器", "加速度", "陀螺仪", "摇一摇", "重力感应"), True),
+    ("生物识别/人脸证照", ("人脸", "面部识别", "活体检测", "指纹识别", "声纹", "生物识别", "身份证照片", "银行卡号"), True),
 ]
 
 _NEGATION_RE = re.compile(

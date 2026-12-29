@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-11",
+  "updated": "2026-12-29",
   "permissions": [
     {
       "permission": "android.permission.READ_CALENDAR",
@@ -1309,6 +1309,83 @@
         "5.8.7.1"
       ],
       "note": "移动安全联盟 OAID 提供方权限（华硕等机型）；属合规首选标识路径"
+    },
+    {
+      "permission": "com.android.permission.GET_INSTALLED_APPS",
+      "label": "读取已安装应用列表（国产终端联盟权限）",
+      "group": "APP_LIST",
+      "dangerous": true,
+      "special": false,
+      "infoTypes": [
+        "设备上已安装的应用清单"
+      ],
+      "personalInfoCategory": "应用列表",
+      "ruleNos": [
+        "5.7.2.1",
+        "5.3.1.1"
+      ],
+      "note": "小米/OPPO/vivo/荣耀/华为等联合规范的应用列表动态授权权限"
+    },
+    {
+      "permission": "android.permission.USE_EXACT_ALARM",
+      "label": "精确闹钟唤醒（免用户授权）",
+      "group": "ALARM",
+      "dangerous": false,
+      "special": true,
+      "infoTypes": [
+        "后台精确定时唤醒能力"
+      ],
+      "personalInfoCategory": "其他",
+      "ruleNos": [
+        "5.4.6.1",
+        "5.3.3.2"
+      ],
+      "note": "Android 13+ 非闹钟/日历类应用滥用易构成后台静默唤醒"
+    },
+    {
+      "permission": "android.permission.DETECT_SCREEN_CAPTURE",
+      "label": "检测截屏事件",
+      "group": "SCREEN",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "用户截屏行为"
+      ],
+      "personalInfoCategory": "其他",
+      "ruleNos": [
+        "5.5.1.3"
+      ],
+      "note": "Android 14+ 截屏监测权限"
+    },
+    {
+      "permission": "android.permission.DETECT_SCREEN_RECORDING",
+      "label": "检测录屏事件",
+      "group": "SCREEN",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "用户录屏行为"
+      ],
+      "personalInfoCategory": "其他",
+      "ruleNos": [
+        "5.5.1.3"
+      ],
+      "note": "Android 15+ 录屏监测权限"
+    },
+    {
+      "permission": "android.permission.ACCESS_ADSERVICES_AD_ID",
+      "label": "访问 Privacy Sandbox 广告 ID",
+      "group": "AD",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "广告标识（Privacy Sandbox）"
+      ],
+      "personalInfoCategory": "设备信息",
+      "ruleNos": [
+        "5.8.7.1"
+      ],
+      "note": ""
     }
   ]
 }

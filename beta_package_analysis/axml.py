@@ -438,6 +438,8 @@ class Manifest:
     declared_permissions: List[str] = field(default_factory=list)  # <permission> 自定义
     components: List[Component] = field(default_factory=list)
     features: List[str] = field(default_factory=list)
+    queries_packages: List[str] = field(default_factory=list)
+    queries_intents: List[str] = field(default_factory=list)
 
     def permission_names(self) -> List[str]:
         return [p.name for p in self.permissions if p.name]
@@ -459,6 +461,8 @@ class Manifest:
             "permissions": [p.name for p in self.permissions],
             "customPermissions": list(self.declared_permissions),
             "features": list(self.features),
+            "queriesPackages": list(self.queries_packages),
+            "queriesIntents": list(self.queries_intents),
             "components": [
                 {"kind": c.kind, "name": c.name, "exported": c.exported,
                  "permission": c.permission, "authorities": c.authorities,
@@ -559,6 +563,17 @@ def read_manifest(buf: bytes) -> Manifest:
         name = node.value("name")
         if name and name not in m.features:
             m.features.append(name)
+
+    for qnode in mani.find_all("queries"):
+        for pkg_node in qnode.find_all("package"):
+            pname = pkg_node.value("name")
+            if pname and pname not in m.queries_packages:
+                m.queries_packages.append(pname)
+        for inode in qnode.find_all("intent"):
+            for act in inode.find_all("action"):
+                aname = act.value("name")
+                if aname and aname not in m.queries_intents:
+                    m.queries_intents.append(aname)
 
     return m
 

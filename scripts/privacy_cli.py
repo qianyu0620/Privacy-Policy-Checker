@@ -218,7 +218,8 @@ def _artifact_has_raw_facts(art):
         for k in ("manifest", "permissions", "packages", "usage",
                   "capabilities", "thirdPartyFrameworks", "assets", "nativeLibs",
                   "apiRefs", "policyPages", "appConfig", "privacyCollected",
-                  "requiredReasonAPIs", "trackingDomains")
+                  "requiredReasonAPIs", "trackingDomains",
+                  "harmonyPermissions", "ohpmPackages", "dexGraph", "macho")
     )
 
 
@@ -1061,6 +1062,8 @@ def _guess_platform(result):
     fmt = (result.get("format") or "").lower()
     if fmt == "ipa":
         return "ios"
+    if fmt == "hap":
+        return "harmony"
     if fmt in ("apk", "wxapkg", "zip"):
         return "android" if fmt != "wxapkg" else "miniapp"
     return "android"

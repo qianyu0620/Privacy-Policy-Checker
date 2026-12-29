@@ -10,7 +10,8 @@
       "platforms": [
         "android",
         "ios",
-        "miniapp"
+        "miniapp",
+        "harmony"
       ],
       "packages": [
         "com.umeng.analytics",
@@ -55,6 +56,10 @@
       "iosClasses": [
         "UMConfigure",
         "MobClick"
+      ],
+      "ohpmPackages": [
+        "@umeng/analytics",
+        "@umeng/common"
       ]
     },
     {
@@ -309,7 +314,8 @@
       "platforms": [
         "android",
         "ios",
-        "miniapp"
+        "miniapp",
+        "harmony"
       ],
       "packages": [
         "com.sensorsdata.analytics",
@@ -347,6 +353,9 @@
       ],
       "bundles": [
         "SensorsAnalyticsSDK.bundle"
+      ],
+      "ohpmPackages": [
+        "@sensorsdata/analytics"
       ]
     },
     {
@@ -625,7 +634,8 @@
       "category": "推送通知",
       "platforms": [
         "android",
-        "ios"
+        "ios",
+        "harmony"
       ],
       "packages": [
         "cn.jpush.android",
@@ -663,6 +673,10 @@
       "frameworks": [],
       "iosClasses": [
         "JPUSHService"
+      ],
+      "ohpmPackages": [
+        "@jg/push",
+        "jpush-harmony-sdk"
       ]
     },
     {
@@ -1629,7 +1643,8 @@
       "platforms": [
         "android",
         "ios",
-        "miniapp"
+        "miniapp",
+        "harmony"
       ],
       "packages": [
         "com.amap.api",
@@ -1691,6 +1706,11 @@
       ],
       "bundles": [
         "AMap.bundle"
+      ],
+      "ohpmPackages": [
+        "@amap/amap_lbs_map3d",
+        "@amap/amap_lbs_location",
+        "@amap/amap_lbs_common"
       ]
     },
     {
@@ -1701,7 +1721,8 @@
       "platforms": [
         "android",
         "ios",
-        "miniapp"
+        "miniapp",
+        "harmony"
       ],
       "packages": [
         "com.baidu.location",
@@ -1757,6 +1778,11 @@
       ],
       "bundles": [
         "mapapi.bundle"
+      ],
+      "ohpmPackages": [
+        "@bdmap/map",
+        "@bdmap/loc",
+        "@bdmap/base"
       ]
     },
     {
@@ -1767,7 +1793,8 @@
       "platforms": [
         "android",
         "ios",
-        "miniapp"
+        "miniapp",
+        "harmony"
       ],
       "packages": [
         "com.tencent.map",
@@ -1813,6 +1840,9 @@
       ],
       "bundles": [
         "TencentMapSDK.bundle"
+      ],
+      "ohpmPackages": [
+        "@tencentmap/map"
       ]
     },
     {
@@ -1860,7 +1890,8 @@
       "platforms": [
         "android",
         "ios",
-        "miniapp"
+        "miniapp",
+        "harmony"
       ],
       "packages": [
         "com.alipay.sdk",
@@ -1903,6 +1934,9 @@
       ],
       "bundles": [
         "AlipaySDK.bundle"
+      ],
+      "ohpmPackages": [
+        "@alipay/afservicesdk"
       ]
     },
     {
@@ -1953,7 +1987,8 @@
       "category": "登录分享",
       "platforms": [
         "android",
-        "ios"
+        "ios",
+        "harmony"
       ],
       "packages": [
         "com.tencent.mm.opensdk"
@@ -1988,6 +2023,9 @@
       "iosClasses": [
         "WXApi",
         "WXApiObject"
+      ],
+      "ohpmPackages": [
+        "@tencent/wechat_open_sdk"
       ]
     },
     {
@@ -5337,6 +5375,529 @@
       "permissions": [],
       "purposes": [
         "小程序统计分析"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.zx.sdk",
+      "name": "卓信 ID SDK（ZXID）",
+      "vendor": "中互智安（中国互联网协会 / 信通院体系）",
+      "category": "风控安全",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.zx.sdk",
+        "com.zx.a"
+      ],
+      "classes": [
+        "com.zx.sdk.api.ZXManager"
+      ],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "ZXSDK"
+      ],
+      "iosClasses": [
+        "ZXSDK"
+      ],
+      "collects": [
+        "设备信息（制造商/型号/系统信息/OAID/ZXID）",
+        "网络状态",
+        "应用版本"
+      ],
+      "permissions": [
+        "android.permission.ACCESS_NETWORK_STATE"
+      ],
+      "purposes": [
+        "设备标识（卓信 ID）",
+        "安全风控"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "国内信通院体系设备标识 SDK，常见于金融/航旅/政企 App。",
+      "confidence": 0.92
+    },
+    {
+      "id": "com.zhuge.analysis",
+      "name": "诸葛 io（ZhugeIO）",
+      "vendor": "北京诸葛云游科技有限公司",
+      "category": "统计分析",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.zhuge.analysis"
+      ],
+      "classes": [
+        "com.zhuge.analysis.stat.ZhugeSDK"
+      ],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "ZhugeioAnalytics"
+      ],
+      "iosClasses": [
+        "Zhuge"
+      ],
+      "collects": [
+        "设备信息（品牌/型号/系统/分辨率/OAID）",
+        "网络类型与运营商",
+        "页面行为埋点"
+      ],
+      "permissions": [
+        "android.permission.ACCESS_NETWORK_STATE"
+      ],
+      "purposes": [
+        "用户行为统计分析",
+        "转化追踪"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "cn.udesk",
+      "name": "Udesk / 容联七陌客服 SDK",
+      "vendor": "北京容联七陌科技有限公司",
+      "category": "客服",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "cn.udesk"
+      ],
+      "classes": [
+        "cn.udesk.UdeskSDKManager"
+      ],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "UdeskSDK"
+      ],
+      "iosClasses": [
+        "UdeskManager"
+      ],
+      "collects": [
+        "设备信息（型号/系统）",
+        "网络状态",
+        "客服会话文本/图片/附件"
+      ],
+      "permissions": [
+        "android.permission.ACCESS_NETWORK_STATE"
+      ],
+      "purposes": [
+        "在线客服与工单"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.intsig.ocr",
+      "name": "合合信息 OCR / TextIn SDK",
+      "vendor": "上海合合信息科技股份有限公司",
+      "category": "其他",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.intsig.ocr",
+        "com.intsig.idcard",
+        "com.intsig.bankcard",
+        "com.intsig.cc"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "ISIDCardPreviewController",
+        "ISBankCardPreviewController"
+      ],
+      "iosClasses": [
+        "ISIDCardPreviewController",
+        "ISBankCardPreviewController"
+      ],
+      "collects": [
+        "摄像头画面",
+        "拍摄/上传的身份证/银行卡/证件图像与识别文字",
+        "设备基础信息"
+      ],
+      "permissions": [
+        "android.permission.CAMERA"
+      ],
+      "purposes": [
+        "证件/银行卡/名片 OCR 识别"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "涉及敏感身份证件与银行卡信息，需明确告知本地或云端识别及存储策略。",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.baidu.ocr",
+      "name": "百度大脑文字识别 OCR SDK",
+      "vendor": "北京百度网讯科技有限公司",
+      "category": "其他",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.baidu.ocr.sdk",
+        "com.baidu.ocr.ui"
+      ],
+      "classes": [
+        "com.baidu.ocr.sdk.OCR"
+      ],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "AipOcrSdk"
+      ],
+      "iosClasses": [
+        "AipOcrService"
+      ],
+      "collects": [
+        "摄像头画面",
+        "拍摄/上传的身份证/银行卡/文字图像",
+        "设备基础信息"
+      ],
+      "permissions": [
+        "android.permission.CAMERA"
+      ],
+      "purposes": [
+        "证件/银行卡/通用文字 OCR 识别"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.tencent.ocr",
+      "name": "腾讯云文字识别 OCR SDK",
+      "vendor": "腾讯云计算",
+      "category": "其他",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.tencent.ocr"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "OcrSDKKit"
+      ],
+      "iosClasses": [
+        "OcrSDKKit"
+      ],
+      "collects": [
+        "摄像头画面",
+        "拍摄/上传的身份证/银行卡/文字图像",
+        "设备基础信息"
+      ],
+      "permissions": [
+        "android.permission.CAMERA"
+      ],
+      "purposes": [
+        "证件/银行卡/文字 OCR 识别"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.88
+    },
+    {
+      "id": "com.huawei.hms.scankit",
+      "name": "华为统一扫码服务（HMS ScanKit）",
+      "vendor": "华为技术有限公司",
+      "category": "其他",
+      "platforms": [
+        "android"
+      ],
+      "packages": [
+        "com.huawei.hms.hmsscankit",
+        "com.huawei.hms.ml.scan"
+      ],
+      "classes": [
+        "com.huawei.hms.hmsscankit.ScanUtil"
+      ],
+      "assets": [],
+      "so": [],
+      "frameworks": [],
+      "collects": [
+        "摄像头画面（扫码）",
+        "设备型号与系统信息"
+      ],
+      "permissions": [
+        "android.permission.CAMERA"
+      ],
+      "purposes": [
+        "二维码/条形码扫描识别"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.huawei.hms.location",
+      "name": "华为定位服务（HMS Location）",
+      "vendor": "华为技术有限公司",
+      "category": "地图定位",
+      "platforms": [
+        "android"
+      ],
+      "packages": [
+        "com.huawei.hms.location"
+      ],
+      "classes": [
+        "com.huawei.hms.location.FusedLocationProviderClient"
+      ],
+      "assets": [],
+      "so": [],
+      "frameworks": [],
+      "collects": [
+        "位置信息（GPS/WiFi/基站融合定位）",
+        "设备信息"
+      ],
+      "permissions": [
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_COARSE_LOCATION"
+      ],
+      "purposes": [
+        "融合定位与地理围栏"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.92
+    },
+    {
+      "id": "com.ss.bytertc",
+      "name": "火山引擎实时音视频（ByteRTC）",
+      "vendor": "北京火山引擎科技有限公司",
+      "category": "音视频",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.ss.bytertc",
+        "com.bytedance.realx"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [
+        "libbytertc.so"
+      ],
+      "frameworks": [
+        "VolcEngineRTC"
+      ],
+      "iosClasses": [
+        "ByteRTCVideo"
+      ],
+      "collects": [
+        "摄像头画面",
+        "麦克风音频",
+        "网络质量与设备信息"
+      ],
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO"
+      ],
+      "purposes": [
+        "实时音视频通话与直播"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.kwai.opensdk",
+      "name": "快手开放平台 SDK",
+      "vendor": "北京快手科技有限公司",
+      "category": "登录分享",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.kwai.opensdk"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "KwaiSDK"
+      ],
+      "iosClasses": [
+        "KSApi"
+      ],
+      "collects": [
+        "社交账号授权信息",
+        "应用安装状态探测",
+        "设备基础信息"
+      ],
+      "permissions": [],
+      "purposes": [
+        "快手账号登录与内容分享"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.fm.openinstall",
+      "name": "OpenInstall 渠道归因 SDK",
+      "vendor": "深圳分秒网络",
+      "category": "统计分析",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.fm.openinstall"
+      ],
+      "classes": [
+        "com.fm.openinstall.OpenInstall"
+      ],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "OpenInstallSDK"
+      ],
+      "iosClasses": [
+        "OpenInstallSDK"
+      ],
+      "collects": [
+        "设备信息（OAID/Android ID/IP/屏幕尺寸）",
+        "剪贴板（安装参数还原）"
+      ],
+      "permissions": [
+        "android.permission.ACCESS_NETWORK_STATE"
+      ],
+      "purposes": [
+        "渠道来源统计与一键拉起"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "高频读取剪贴板还原安装渠道参数，需重点核查读取时机。",
+      "confidence": 0.9
+    },
+    {
+      "id": "cn.jiguang.share",
+      "name": "极光分享 SDK（JShare）",
+      "vendor": "极光（深圳和讯华谷）",
+      "category": "登录分享",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "cn.jiguang.share"
+      ],
+      "classes": [
+        "cn.jiguang.share.android.api.JShareInterface"
+      ],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "JShare"
+      ],
+      "iosClasses": [
+        "JSHAREService"
+      ],
+      "collects": [
+        "社交账号信息",
+        "应用安装状态",
+        "设备信息"
+      ],
+      "permissions": [
+        "android.permission.ACCESS_NETWORK_STATE"
+      ],
+      "purposes": [
+        "第三方登录与社交分享"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.miaozhen",
+      "name": "秒针系统广告监测 SDK",
+      "vendor": "明略科技 / 秒针系统",
+      "category": "广告营销",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.miaozhen.mzmonitor"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "MZMonitor"
+      ],
+      "iosClasses": [
+        "MZMonitor"
+      ],
+      "collects": [
+        "设备信息（OAID/IDFA/MAC/Android ID/IP）",
+        "广告曝光与点击行为"
+      ],
+      "permissions": [
+        "android.permission.ACCESS_NETWORK_STATE"
+      ],
+      "purposes": [
+        "广告投放效果监测"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.88
+    },
+    {
+      "id": "com.alibaba.wireless.security",
+      "name": "阿里无线保镖（SecurityGuard）",
+      "vendor": "阿里巴巴集团",
+      "category": "风控安全",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.alibaba.wireless.security"
+      ],
+      "classes": [
+        "com.alibaba.wireless.security.open.SecurityGuardManager"
+      ],
+      "assets": [
+        "yw_1222.jpg"
+      ],
+      "so": [
+        "libsgmain.so",
+        "libsgsecuritybody.so"
+      ],
+      "frameworks": [
+        "SecurityGuardSDK"
+      ],
+      "iosClasses": [
+        "SecurityGuardOpenSDK"
+      ],
+      "collects": [
+        "设备指纹信息",
+        "运行环境与防篡改风控特征"
+      ],
+      "permissions": [
+        "android.permission.ACCESS_NETWORK_STATE"
+      ],
+      "purposes": [
+        "安全签名与风控防护"
       ],
       "sdkType": "第三方SDK",
       "notes": "",

@@ -154,6 +154,14 @@ _SENSITIVE_METHODS: List[Tuple[str, str, str, str, List[str], str]] = [
     ("com.alipay.sdk.app.AuthTask", "authV2", "支付宝授权登录", "账号授权信息", ["5.1.3.3", "5.7.13.1"], "需实测"),
     ("com.tencent.cloud.huiyansdkface.facelight.api.WbCloudFaceVerifySdk", "initSdk", "腾讯云慧眼人脸核身", "人脸生物特征与活体视频", ["5.7.8.1", "5.2.2.1"], "需实测"),
     ("com.alipay.mobile.security.zim.api.ZIMFacade", "verify", "阿里云实人认证", "人脸生物特征与活体视频", ["5.7.8.1", "5.2.2.1"], "需实测"),
+    # --- 隐蔽绕过、卓信 ID 与社交分享（Camille / PrivacySentry 对抗清单）---
+    ("android.media.MediaDrm", "getPropertyByteArray", "读取 MediaDrm 硬件唯一 ID", "Widevine 硬件永久标识", ["5.7.3.1", "5.2.1.4"], "需实测"),
+    ("android.content.pm.PackageManager", "queryIntentActivities", "批量查询桌面应用/意图", "已安装应用列表可见性探测", ["5.7.2.1", "5.3.1.1"], "需实测"),
+    ("android.content.pm.PackageManager", "queryIntentServices", "查询其他应用服务", "已安装应用服务探测", ["5.7.2.1"], "需实测"),
+    ("android.os.SystemProperties", "get", "读取底层系统硬件属性", "硬件/序列号底层属性", ["5.7.3.1"], "需实测"),
+    ("com.zx.sdk.api.ZXManager", "init", "卓信 ID 初始化", "设备标识与安全风控", ["5.7.3.1", "5.8.7.1"], "需实测"),
+    ("com.zx.sdk.api.ZXManager", "getZXID", "读取卓信 ID（ZXID）", "设备标识与安全风控", ["5.7.3.1", "5.8.7.1"], "需实测"),
+    ("cn.sharesdk.framework.ShareSDK", "initSDK", "ShareSDK 初始化", "社交账号与分享", ["5.1.3.3", "5.2.1.7"], "需实测"),
 ]
 
 _APP_SUPERCLASSES = frozenset({
@@ -161,36 +169,108 @@ _APP_SUPERCLASSES = frozenset({
     "androidx.multidex.MultiDexApplication",
     "android.support.multidex.MultiDexApplication",
 })
+_PROVIDER_SUPERCLASSES = frozenset({
+    "android.content.ContentProvider",
+    "androidx.core.content.FileProvider",
+})
 
-_EARLY_INIT_METHODS = frozenset({"onCreate", "attachBaseContext", "<init>"})
-_SAFE_PREINIT_TOKENS = ("preInit", "initWithoutStart", "updatePrivacyShow", "updatePrivacyAgree", "setAgreePrivacy", "setUserAgreePrivacy")
+_EARLY_INIT_METHODS = frozenset({"onCreate", "attachBaseContext", "<init>", "<clinit>"})
+_SAFE_PREINIT_TOKENS = (
+    "preInit", "initWithoutStart", "updatePrivacyShow", "updatePrivacyAgree",
+    "setAgreePrivacy", "setUserAgreePrivacy", "setAuth", "submitPolicyGrantResult",
+    "setAuthorizedState", "setAgreePrivacyStrategy",
+)
 
-_SDK_GATES_ANDROID: List[Tuple[str, str, Set[Tuple[str, str]], List[Tuple[str, str]], List[str], str]] = [
+# 每条门禁：(sdk_id, sdk_name, triggers, req_groups, rules, miss_suggested)
+# req_groups 中每个元素为 (显示名, [替代 (cls, method) ...])；method="<subclass>" 表示匹配继承父类
+_SDK_GATES_ANDROID: List[Tuple[str, str, Set[Tuple[str, str]], List[Tuple[str, List[Tuple[str, str]]]], List[str], str]] = [
     (
         "com.amap.api", "高德地图/定位 SDK",
         {("com.amap.api.location.AMapLocationClient", "startLocation"), ("com.amap.api.location.AMapLocationClient", "<init>")},
-        [("com.amap.api.location.AMapLocationClient", "updatePrivacyShow"), ("com.amap.api.location.AMapLocationClient", "updatePrivacyAgree")],
+        [
+            ("updatePrivacyShow", [("com.amap.api.location.AMapLocationClient", "updatePrivacyShow")]),
+            ("updatePrivacyAgree", [("com.amap.api.location.AMapLocationClient", "updatePrivacyAgree")]),
+        ],
         ["5.2.1.7", "5.5.2.3"], "倾向不符合",
     ),
     (
         "com.baidu.map", "百度地图/定位 SDK",
         {("com.baidu.location.LocationClient", "start"), ("com.baidu.location.LocationClient", "<init>")},
-        [("com.baidu.location.LocationClient", "setAgreePrivacy")],
+        [("setAgreePrivacy", [("com.baidu.location.LocationClient", "setAgreePrivacy")])],
         ["5.2.1.7", "5.5.2.3"], "倾向不符合",
     ),
     (
         "com.tencent.map", "腾讯地图/定位 SDK",
         {("com.tencent.map.geolocation.TencentLocationManager", "requestLocationUpdates"), ("com.tencent.map.geolocation.TencentLocationManager", "requestSingleFreshLocation")},
-        [("com.tencent.map.geolocation.TencentLocationManager", "setUserAgreePrivacy")],
+        [("setUserAgreePrivacy", [("com.tencent.map.geolocation.TencentLocationManager", "setUserAgreePrivacy")])],
         ["5.2.1.7", "5.5.2.3"], "倾向不符合",
     ),
     (
         "com.umeng", "友盟统计 SDK",
         {("com.umeng.commonsdk.UMConfigure", "init")},
-        [("com.umeng.commonsdk.UMConfigure", "preInit")],
+        [("preInit", [("com.umeng.commonsdk.UMConfigure", "preInit")])],
+        ["5.2.1.7"], "需实测",
+    ),
+    (
+        "cn.jpush", "极光推送/认证 SDK",
+        {("cn.jpush.android.api.JPushInterface", "init"), ("cn.jiguang.verifysdk.api.JVerificationInterface", "loginAuth")},
+        [("JCollectionAuth.setAuth", [("cn.jiguang.api.utils.JCollectionAuth", "setAuth")])],
+        ["5.2.1.7"], "需实测",
+    ),
+    (
+        "com.mob", "MobTech（ShareSDK / 秒验）",
+        {("com.mob.secverify.SecVerify", "verify"), ("cn.sharesdk.framework.ShareSDK", "initSDK")},
+        [("MobSDK.submitPolicyGrantResult", [("com.mob.MobSDK", "submitPolicyGrantResult")])],
+        ["5.2.1.7", "5.5.2.3"], "倾向不符合",
+    ),
+    (
+        "com.bytedance.openadsdk", "穿山甲广告 SDK",
+        {("com.bytedance.sdk.openadsdk.TTAdSdk", "init")},
+        [("TTCustomController", [
+            ("com.bytedance.sdk.openadsdk.TTCustomController", "<subclass>"),
+            ("com.bytedance.sdk.openadsdk.TTAdConfig$Builder", "customController"),
+            ("com.bytedance.sdk.openadsdk.TTAdConfig$Builder", "ttCustomController"),
+        ])],
+        ["5.5.2.3", "5.7.2.1"], "需实测",
+    ),
+    (
+        "com.qq.e", "优量汇广告 SDK",
+        {("com.qq.e.comm.managers.GDTAdSdk", "init")},
+        [("GlobalSetting/initWithoutStart", [
+            ("com.qq.e.comm.managers.setting.GlobalSetting", "setAgreePrivacyStrategy"),
+            ("com.qq.e.comm.managers.setting.GlobalSetting", "setEnableCollectAppInstallStatus"),
+            ("com.qq.e.comm.managers.GDTAdSdk", "initWithoutStart"),
+        ])],
+        ["5.5.2.3", "5.2.1.7"], "需实测",
+    ),
+    (
+        "com.kwad", "快手联盟广告 SDK",
+        {("com.kwad.sdk.api.KsAdSDK", "init")},
+        [("KsCustomController", [
+            ("com.kwad.sdk.api.KsCustomController", "<subclass>"),
+            ("com.kwad.sdk.api.SdkConfig$Builder", "customController"),
+            ("com.kwad.sdk.api.SdkConfig$Builder", "setCustomController"),
+        ])],
+        ["5.5.2.3", "5.7.2.1"], "需实测",
+    ),
+    (
+        "com.baidu.mobstat", "百度移动统计 SDK",
+        {("com.baidu.mobstat.StatService", "start")},
+        [("StatService.setAuthorizedState", [("com.baidu.mobstat.StatService", "setAuthorizedState")])],
         ["5.2.1.7"], "需实测",
     ),
 ]
+
+_WATCH_STRINGS = frozenset({
+    "android_id",
+    "content://sms",
+    "content://com.android.contacts",
+    "content://call_log",
+    "pm list packages",
+    "/sys/class/net/wlan0/address",
+    "device_name",
+    "bluetooth_name",
+})
 
 _FLUTTER_CHANNEL_TOKENS = (
     "flutter.baseflow.com/geolocator",
@@ -465,8 +545,9 @@ def _walk_code_item(reader: _DexReader, code_off: int, budget_left: int) -> Tupl
 
 def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
                       max_code_units: int = _MAX_CODE_UNITS_PER_DEX,
-                      app_class: str = "") -> Dict[str, Any]:
-    """解析单个 DEX 字节块，提取敏感 API 调用链、合规前置门禁、启动期风险、自启动调度点与网络端点。"""
+                      app_class: str = "",
+                      provider_classes: Optional[Set[str]] = None) -> Dict[str, Any]:
+    """解析单个 DEX 字节块，提取敏感 API 调用链、隐蔽绕过、合规前置门禁、启动期风险与网络端点。"""
     empty: Dict[str, Any] = {
         "callChains": [],
         "schedulingCalls": [],
@@ -505,6 +586,8 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
     scheduling_hits: List[Dict[str, str]] = []
     seen_sched: Set[Tuple[str, str]] = set()
     app_classes: Set[str] = {app_class} if app_class else set()
+    prov_classes: Set[str] = set(provider_classes or ())
+    seen_superclasses: Set[str] = set()
     all_called_pairs: Set[Tuple[str, str]] = set()
     budget = max(0, int(max_code_units))
     methods_scanned = 0
@@ -525,10 +608,16 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
         super_type_idx = struct.unpack_from("<I", reader.buf, cls_off + 8)[0]
         if super_type_idx != 0xFFFFFFFF:
             sup_name = reader.get_type(super_type_idx)
+            if sup_name:
+                seen_superclasses.add(sup_name)
             if sup_name in _APP_SUPERCLASSES:
                 cname = reader.get_type(cls_type_idx)
                 if cname:
                     app_classes.add(cname)
+            elif sup_name in _PROVIDER_SUPERCLASSES:
+                cname = reader.get_type(cls_type_idx)
+                if cname:
+                    prov_classes.add(cname)
         class_data_off = struct.unpack_from("<I", reader.buf, cls_off + 24)[0]
         if class_data_off == 0 or class_data_off >= reader.size:
             continue
@@ -569,8 +658,12 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
                         interesting = set()
                         for si in sidxs:
                             sv = reader.get_string(si)
-                            if sv in ("android_id", "content://sms", "content://com.android.contacts", "content://call_log"):
+                            if sv in _WATCH_STRINGS:
                                 interesting.add(sv)
+                            elif "pm list packages" in sv:
+                                interesting.add("pm list packages")
+                            elif "/sys/class/net/wlan0/address" in sv:
+                                interesting.add("/sys/class/net/wlan0/address")
                         if interesting:
                             method_strings[midx] = interesting
         except (_DexParseError, struct.error):
@@ -602,13 +695,35 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
         if meta and callee_idx not in seen_sinks:
             seen_sinks.add(callee_idx)
             sensitive_callees.append((callee_idx, meta, f"{_short_cls(cls_name)}.{m_name}"))
-        elif cls_name in ("android.provider.Settings$Secure", "android.provider.Settings$System") and m_name == "getString":
+        elif cls_name in ("android.provider.Settings$Secure", "android.provider.Settings$System", "android.provider.Settings$Global") and m_name == "getString":
             if any("android_id" in method_strings.get(c, ()) for c in callers):
                 seen_sinks.add(callee_idx)
                 sensitive_callees.append((
                     callee_idx,
                     ("读取 ANDROID_ID", "设备标识", ["5.7.3.1"], "需实测"),
                     f"{_short_cls(cls_name)}.getString(android_id)",
+                ))
+            if any(("device_name" in method_strings.get(c, ()) or "bluetooth_name" in method_strings.get(c, ())) for c in callers):
+                sensitive_callees.append((
+                    callee_idx,
+                    ("读取设备/蓝牙名称（常含用户姓名）", "设备名称", ["5.7.3.1"], "需实测"),
+                    f"{_short_cls(cls_name)}.getString(device_name)",
+                ))
+        elif (cls_name == "java.lang.Runtime" and m_name == "exec") or (cls_name == "java.lang.ProcessBuilder" and m_name in ("<init>", "command")):
+            if any("pm list packages" in method_strings.get(c, ()) for c in callers):
+                seen_sinks.add(callee_idx)
+                sensitive_callees.append((
+                    callee_idx,
+                    ("Shell 命令偷读应用列表", "已安装应用清单", ["5.7.2.1", "5.8.6.1"], "倾向不符合"),
+                    f"{_short_cls(cls_name)}.{m_name}(pm list packages)",
+                ))
+        elif cls_name in ("java.io.FileInputStream", "java.io.File", "java.io.FileReader") and m_name == "<init>":
+            if any("/sys/class/net/wlan0/address" in method_strings.get(c, ()) for c in callers):
+                seen_sinks.add(callee_idx)
+                sensitive_callees.append((
+                    callee_idx,
+                    ("直读 wlan0 硬件 MAC", "网卡硬件 MAC", ["5.7.3.1", "5.8.6.1"], "倾向不符合"),
+                    f"{_short_cls(cls_name)}.<init>(wlan0/address)",
                 ))
         elif cls_name == "android.content.ContentResolver" and m_name == "query":
             matched_uri = None
@@ -698,48 +813,50 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
                 "dex": dex_name,
             })
 
-    # 记录本 dex 命中的合规前置方法，供 multi-dex 合并核查避免跨 dex 误报
-    gate_methods_seen: List[str] = []
-    for _sid, _sname, _trigs, req_pairs, _rules, _sug in _SDK_GATES_ANDROID:
-        for req_cls, req_m in req_pairs:
-            if (req_cls, req_m) in all_called_pairs or any(
-                m == req_m and c.startswith(req_cls.rsplit(".", 2)[0]) for c, m in all_called_pairs
-            ):
-                gate_methods_seen.append(f"{req_cls}.{req_m}")
+    def _gate_alt_matched(alt_cls: str, alt_m: str) -> bool:
+        if alt_m == "<subclass>":
+            return alt_cls in seen_superclasses or any(sc == alt_cls for sc in seen_superclasses)
+        return (alt_cls, alt_m) in all_called_pairs or any(
+            m == alt_m and c.startswith(alt_cls.rsplit(".", 2)[0]) for c, m in all_called_pairs
+        )
 
-    # 5) 国内 SDK 合规前置门禁检查（高德/百度/腾讯定位隐私接口、友盟 preInit）
+    # 记录本 dex 命中的合规前置方法/控制器子类，供 multi-dex 合并核查避免跨 dex 误报
+    gate_methods_seen: List[str] = []
+    for _sid, _sname, _trigs, req_groups, _rules, _sug in _SDK_GATES_ANDROID:
+        for req_label, alts in req_groups:
+            if any(_gate_alt_matched(ac, am) for ac, am in alts):
+                gate_methods_seen.append(f"{_sid}:{req_label}")
+
+    # 5) 国内 SDK 合规前置门禁检查（定位隐私接口、友盟 preInit、极光/Mob/穿山甲/优量汇/快手/百度统计）
     sdk_gates: List[Dict[str, Any]] = []
-    for sdk_id, sdk_name, triggers, req_pairs, rules, miss_sug in _SDK_GATES_ANDROID:
+    for sdk_id, sdk_name, triggers, req_groups, rules, miss_sug in _SDK_GATES_ANDROID:
         if not (all_called_pairs & triggers):
             continue
         present = []
         missing = []
-        for req_cls, req_m in req_pairs:
-            found = (req_cls, req_m) in all_called_pairs or any(
-                m == req_m and c.startswith(req_cls.rsplit(".", 2)[0]) for c, m in all_called_pairs
-            )
-            if found:
-                present.append(req_m)
+        for req_label, alts in req_groups:
+            if any(_gate_alt_matched(ac, am) for ac, am in alts):
+                present.append(req_label)
             else:
-                missing.append(req_m)
+                missing.append(req_label)
         status = "missing" if missing else "present"
         sdk_gates.append({
             "sdkId": sdk_id,
             "sdkName": sdk_name,
-            "required": [m for _, m in req_pairs],
+            "required": [lbl for lbl, _ in req_groups],
             "present": present,
             "missing": missing,
             "status": status,
             "suggested": miss_sug if status == "missing" else "需实测",
             "rules": list(rules),
             "detail": (
-                f"调用了 {sdk_name} 核心接口，但未检出合规前置方法：{'、'.join(missing)}"
+                f"调用了 {sdk_name} 核心接口，但未检出合规前置/控制接口：{'、'.join(missing)}"
                 if missing else
-                f"调用了 {sdk_name} 并检出前置方法：{'、'.join(present)}（需动态核实调用时机先于初始化）"
+                f"调用了 {sdk_name} 并检出合规前置/控制接口：{'、'.join(present)}（需动态核实调用时机先于初始化）"
             ),
         })
 
-    # 6) Application.onCreate / attachBaseContext 启动期敏感初始化风险
+    # 6) Application.onCreate 与 ContentProvider.onCreate 启动期敏感初始化风险
     early_init_risks: List[Dict[str, Any]] = []
     seen_early: Set[str] = set()
     for ch in chains:
@@ -750,7 +867,21 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
         if "." not in head:
             continue
         h_cls, h_m = head.rsplit(".", 1)
-        if h_cls in app_classes and h_m in _EARLY_INIT_METHODS and c_str not in seen_early:
+        if h_m not in _EARLY_INIT_METHODS or c_str in seen_early:
+            continue
+        if h_cls in prov_classes:
+            seen_early.add(c_str)
+            early_init_risks.append({
+                "entry": head,
+                "chain": c_str,
+                "api": ch.get("api") or "",
+                "label": ch.get("label") or "",
+                "owner": ch.get("owner") or "app",
+                "rules": ["5.2.1.7", "5.2.1.4"],
+                "suggested": "需实测",
+                "detail": f"ContentProvider 启动期（{head}，早于 Application.onCreate 与隐私弹窗）可达敏感/SDK 初始化：{ch.get('label') or ch.get('api')}",
+            })
+        elif h_cls in app_classes:
             seen_early.add(c_str)
             early_init_risks.append({
                 "entry": head,
@@ -779,7 +910,8 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
 
 def analyze_apk_dex_graph(zf: zipfile.ZipFile, *, max_dex_bytes: int = 80 * 1024 * 1024,
                           max_total_bytes: int = 160 * 1024 * 1024,
-                          app_class: str = "") -> Dict[str, Any]:
+                          app_class: str = "",
+                          provider_classes: Optional[Set[str]] = None) -> Dict[str, Any]:
     """扫描 APK 内全部 DEX 文件并聚合调用链、合规门禁、启动期风险、自启动调度点与网络端点。"""
     all_chains: List[Dict[str, Any]] = []
     seen_chains: Set[str] = set()
@@ -814,7 +946,7 @@ def analyze_apk_dex_graph(zf: zipfile.ZipFile, *, max_dex_bytes: int = 80 * 1024
             truncated = True
             continue
         total_read += len(raw)
-        res = analyze_dex_bytes(raw, dex_name=info.filename, app_class=app_class)
+        res = analyze_dex_bytes(raw, dex_name=info.filename, app_class=app_class, provider_classes=provider_classes)
         if res.get("error"):
             continue
         scanned_dex.append(info.filename)
@@ -846,26 +978,25 @@ def analyze_apk_dex_graph(zf: zipfile.ZipFile, *, max_dex_bytes: int = 80 * 1024
             ep_parts.append(res["endpoints"])
 
     # 按跨 dex 汇总的 gateMethodsSeen 重新收敛门禁状态，杜绝 split-dex 误报
-    for sdk_id, sdk_name, _trigs, req_pairs, _rules, miss_sug in _SDK_GATES_ANDROID:
+    for sdk_id, sdk_name, _trigs, req_groups, _rules, miss_sug in _SDK_GATES_ANDROID:
         g = all_gates.get(sdk_id)
         if not g:
             continue
         present = []
         missing = []
-        for req_cls, req_m in req_pairs:
-            full = f"{req_cls}.{req_m}"
-            if full in all_gate_methods:
-                present.append(req_m)
+        for req_label, _alts in req_groups:
+            if f"{sdk_id}:{req_label}" in all_gate_methods:
+                present.append(req_label)
             else:
-                missing.append(req_m)
+                missing.append(req_label)
         g["present"] = present
         g["missing"] = missing
         g["status"] = "missing" if missing else "present"
         g["suggested"] = miss_sug if missing else "需实测"
         g["detail"] = (
-            f"调用了 {sdk_name} 核心接口，但未检出合规前置方法：{'、'.join(missing)}"
+            f"调用了 {sdk_name} 核心接口，但未检出合规前置/控制接口：{'、'.join(missing)}"
             if missing else
-            f"调用了 {sdk_name} 并检出前置方法：{'、'.join(present)}（需动态核实调用时机先于初始化）"
+            f"调用了 {sdk_name} 并检出合规前置/控制接口：{'、'.join(present)}（需动态核实调用时机先于初始化）"
         )
 
     return {

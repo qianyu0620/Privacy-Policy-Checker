@@ -171,11 +171,17 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
         except Exception as exc:
             out["dexError"] = "%s: %s" % (type(exc).__name__, exc)
 
-        # v2.1/v2.2 深度分析：DEX 轻量结构化调用链、SDK 合规门禁、启动期风险、自启动信号与网络端点提取
+        # v2.1/v2.2/v2.3 深度分析：DEX 轻量结构化调用链、SDK 合规门禁、启动期风险（含 ContentProvider）、自启动信号与网络端点提取
         try:
             from .dex_graph import analyze_apk_dex_graph, extract_autostart_signals
-            app_cls = str((out.get("manifest") or {}).get("applicationName") or "") if isinstance(out.get("manifest"), dict) else ""
-            dg = analyze_apk_dex_graph(zf, max_dex_bytes=_MAX_DEX_ENTRY, app_class=app_cls)
+            m_dict = out.get("manifest") if isinstance(out.get("manifest"), dict) else {}
+            app_cls = str(m_dict.get("applicationName") or "")
+            prov_cls = {
+                str(c.get("name") or "")
+                for c in (m_dict.get("components") or [])
+                if isinstance(c, dict) and c.get("kind") == "provider" and c.get("name")
+            }
+            dg = analyze_apk_dex_graph(zf, max_dex_bytes=_MAX_DEX_ENTRY, app_class=app_cls, provider_classes=prov_cls)
             eps = dg.pop("endpoints", None)
             out["dexGraph"] = dg
             out["autoStart"] = extract_autostart_signals(out.get("manifest"), dg.get("schedulingCalls"))
@@ -233,6 +239,9 @@ def parse_bytes(data: bytes, name: str = "artifact", wxid: str = "") -> Dict[str
                     if _looks_like_ipa(zf):
                         from .ipa import parse_ipa
                         return parse_ipa(data, name)
+                    from .hap import looks_like_hap, parse_hap
+                    if looks_like_hap(zf):
+                        return parse_hap(data, name)
                     if _looks_like_apk(zf):
                         result = _parse_apk(data)
                         result["name"] = name
@@ -241,8 +250,8 @@ def parse_bytes(data: bytes, name: str = "artifact", wxid: str = "") -> Dict[str
             pass
         # 是 zip 但不是安装包：如实说明，不猜
         return {"format": "zip", "size": len(data), "name": name,
-                "error": "zip 里既没有 AndroidManifest.xml 也没有 Payload/*.app，"
-                         "无法按 APK / IPA 解析"}
+                "error": "zip 里既没有 AndroidManifest.xml、Payload/*.app 也没有 module.json，"
+                         "无法按 APK / IPA / HAP 解析"}
 
     if data[:4] == b"dex\n":
         return {"format": "dex", "size": len(data), "name": name,
@@ -250,7 +259,7 @@ def parse_bytes(data: bytes, name: str = "artifact", wxid: str = "") -> Dict[str
 
     return {"format": "unknown", "size": len(data), "name": name,
             "header": data[:8].hex(),
-            "error": "无法识别的文件格式（支持 .apk / .wxapkg）"}
+            "error": "无法识别的文件格式（支持 .apk / .ipa / .hap / .wxapkg）"}
 
 
 def parse_file(path, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:

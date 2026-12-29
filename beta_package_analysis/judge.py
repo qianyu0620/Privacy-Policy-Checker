@@ -156,6 +156,8 @@ def _sdk_index() -> List[tuple]:
                 rows.append((ic.lower(), sdk, "objc"))
             for bd in sdk.get("bundles") or []:
                 rows.append((bd.lower(), sdk, "bundle"))
+            for op in sdk.get("ohpmPackages") or []:
+                rows.append((op.lower(), sdk, "ohpm"))
         _cache["sdk"] = rows
     return _cache["sdk"]
 
@@ -463,6 +465,53 @@ def _android_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
                        % (len(exported), names),
                        "确认同设备其他应用能否通过这些组件读取或写入个人信息",
                        "需实测", "high", source="manifest.exported"))
+
+    # Android 11+ <queries> 软件包可见性滥用核查
+    q_intents = [str(x) for x in _as_list(pkg.get("queriesIntents")) if isinstance(x, str) and x]
+    if any("android.intent.action.MAIN" in x for x in q_intents):
+        out.append(_ev(
+            "manifest", "5.7.2.1",
+            "AndroidManifest <queries> 声明了 android.intent.action.MAIN，可在 Android 11+ 获取桌面已安装应用列表可见性",
+            "核实是否配合 queryIntentActivities 在用户同意前或超范围枚举应用列表",
+            "需实测", "high", source="manifest.queries.main",
+        ))
+    q_pkgs = [str(x) for x in _as_list(pkg.get("queriesPackages")) if isinstance(x, str) and x]
+    if len(q_pkgs) >= 5:
+        out.append(_ev(
+            "manifest", "5.7.2.1",
+            "AndroidManifest <queries> 定向声明查询 %d 个第三方应用包名（示例：%s）"
+            % (len(q_pkgs), "、".join(q_pkgs[:5])),
+            "核实定向探测目标应用是否属业务必需，并在隐私政策中披露",
+            "需实测", "medium", source="manifest.queries.packages",
+        ))
+
+    # ContentProvider 静态注册抢跑风险（早于 Application.onCreate 与隐私弹窗）
+    is_packed = bool(_as_dict(pkg.get("packer")).get("packed"))
+    if not is_packed:
+        risky_provs = []
+        sdk_pkgs = [
+            (str(pk).lower(), str(s.get("name") or s.get("id") or ""))
+            for _, s, kind in _sdk_index() if kind == "pkg" and _is_collecting_sdk(s)
+            for pk in (s.get("packages") or []) if pk
+        ]
+        for c in _as_list(pkg.get("components")):
+            if not isinstance(c, dict) or c.get("kind") != "provider":
+                continue
+            cname = str(c.get("name") or "")
+            clow = cname.lower()
+            if "androidx.startup.initializationprovider" in clow:
+                risky_provs.append(cname)
+                continue
+            if any(_seg_match(clow, pk) for pk, _ in sdk_pkgs):
+                risky_provs.append(cname)
+        if risky_provs:
+            out.append(_ev(
+                "sdk-gate", "5.2.1.7",
+                "Manifest 静态注册了可能早于 Application.onCreate 执行的第三方/初始化 ContentProvider（%d 个）：%s"
+                % (len(risky_provs), "、".join(list(dict.fromkeys(risky_provs))[:5])),
+                "冷启动（同意隐私政策前）抓包并 Hook ContentProvider.onCreate，确认未偷跑初始化或采集设备标识",
+                "需实测", "high", source="manifest.provider.early",
+            ))
 
     # dex 里的敏感 API 引用痕迹（比权限声明更强的调用证据）
     out.extend(_api_ref_evidence(pkg))
@@ -845,8 +894,13 @@ def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
         str(b).replace("\\", "/").rsplit("/", 1)[-1].lower()
         for b in _as_list(pkg.get("bundles")) if isinstance(b, str) and b
     }
+    ohpm_names = {
+        str(o).lower() for o in _as_list(pkg.get("ohpmPackages")) if isinstance(o, str) and o
+    }
 
-    eff_plat = "android" if platform == "app" else ("miniapp" if platform == "harmony" else platform)
+    eff_plat = "android" if platform == "app" else (
+        "miniapp" if (platform == "harmony" and str(pkg.get("format") or "").lower() == "wxapkg") else platform
+    )
     for key, sdk, kind in rows:
         plats = sdk.get("platforms") or []
         if plats and eff_plat not in plats:
@@ -867,6 +921,8 @@ def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
             hit = (key in objc_classes)
         elif kind == "bundle":
             hit = (key in bundle_names)
+        elif kind == "ohpm":
+            hit = (key in ohpm_names)
         else:  # so
             hit = any(n == key for n in so_names)
         if hit:
@@ -1080,6 +1136,63 @@ def _feature_evidence(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]
                     "确认人脸/实人核身是否取得单独同意、明示存储期限及是否提供替代验证方式",
                     "需实测", "high", source="feature:biometric_kyc",
                 ))
+        elif fid == "ocr_identity":
+            msg = "复合业务功能线索「%s」（%s）" % (ft.get("name") or fid, summary)
+            for r in ("5.2.2.1", "5.7.9.1"):
+                out.append(_ev(
+                    "feature", r, msg,
+                    "确认身份证/银行卡等 OCR 识别是否在本地完成或明示上传云端，并取得用户单独同意",
+                    "需实测", "high", source="feature:ocr_identity",
+                ))
+    return out
+
+
+def _harmony_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
+    pkg = _as_dict(pkg)
+    out: List[Dict[str, Any]] = []
+    for hp in _as_list(pkg.get("harmonyPermissions")):
+        if not isinstance(hp, dict) or not hp.get("name"):
+            continue
+        pname = str(hp["name"])
+        label = str(hp.get("label") or pname.rsplit(".", 1)[-1])
+        info = str(hp.get("info") or "个人信息")
+        for r in _as_list(hp.get("rules")):
+            if isinstance(r, str) and r:
+                out.append(_ev(
+                    "permission", r,
+                    "module.json 声明了 %s（%s），涉及：%s%s"
+                    % (pname, label, info, ("，用途说明：" + str(hp["reason"])) if hp.get("reason") else ""),
+                    "真机实测该权限申请时机与授权提示，确认与隐私政策声明一致且未在同意前调用",
+                    "需实测", "high", source=pname,
+                ))
+    for mr in _as_list(pkg.get("missingPermissionReasons")):
+        if not isinstance(mr, dict) or not mr.get("name"):
+            continue
+        out.append(_ev(
+            "usage-missing", "5.1.3.6",
+            "module.json 申请了敏感权限 %s（%s），但未填写 reason 用途说明字段"
+            % (mr["name"], mr.get("label") or ""),
+            "在 module.json 中补齐明确具体的 reason 文案（说明业务场景与用途），避免被应用市场驳回",
+            "倾向不符合", "high", source="hap:reason:" + str(mr["name"]),
+        ))
+    exported = [
+        c for c in _as_list(pkg.get("components"))
+        if isinstance(c, dict) and c.get("exported") and not c.get("permission")
+    ]
+    if exported:
+        names = "、".join(str(c.get("name") or "?") for c in exported[:6])
+        out.append(_ev(
+            "manifest", "5.8.6.1",
+            "导出且未配置权限保护的 Ability/Extension %d 个（%s），其他应用可尝试拉起"
+            % (len(exported), names),
+            "核实导出组件的校验逻辑，确认不会泄露个人信息或被任意应用恶意拉起",
+            "需实测", "high", source="hap:exported",
+        ))
+    out.extend(_api_ref_evidence(pkg))
+    out.extend(_endpoint_evidence(pkg))
+    out.extend(_policy_entry_evidence(pkg))
+    out.extend(_sdk_evidence(pkg, "harmony"))
+    out.extend(_feature_evidence(pkg, "harmony"))
     return out
 
 
@@ -1455,6 +1568,8 @@ def evaluate(pkg: Dict[str, Any], platform: str = "android",
 
     if fmt == "ipa":
         raw = _ios_evidence(pkg)
+    elif fmt == "hap":
+        raw = _harmony_evidence(pkg)
     elif fmt == "wxapkg":
         raw = _miniapp_evidence(pkg)
     else:
@@ -1512,6 +1627,7 @@ def _no_key(no: str):
 _FORMAT_PLATFORM = {
     "apk": ("android", "APK"),
     "ipa": ("ios", "IPA"),
+    "hap": ("harmony", "鸿蒙 HAP 安装包"),
     "wxapkg": ("miniapp", "微信小程序包"),
 }
 
