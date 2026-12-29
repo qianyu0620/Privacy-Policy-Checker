@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import struct
+import sys
 import zipfile
 from collections import defaultdict
 from pathlib import Path
@@ -337,6 +338,24 @@ _SENSITIVE_FIELDS: Dict[Tuple[str, str], Tuple[str, str, List[str], str]] = {
     ("android.provider.CallLog$Calls", "CONTENT_URI"): ("访问通话记录", "通话记录", ["5.7.5.1"], "需实测"),
 }
 
+_SENSITIVE_FIELD_NAMES = frozenset(fn for _, fn in _SENSITIVE_FIELDS)
+_WATCH_STRING_EXACT_BYTES = tuple(
+    (s, bytes([len(b)]) + b + b"\x00")
+    for s in _WATCH_STRINGS
+    for b in (s.encode("ascii"),)
+)
+_WATCH_SUBSTRINGS = (
+    ("pm list packages", b"pm list packages"),
+    ("/sys/class/net/wlan0/address", b"/sys/class/net/wlan0/address"),
+)
+_GATE_METHOD_NAMES: Set[str] = {
+    am
+    for _sid, _sn, _tr, req_groups, _r, _s in _SDK_GATES_ANDROID
+    for _rl, alts in req_groups
+    for _ac, am in alts
+    if am != "<subclass>"
+}
+
 _SCHEDULING_METHODS: Dict[Tuple[str, str], str] = {
     ("android.app.job.JobScheduler", "schedule"): "JobScheduler.schedule",
     ("androidx.work.WorkManager", "enqueue"): "WorkManager.enqueue",
@@ -563,7 +582,102 @@ class _DexReader:
         return res
 
 
-def _walk_code_item(reader: _DexReader, code_off: int, budget_left: int) -> Tuple[List[int], List[int], List[int], int]:
+def _find_string_idx(reader: _DexReader, target: str) -> Optional[int]:
+    """在 DEX string_ids 中查找精确字符串索引：先 C 层字节预筛，再二分查找（无序表自动回退）。"""
+    n = reader.string_ids_size
+    if n <= 0:
+        return None
+    tb = target.encode("utf-8")
+    exact_mutf8 = (bytes([len(tb)]) + tb + b"\x00") if len(tb) < 128 else tb
+    if exact_mutf8 not in reader.buf:
+        return None
+    lo, hi = 0, n - 1
+    while lo <= hi:
+        mid = (lo + hi) >> 1
+        sv = reader.get_string(mid)
+        if sv == target:
+            return mid
+        if sv < target:
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    # 兜底：合成或非严格字典序 DEX 字符串表回退到线性扫描
+    unsorted = n <= 8192 or (
+        lo > 0 and reader.get_string(lo - 1) > reader.get_string(min(lo, n - 1))
+    )
+    if unsorted:
+        limit = min(n, _MAX_STRING_SCAN)
+        for si in range(limit):
+            if reader.get_string(si) == target:
+                return si
+    return None
+
+
+def _build_watch_field_idxs(reader: _DexReader) -> Dict[int, Tuple[str, str]]:
+    """预建本 DEX 中待关注的敏感静态字段索引表，避免字节码循环里数百万次 get_field。"""
+    if reader.field_ids_size <= 0:
+        return {}
+    name_idxs: Set[int] = set()
+    for fn in _SENSITIVE_FIELD_NAMES:
+        idx = _find_string_idx(reader, fn)
+        if idx is not None:
+            name_idxs.add(idx)
+    if not name_idxs:
+        return {}
+    out: Dict[int, Tuple[str, str]] = {}
+    off = reader.field_ids_off
+    end = off + reader.field_ids_size * 8
+    mv = memoryview(reader.buf)[off:end]
+    try:
+        for fi, (cls_idx, _type_idx, name_idx) in enumerate(struct.iter_unpack("<HHI", mv)):
+            if name_idx not in name_idxs:
+                continue
+            cls_name = reader.get_type(cls_idx)
+            fname = reader.get_string(name_idx)
+            if (cls_name, fname) in _SENSITIVE_FIELDS:
+                out[fi] = (cls_name, fname)
+    finally:
+        mv.release()
+    return out
+
+
+def _build_watch_string_idxs(reader: _DexReader) -> Dict[int, Tuple[str, ...]]:
+    """预建本 DEX 中待关注的字符串索引表，避免字节码循环里数百万次 get_string。"""
+    n = reader.string_ids_size
+    if n <= 0:
+        return {}
+    hits: Dict[int, Set[str]] = {}
+    buf = reader.buf
+    for tok, exact_b in _WATCH_STRING_EXACT_BYTES:
+        if exact_b not in buf:
+            continue
+        si = _find_string_idx(reader, tok)
+        if si is not None:
+            hits.setdefault(si, set()).add(tok)
+    sub_needed = [tok for tok, tb in _WATCH_SUBSTRINGS if tb in buf]
+    if sub_needed:
+        check_pm = "pm list packages" in sub_needed
+        check_wl = "/sys/class/net/wlan0/address" in sub_needed
+        limit = min(n, _MAX_STRING_SCAN)
+        for si in range(limit):
+            if si in hits:
+                continue
+            sv = reader.get_string(si)
+            if check_pm and "pm list packages" in sv:
+                hits.setdefault(si, set()).add("pm list packages")
+            elif check_wl and "/sys/class/net/wlan0/address" in sv:
+                hits.setdefault(si, set()).add("/sys/class/net/wlan0/address")
+    return {si: tuple(vals) for si, vals in hits.items()}
+
+
+def _walk_code_item(
+    reader: _DexReader,
+    code_off: int,
+    budget_left: int,
+    watch_field_idxs: Optional[Dict[int, Any]] = None,
+    watch_string_idxs: Optional[Dict[int, Any]] = None,
+    full_u16: Optional[memoryview] = None,
+) -> Tuple[List[int], List[int], List[int], int]:
     """解析单个 method 的 code_item，返回 (callee_method_idxs, field_idxs, string_idxs, units_used)。"""
     buf = reader.buf
     if code_off <= 0 or code_off + 16 > reader.size:
@@ -578,37 +692,143 @@ def _walk_code_item(reader: _DexReader, code_off: int, budget_left: int) -> Tupl
     callees: List[int] = []
     fields: List[int] = []
     strings: List[int] = []
+    opcode_widths = _OPCODE_WIDTHS
+    invoke_ops = _INVOKE_OPS
+    field_get_ops = _FIELD_GET_OPS
+    has_watch_fields = watch_field_idxs is None or bool(watch_field_idxs)
+    has_watch_strings = watch_string_idxs is None or bool(watch_string_idxs)
+
+    # 快速路径：复用 DEX 级全量 uint16 视图，避免百万次 memoryview 分配/释放
+    if full_u16 is not None and (insns_base & 1) == 0:
+        base_u = insns_base >> 1
+        end_u = base_u + insns_size
+        pc_u = base_u
+        while pc_u < end_u:
+            unit0 = full_u16[pc_u]
+            op = unit0 & 0xFF
+            if op == 0x00 and unit0 != 0x0000:
+                if unit0 == 0x0100 and pc_u + 2 <= end_u:
+                    width = 4 + full_u16[pc_u + 1] * 2
+                elif unit0 == 0x0200 and pc_u + 2 <= end_u:
+                    width = 2 + full_u16[pc_u + 1] * 4
+                elif unit0 == 0x0300 and pc_u + 4 <= end_u:
+                    elem_w = full_u16[pc_u + 1]
+                    sz = full_u16[pc_u + 2] | (full_u16[pc_u + 3] << 16)
+                    width = 4 + (sz * elem_w + 1) // 2
+                else:
+                    width = 1
+            else:
+                width = opcode_widths[op]
+            if width < 1 or pc_u + width > end_u:
+                break
+            if op in invoke_ops and pc_u + 2 <= end_u:
+                callees.append(full_u16[pc_u + 1])
+            elif has_watch_fields and op in field_get_ops and pc_u + 2 <= end_u:
+                fidx = full_u16[pc_u + 1]
+                if watch_field_idxs is None or fidx in watch_field_idxs:
+                    fields.append(fidx)
+            elif has_watch_strings and op == 0x1A and pc_u + 2 <= end_u:
+                sidx = full_u16[pc_u + 1]
+                if watch_string_idxs is None or sidx in watch_string_idxs:
+                    strings.append(sidx)
+            elif has_watch_strings and op == 0x1B and pc_u + 3 <= end_u:
+                sidx = full_u16[pc_u + 1] | (full_u16[pc_u + 2] << 16)
+                if watch_string_idxs is None or sidx in watch_string_idxs:
+                    strings.append(sidx)
+            pc_u += width
+        return callees, fields, strings, pc_u - base_u
+
     pc = 0
+    if sys.byteorder == "little":
+        raw_slice = None
+        units = None
+        try:
+            raw_slice = memoryview(buf)[insns_base : insns_base + insns_size * 2]
+            units = raw_slice.cast("H")
+        except (TypeError, ValueError):
+            if raw_slice is not None:
+                raw_slice.release()
+                raw_slice = None
+            units = None
+        if units is not None:
+            try:
+                while pc < insns_size:
+                    unit0 = units[pc]
+                    op = unit0 & 0xFF
+                    # 变长伪指令 payload（packed-switch / sparse-switch / fill-array-data）
+                    if op == 0x00 and unit0 != 0x0000:
+                        if unit0 == 0x0100 and pc + 2 <= insns_size:
+                            width = 4 + units[pc + 1] * 2
+                        elif unit0 == 0x0200 and pc + 2 <= insns_size:
+                            width = 2 + units[pc + 1] * 4
+                        elif unit0 == 0x0300 and pc + 4 <= insns_size:
+                            elem_w = units[pc + 1]
+                            sz = units[pc + 2] | (units[pc + 3] << 16)
+                            width = 4 + (sz * elem_w + 1) // 2
+                        else:
+                            width = 1
+                    else:
+                        width = opcode_widths[op]
+                    if width < 1 or pc + width > insns_size:
+                        break
+                    if op in invoke_ops and pc + 2 <= insns_size:
+                        callees.append(units[pc + 1])
+                    elif has_watch_fields and op in field_get_ops and pc + 2 <= insns_size:
+                        fidx = units[pc + 1]
+                        if watch_field_idxs is None or fidx in watch_field_idxs:
+                            fields.append(fidx)
+                    elif has_watch_strings and op == 0x1A and pc + 2 <= insns_size:
+                        sidx = units[pc + 1]
+                        if watch_string_idxs is None or sidx in watch_string_idxs:
+                            strings.append(sidx)
+                    elif has_watch_strings and op == 0x1B and pc + 3 <= insns_size:
+                        sidx = units[pc + 1] | (units[pc + 2] << 16)
+                        if watch_string_idxs is None or sidx in watch_string_idxs:
+                            strings.append(sidx)
+                    pc += width
+                return callees, fields, strings, pc
+            finally:
+                units.release()
+                if raw_slice is not None:
+                    raw_slice.release()
+
+    # 大端架构或极端视图异常回退路径
+    unpack_from = struct.unpack_from
     while pc < insns_size:
         byte_off = insns_base + pc * 2
-        unit0 = struct.unpack_from("<H", buf, byte_off)[0]
+        unit0 = unpack_from("<H", buf, byte_off)[0]
         op = unit0 & 0xFF
-        # 变长伪指令 payload（packed-switch / sparse-switch / fill-array-data）
         if op == 0x00 and unit0 != 0x0000:
             if unit0 == 0x0100 and pc + 2 <= insns_size:
-                sz = struct.unpack_from("<H", buf, byte_off + 2)[0]
+                sz = unpack_from("<H", buf, byte_off + 2)[0]
                 width = 4 + sz * 2
             elif unit0 == 0x0200 and pc + 2 <= insns_size:
-                sz = struct.unpack_from("<H", buf, byte_off + 2)[0]
+                sz = unpack_from("<H", buf, byte_off + 2)[0]
                 width = 2 + sz * 4
             elif unit0 == 0x0300 and pc + 4 <= insns_size:
-                elem_w = struct.unpack_from("<H", buf, byte_off + 2)[0]
-                sz = struct.unpack_from("<I", buf, byte_off + 4)[0]
+                elem_w = unpack_from("<H", buf, byte_off + 2)[0]
+                sz = unpack_from("<I", buf, byte_off + 4)[0]
                 width = 4 + (sz * elem_w + 1) // 2
             else:
                 width = 1
         else:
-            width = _OPCODE_WIDTHS[op]
+            width = opcode_widths[op]
         if width < 1 or pc + width > insns_size:
             break
-        if op in _INVOKE_OPS and pc + 2 <= insns_size:
-            callees.append(struct.unpack_from("<H", buf, byte_off + 2)[0])
-        elif op in _FIELD_GET_OPS and pc + 2 <= insns_size:
-            fields.append(struct.unpack_from("<H", buf, byte_off + 2)[0])
-        elif op == 0x1A and pc + 2 <= insns_size:
-            strings.append(struct.unpack_from("<H", buf, byte_off + 2)[0])
-        elif op == 0x1B and pc + 3 <= insns_size:
-            strings.append(struct.unpack_from("<I", buf, byte_off + 2)[0])
+        if op in invoke_ops and pc + 2 <= insns_size:
+            callees.append(unpack_from("<H", buf, byte_off + 2)[0])
+        elif has_watch_fields and op in field_get_ops and pc + 2 <= insns_size:
+            fidx = unpack_from("<H", buf, byte_off + 2)[0]
+            if watch_field_idxs is None or fidx in watch_field_idxs:
+                fields.append(fidx)
+        elif has_watch_strings and op == 0x1A and pc + 2 <= insns_size:
+            sidx = unpack_from("<H", buf, byte_off + 2)[0]
+            if watch_string_idxs is None or sidx in watch_string_idxs:
+                strings.append(sidx)
+        elif has_watch_strings and op == 0x1B and pc + 3 <= insns_size:
+            sidx = unpack_from("<I", buf, byte_off + 2)[0]
+            if watch_string_idxs is None or sidx in watch_string_idxs:
+                strings.append(sidx)
         pc += width
     return callees, fields, strings, pc
 
@@ -639,7 +859,11 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
     eps = endpoints_mod.extract_endpoints([data])
     flutter_channels: Set[str] = {tok for tok, tok_b in _FLUTTER_CHANNEL_BYTES if tok_b in data}
 
-    # 2) 遍历 class_defs -> class_data_item -> methods -> code_item
+    # 2) 预建敏感字段/字符串索引表，再遍历 class_defs -> class_data_item -> methods -> code_item
+    watch_field_idxs = _build_watch_field_idxs(reader)
+    watch_string_idxs = _build_watch_string_idxs(reader)
+    buf = reader.buf
+    buf_len = reader.size
     reverse_edges: Dict[int, List[int]] = defaultdict(list)
     method_strings: Dict[int, Set[str]] = {}
     method_fields: Dict[int, List[Tuple[str, str]]] = {}
@@ -651,85 +875,152 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
     prov_classes: Set[str] = set(provider_classes or ())
     seen_superclasses: Set[str] = set()
     all_called_pairs: Set[Tuple[str, str]] = set()
+    called_by_method: Dict[str, List[str]] = defaultdict(list)
     budget = max(0, int(max_code_units))
     methods_scanned = 0
     truncated = False
 
     def _skip_encoded_fields(pos: int, count: int) -> int:
         for _ in range(count):
-            _, pos = _read_uleb128(reader.buf, pos)  # field_idx_diff
-            _, pos = _read_uleb128(reader.buf, pos)  # access_flags
+            if pos >= buf_len:
+                raise _DexParseError("truncated uleb128")
+            b = buf[pos]
+            if b < 0x80:
+                pos += 1
+            else:
+                _, pos = _read_uleb128(buf, pos)
+            if pos >= buf_len:
+                raise _DexParseError("truncated uleb128")
+            b = buf[pos]
+            if b < 0x80:
+                pos += 1
+            else:
+                _, pos = _read_uleb128(buf, pos)
         return pos
 
-    for ci in range(reader.class_defs_size):
-        if budget <= 0:
-            truncated = True
-            break
-        cls_off = reader.class_defs_off + ci * 32
-        cls_type_idx = struct.unpack_from("<I", reader.buf, cls_off)[0]
-        super_type_idx = struct.unpack_from("<I", reader.buf, cls_off + 8)[0]
-        if super_type_idx != 0xFFFFFFFF:
-            sup_name = reader.get_type(super_type_idx)
-            if sup_name:
-                seen_superclasses.add(sup_name)
-            if sup_name in _APP_SUPERCLASSES:
-                cname = reader.get_type(cls_type_idx)
-                if cname:
-                    app_classes.add(cname)
-            elif sup_name in _PROVIDER_SUPERCLASSES:
-                cname = reader.get_type(cls_type_idx)
-                if cname:
-                    prov_classes.add(cname)
-        class_data_off = struct.unpack_from("<I", reader.buf, cls_off + 24)[0]
-        if class_data_off == 0 or class_data_off >= reader.size:
-            continue
+    buf_mv: Optional[memoryview] = None
+    full_u16: Optional[memoryview] = None
+    if sys.byteorder == "little" and buf_len >= 2:
         try:
-            pos = class_data_off
-            static_fields_sz, pos = _read_uleb128(reader.buf, pos)
-            instance_fields_sz, pos = _read_uleb128(reader.buf, pos)
-            direct_methods_sz, pos = _read_uleb128(reader.buf, pos)
-            virtual_methods_sz, pos = _read_uleb128(reader.buf, pos)
-            pos = _skip_encoded_fields(pos, static_fields_sz + instance_fields_sz)
-            # DEX 规范：direct_methods 与 virtual_methods 的 method_idx_diff 各自从 0 累加
-            for m_count in (direct_methods_sz, virtual_methods_sz):
-                midx = 0
-                for _ in range(m_count):
-                    diff, pos = _read_uleb128(reader.buf, pos)
-                    _access, pos = _read_uleb128(reader.buf, pos)
-                    code_off, pos = _read_uleb128(reader.buf, pos)
-                    midx += diff
-                    if code_off == 0 or budget <= 0:
-                        if budget <= 0:
-                            truncated = True
-                        continue
-                    callees, fidxs, sidxs, used = _walk_code_item(reader, code_off, budget)
-                    budget -= used
-                    methods_scanned += 1
-                    for callee in callees:
-                        if len(reverse_edges[callee]) < 16:
-                            reverse_edges[callee].append(midx)
-                    if fidxs:
-                        flist = []
-                        for fi in fidxs:
-                            fc, fn = reader.get_field(fi)
-                            if (fc, fn) in _SENSITIVE_FIELDS:
-                                flist.append((fc, fn))
-                        if flist:
-                            method_fields[midx] = flist
-                    if sidxs:
-                        interesting = set()
-                        for si in sidxs:
-                            sv = reader.get_string(si)
-                            if sv in _WATCH_STRINGS:
-                                interesting.add(sv)
-                            elif "pm list packages" in sv:
-                                interesting.add("pm list packages")
-                            elif "/sys/class/net/wlan0/address" in sv:
-                                interesting.add("/sys/class/net/wlan0/address")
-                        if interesting:
+            buf_mv = memoryview(buf)[: buf_len & ~1]
+            full_u16 = buf_mv.cast("H")
+        except (TypeError, ValueError):
+            if buf_mv is not None:
+                buf_mv.release()
+                buf_mv = None
+            full_u16 = None
+
+    unpack_u32 = struct.unpack_from
+    try:
+        for ci in range(reader.class_defs_size):
+            if budget <= 0:
+                truncated = True
+                break
+            cls_off = reader.class_defs_off + ci * 32
+            cls_type_idx = unpack_u32("<I", buf, cls_off)[0]
+            super_type_idx = unpack_u32("<I", buf, cls_off + 8)[0]
+            if super_type_idx != 0xFFFFFFFF:
+                sup_name = reader.get_type(super_type_idx)
+                if sup_name:
+                    seen_superclasses.add(sup_name)
+                if sup_name in _APP_SUPERCLASSES:
+                    cname = reader.get_type(cls_type_idx)
+                    if cname:
+                        app_classes.add(cname)
+                elif sup_name in _PROVIDER_SUPERCLASSES:
+                    cname = reader.get_type(cls_type_idx)
+                    if cname:
+                        prov_classes.add(cname)
+            class_data_off = unpack_u32("<I", buf, cls_off + 24)[0]
+            if class_data_off == 0 or class_data_off >= buf_len:
+                continue
+            try:
+                pos = class_data_off
+                static_fields_sz, pos = _read_uleb128(buf, pos)
+                instance_fields_sz, pos = _read_uleb128(buf, pos)
+                direct_methods_sz, pos = _read_uleb128(buf, pos)
+                virtual_methods_sz, pos = _read_uleb128(buf, pos)
+                pos = _skip_encoded_fields(pos, static_fields_sz + instance_fields_sz)
+                # DEX 规范：direct_methods 与 virtual_methods 的 method_idx_diff 各自从 0 累加
+                for m_count in (direct_methods_sz, virtual_methods_sz):
+                    midx = 0
+                    for _ in range(m_count):
+                        if pos >= buf_len:
+                            raise _DexParseError("truncated uleb128")
+                        b = buf[pos]
+                        if b < 0x80:
+                            diff = b
+                            pos += 1
+                        else:
+                            diff, pos = _read_uleb128(buf, pos)
+                        if pos >= buf_len:
+                            raise _DexParseError("truncated uleb128")
+                        b = buf[pos]
+                        if b < 0x80:
+                            pos += 1
+                        else:
+                            _, pos = _read_uleb128(buf, pos)
+                        if pos >= buf_len:
+                            raise _DexParseError("truncated uleb128")
+                        b = buf[pos]
+                        pos += 1
+                        if b < 0x80:
+                            code_off = b
+                        else:
+                            code_off = b & 0x7F
+                            if pos >= buf_len:
+                                raise _DexParseError("truncated uleb128")
+                            b = buf[pos]
+                            pos += 1
+                            code_off |= (b & 0x7F) << 7
+                            if b >= 0x80:
+                                if pos >= buf_len:
+                                    raise _DexParseError("truncated uleb128")
+                                b = buf[pos]
+                                pos += 1
+                                code_off |= (b & 0x7F) << 14
+                                if b >= 0x80:
+                                    if pos >= buf_len:
+                                        raise _DexParseError("truncated uleb128")
+                                    b = buf[pos]
+                                    pos += 1
+                                    code_off |= (b & 0x7F) << 21
+                                    if b >= 0x80:
+                                        if pos >= buf_len:
+                                            raise _DexParseError("truncated uleb128")
+                                        b = buf[pos]
+                                        pos += 1
+                                        if b >= 0x80:
+                                            raise _DexParseError("uleb128 too long")
+                                        code_off |= b << 28
+                        midx += diff
+                        if code_off == 0 or budget <= 0:
+                            if budget <= 0:
+                                truncated = True
+                            continue
+                        callees, fidxs, sidxs, used = _walk_code_item(
+                            reader, code_off, budget, watch_field_idxs, watch_string_idxs, full_u16
+                        )
+                        budget -= used
+                        methods_scanned += 1
+                        for callee in callees:
+                            lst = reverse_edges[callee]
+                            if len(lst) < 16:
+                                lst.append(midx)
+                        if fidxs:
+                            method_fields[midx] = [watch_field_idxs[fi] for fi in fidxs]
+                        if sidxs:
+                            interesting = set()
+                            for si in sidxs:
+                                interesting.update(watch_string_idxs[si])
                             method_strings[midx] = interesting
-        except (_DexParseError, struct.error):
-            continue
+            except (_DexParseError, struct.error):
+                continue
+    finally:
+        if full_u16 is not None:
+            full_u16.release()
+        if buf_mv is not None:
+            buf_mv.release()
 
     # 3) 识别所有被调用的敏感 sink（含 Settings$Secure.getString + android_id / ContentResolver.query + content://）
     seen_sinks: Set[int] = set()
@@ -740,6 +1031,8 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
         if not cls_name or not m_name:
             continue
         all_called_pairs.add((cls_name, m_name))
+        if m_name in _GATE_METHOD_NAMES:
+            called_by_method[m_name].append(cls_name)
         if cls_name == "java.lang.Class" and m_name in ("getMethod", "getDeclaredMethod"):
             for caller_idx in callers:
                 for sv in method_strings.get(caller_idx, ()):
@@ -935,12 +1228,13 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
 
     def _gate_alt_matched(alt_cls: str, alt_m: str) -> bool:
         if alt_m == "<subclass>":
-            return alt_cls in seen_superclasses or any(sc == alt_cls for sc in seen_superclasses)
+            return alt_cls in seen_superclasses
         if alt_m in reflected_gate_methods:
             return True
-        return (alt_cls, alt_m) in all_called_pairs or any(
-            m == alt_m and c.startswith(alt_cls.rsplit(".", 2)[0]) for c, m in all_called_pairs
-        )
+        if (alt_cls, alt_m) in all_called_pairs:
+            return True
+        pfx = alt_cls.rsplit(".", 2)[0]
+        return any(c.startswith(pfx) for c in called_by_method.get(alt_m, ()))
 
     # 记录本 dex 命中的合规前置方法/控制器子类，供 multi-dex 合并核查避免跨 dex 误报
     gate_methods_seen_set: Set[str] = set()

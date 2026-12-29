@@ -1070,15 +1070,18 @@ const state = {
     const raw = $("betaRawWrap");
     const st = res.judgeStats || {};
     const facts = [];
-    const ident = res.bundleId || (res.manifest && res.manifest.package) || "";
+    const man = res.manifest || {};
+    if (man.label && !String(man.label).startsWith("@0x")) facts.push("应用 " + man.label);
+    const ident = res.bundleId || man.package || "";
     if (ident) facts.push("包名 " + ident);
-    const ver = res.versionName || (res.manifest && res.manifest.versionName) || "";
+    const ver = res.versionName || man.versionName || "";
     if (ver) facts.push("版本 " + ver);
+    if (res.appSize) facts.push("大小 " + res.appSize);
     if (res.platform) facts.push("口径 " + (PLATFORM_META[res.platform] || { label: res.platform }).label);
     if (res.detectedPlatform && res.detectedPlatform !== res.platform) {
       facts.push("识别为 " + (PLATFORM_META[res.detectedPlatform] || { label: res.detectedPlatform }).label);
     }
-    const perms = (res.manifest && res.manifest.permissions) || [];
+    const perms = man.permissions || [];
     if (perms.length) facts.push("权限 " + perms.length + " 项");
     const fwn = (res.thirdPartyFrameworks || []).length;
     if (fwn) facts.push("第三方框架 " + fwn + " 个");
@@ -1113,6 +1116,67 @@ const state = {
       pLine.className = "mini bad";
       pLine.textContent = res.packer.warning || ("检出加固壳：" + ((res.packer.packers || []).join("、")));
       sum.appendChild(pLine);
+    }
+    const pkr = res.packer || {};
+    const xpFw = Array.isArray(pkr.frameworks) ? pkr.frameworks : [];
+    const xpApis = Array.isArray(pkr.crossPlatformApis) ? pkr.crossPlatformApis : [];
+    if (xpFw.length || xpApis.length) {
+      const xParts = [];
+      if (xpFw.length) xParts.push("跨端架构：" + xpFw.join("、"));
+      if (xpApis.length) xParts.push("敏感跨端 API：" + xpApis.slice(0, 6).join("、") + (xpApis.length > 6 ? " 等" : ""));
+      const xLine = document.createElement("div");
+      xLine.className = "mini";
+      xLine.textContent = xParts.join(" ｜ ");
+      sum.appendChild(xLine);
+    }
+    const pr = res.pierce || null;
+    if (pr) {
+      const prParts = [];
+      if (pr.realApplication) prParts.push("真实 Application " + pr.realApplication);
+      const prSdks = Array.isArray(pr.sdkIds) ? pr.sdkIds : [];
+      if (prSdks.length) prParts.push("还原 SDK " + prSdks.length + " 个（" + prSdks.slice(0, 6).join("、") + (prSdks.length > 6 ? " 等" : "") + "）");
+      const prDex = Array.isArray(pr.hiddenDex) ? pr.hiddenDex : [];
+      if (prDex.length) prParts.push("伪装/嵌套 DEX " + prDex.length + " 个");
+      if (pr.nativeDomainsCount > 0) prParts.push("原生 SO 域名 " + pr.nativeDomainsCount + " 个");
+      if (pkr.packed && pr.arscStrings > 0) prParts.push("ARSC 字符串 " + pr.arscStrings + " 条");
+      if (prParts.length) {
+        const prLine = document.createElement("div");
+        prLine.className = "mini";
+        prLine.textContent = "静态破壳穿透：" + prParts.join(" · ");
+        sum.appendChild(prLine);
+      }
+    }
+    const gates = ((res.dexGraph && res.dexGraph.sdkComplianceGates) || []).concat(
+      (res.macho && res.macho.sdkComplianceGates) || []
+    );
+    if (gates.length) {
+      const gMiss = gates.filter((g) => g && g.status === "missing");
+      const gOk = gates.filter((g) => g && g.status === "present");
+      const gBad = gMiss.some((g) => g && g.suggested === "倾向不符合");
+      const gParts = [];
+      if (gMiss.length) gParts.push("未见前置 " + gMiss.length + " 项（" + gMiss.slice(0, 4).map((g) => g.sdkName || g.sdkId || "").filter(Boolean).join("、") + (gMiss.length > 4 ? " 等" : "") + "）");
+      if (gOk.length) gParts.push("已见前置 " + gOk.length + " 项");
+      if (gParts.length) {
+        const gLine = document.createElement("div");
+        gLine.className = "mini" + (gBad ? " bad" : "");
+        gLine.textContent = "SDK 合规门禁：" + gParts.join(" ｜ ");
+        sum.appendChild(gLine);
+      }
+    }
+    const nsc = man.networkSecurityDetail || null;
+    if (nsc) {
+      const ctDoms = Array.isArray(nsc.cleartextDomains) ? nsc.cleartextDomains : [];
+      if (nsc.baseCleartext || nsc.trustUserCerts || ctDoms.length) {
+        const nParts = [];
+        if (nsc.baseCleartext) nParts.push("全局允许 HTTP 明文流量");
+        if (nsc.trustUserCerts) nParts.push("信任用户自装 CA 证书");
+        if (ctDoms.length) nParts.push("明文白名单域名 " + ctDoms.length + " 个（" + ctDoms.slice(0, 3).join("、") + (ctDoms.length > 3 ? " 等" : "") + "）");
+        if (nsc.entry) nParts.push("配置 " + nsc.entry);
+        const nLine = document.createElement("div");
+        nLine.className = "mini" + (nsc.baseCleartext ? " bad" : "");
+        nLine.textContent = "网络安全配置：" + nParts.join(" ｜ ");
+        sum.appendChild(nLine);
+      }
     }
     const appx = $("pkgAppendixWrap");
     if (appx && appx.classList) {

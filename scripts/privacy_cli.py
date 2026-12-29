@@ -731,7 +731,7 @@ def _safe(name):
 # beta 包解析
 # ---------------------------------------------------------------------------
 
-def cmd_artifact_parse(req, raw=None, progress_cb=None, cancel_event=None):
+def cmd_artifact_parse(req, raw=None, progress_cb=None, cancel_event=None, release_raw=False):
     """解析安装包，返回事实 + 规则映射（Beta）。"""
     from privacy_compliance.ai import AiCancelledError
 
@@ -762,8 +762,12 @@ def cmd_artifact_parse(req, raw=None, progress_cb=None, cancel_event=None):
     name = _opt_str(req, "name").strip()
     wxid = _opt_str(req, "wxid").strip()
     if raw is not None:
-        # 流式通路：字节已经是 bytes，不经过 base64，省掉 1/3 体积与两份拷贝。
-        result = parse_bytes(raw, name or "artifact", wxid=wxid)
+        # 流式通路：字节已经是 bytes/bytearray/memoryview，不经过 base64，省掉 1/3 体积与双倍拷贝。
+        try:
+            result = parse_bytes(raw, name or "artifact", wxid=wxid)
+        finally:
+            if release_raw and isinstance(raw, bytearray):
+                raw.clear()
     elif _opt_str(req, "path"):
         result = parse_file(_opt_str(req, "path"), {"wxid": wxid} if wxid else None)
     elif _opt_str(req, "dataBase64"):

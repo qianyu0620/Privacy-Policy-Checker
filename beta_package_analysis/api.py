@@ -27,6 +27,83 @@ _MAX_DEX_ENTRY = 128 * 1024 * 1024
 _MAX_ARSC_ENTRY = 48 * 1024 * 1024
 
 
+class _MemViewReader(io.RawIOBase):
+    """基于 memoryview 的只读可定位文件视图：供 ZipFile 零拷贝读取 bytearray/memoryview。"""
+
+    def __init__(self, mv: memoryview):
+        super().__init__()
+        self._mv = memoryview(mv)
+        self._len = len(self._mv)
+        self._pos = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        if self.closed:
+            raise ValueError("I/O operation on closed file")
+        return self._pos
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        if self.closed:
+            raise ValueError("I/O operation on closed file")
+        if whence == io.SEEK_SET:
+            new_pos = offset
+        elif whence == io.SEEK_CUR:
+            new_pos = self._pos + offset
+        elif whence == io.SEEK_END:
+            new_pos = self._len + offset
+        else:
+            raise ValueError("invalid whence (%r, should be 0, 1 or 2)" % (whence,))
+        if new_pos < 0:
+            raise ValueError("negative seek position %r" % (new_pos,))
+        self._pos = new_pos
+        return self._pos
+
+    def read(self, size: int = -1) -> bytes:
+        if self.closed:
+            raise ValueError("I/O operation on closed file")
+        if self._pos >= self._len:
+            return b""
+        if size is None or size < 0:
+            end = self._len
+        else:
+            end = min(self._len, self._pos + size)
+        out = self._mv[self._pos:end].tobytes()
+        self._pos = end
+        return out
+
+    def readinto(self, b) -> int:
+        if self.closed:
+            raise ValueError("I/O operation on closed file")
+        if self._pos >= self._len:
+            return 0
+        dst = memoryview(b).cast("B")
+        try:
+            n = min(len(dst), self._len - self._pos)
+            if n <= 0:
+                return 0
+            dst[:n] = self._mv[self._pos:self._pos + n]
+            self._pos += n
+            return n
+        finally:
+            dst.release()
+
+    def close(self) -> None:
+        if not self.closed:
+            mv = getattr(self, "_mv", None)
+            self._mv = None
+            if mv is not None:
+                try:
+                    mv.release()
+                except Exception:
+                    pass
+            super().close()
+
+
 def _looks_like_wxapkg(data: bytes) -> bool:
     if not data:
         return False
@@ -671,53 +748,72 @@ def _parse_wxapkg(data: bytes, wxid: str = "") -> Dict[str, Any]:
     return parse_wxapkg(data, wxid=wxid)
 
 
-def parse_bytes(data: bytes, name: str = "artifact", wxid: str = "") -> Dict[str, Any]:
-    """按内容判定格式并解析。判定顺序：wxapkg 首字节/V1MMWX → zip → 未知。"""
-    if not isinstance(data, (bytes, bytearray)):
+def parse_bytes(data, name: str = "artifact", wxid: str = "") -> Dict[str, Any]:
+    """按内容判定格式并解析。判定顺序：wxapkg 首字节/V1MMWX → zip → 未知。
+
+    支持 bytes / bytearray / memoryview，ZIP 类安装包走零拷贝流式视图避免双倍内存。
+    """
+    if not isinstance(data, (bytes, bytearray, memoryview)):
         raise ValueError("artifact must be bytes")
-    data = bytes(data)
-    check_size(len(data))
+    mv = memoryview(data)
+    if mv.ndim != 1:
+        mv.release()
+        raise ValueError("artifact must be 1-D byte buffer")
+    mv_b = mv.cast("B") if mv.format != "B" else mv
+    try:
+        total_size = len(mv_b)
+        check_size(total_size)
+        head = mv_b[:32].tobytes()
 
-    if _looks_like_wxapkg(data):
-        result = _parse_wxapkg(data, wxid=wxid)
-        result.setdefault("name", name)
-        if "policyEntry" not in result:
+        if _looks_like_wxapkg(head):
+            raw_bytes = data if isinstance(data, bytes) else mv_b.tobytes()
+            result = _parse_wxapkg(raw_bytes, wxid=wxid)
+            result.setdefault("name", name)
+            if "policyEntry" not in result:
+                try:
+                    from .policy_scan import scan_bytes
+                    result["policyEntry"] = scan_bytes(raw_bytes)
+                except Exception as exc:
+                    result["policyEntry"] = {"hasEntry": False, "error": str(exc)[:200]}
+            return result
+
+        if _looks_like_zip(head):
             try:
-                from .policy_scan import scan_bytes
-                result["policyEntry"] = scan_bytes(data)
-            except Exception as exc:
-                result["policyEntry"] = {"hasEntry": False, "error": str(exc)[:200]}
-        return result
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    reader = _MemViewReader(mv_b)
+                    try:
+                        with zipfile.ZipFile(reader) as zf:
+                            if _looks_like_ipa(zf):
+                                from .ipa import parse_ipa_zf
+                                return parse_ipa_zf(zf, total_size, name)
+                            from .hap import looks_like_hap, parse_hap_zf
+                            if looks_like_hap(zf):
+                                return parse_hap_zf(zf, total_size, name)
+                            if _looks_like_apk(zf):
+                                result = _parse_apk_zf(zf, total_size)
+                                result["name"] = name
+                                return result
+                    finally:
+                        reader.close()
+            except ZIP_ERRORS:
+                pass
+            # 是 zip 但不是安装包：如实说明，不猜
+            return {"format": "zip", "size": total_size, "name": name,
+                    "error": "zip 里既没有 AndroidManifest.xml、Payload/*.app 也没有 module.json，"
+                             "无法按 APK / IPA / HAP 解析"}
 
-    if _looks_like_zip(data):
-        try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", UserWarning)
-                with zipfile.ZipFile(io.BytesIO(data)) as zf:
-                    if _looks_like_ipa(zf):
-                        from .ipa import parse_ipa
-                        return parse_ipa(data, name)
-                    from .hap import looks_like_hap, parse_hap
-                    if looks_like_hap(zf):
-                        return parse_hap(data, name)
-                    if _looks_like_apk(zf):
-                        result = _parse_apk(data)
-                        result["name"] = name
-                        return result
-        except ZIP_ERRORS:
-            pass
-        # 是 zip 但不是安装包：如实说明，不猜
-        return {"format": "zip", "size": len(data), "name": name,
-                "error": "zip 里既没有 AndroidManifest.xml、Payload/*.app 也没有 module.json，"
-                         "无法按 APK / IPA / HAP 解析"}
+        if head[:4] == b"dex\n":
+            return {"format": "dex", "size": total_size, "name": name,
+                    "error": "单独 dex 不含 Manifest，请提供完整 APK"}
 
-    if data[:4] == b"dex\n":
-        return {"format": "dex", "size": len(data), "name": name,
-                "error": "单独 dex 不含 Manifest，请提供完整 APK"}
-
-    return {"format": "unknown", "size": len(data), "name": name,
-            "header": data[:8].hex(),
-            "error": "无法识别的文件格式（支持 .apk / .ipa / .hap / .wxapkg）"}
+        return {"format": "unknown", "size": total_size, "name": name,
+                "header": head[:8].hex(),
+                "error": "无法识别的文件格式（支持 .apk / .ipa / .hap / .wxapkg）"}
+    finally:
+        if mv_b is not mv:
+            mv_b.release()
+        mv.release()
 
 
 def parse_file(path, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:

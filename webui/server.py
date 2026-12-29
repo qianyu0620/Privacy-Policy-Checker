@@ -214,8 +214,41 @@ class Handler(BaseHTTPRequestHandler):
                 break
             left -= len(chunk)
 
-    def _read_exact(self, length):
-        """读满 length 字节（rfile.read 可能短读）。"""
+    def _read_exact(self, length, *, as_bytearray=False):
+        """读满 length 字节（rfile.read 可能短读）。
+
+        as_bytearray=True 时预分配单块 bytearray 并用 readinto 原地填充，
+        消除大包流式上传时 list + b''.join() 产生的双倍峰值内存。
+        """
+        if as_bytearray:
+            if length <= 0:
+                return bytearray()
+            readinto = getattr(self.rfile, "readinto", None)
+            if callable(readinto):
+                buf = bytearray(length)
+                mv = memoryview(buf)
+                got = 0
+                try:
+                    while got < length:
+                        end = min(length, got + (1 << 20))
+                        n = readinto(mv[got:end])
+                        if not n:
+                            break
+                        got += n
+                finally:
+                    mv.release()
+                if got < length:
+                    del buf[got:]
+                return buf
+            buf = bytearray()
+            left = length
+            while left > 0:
+                chunk = self.rfile.read(min(left, 1 << 20))
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                left -= len(chunk)
+            return buf
         chunks = []
         left = length
         while left > 0:
@@ -665,29 +698,40 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": False, "code": "bad-request",
                 "error": "选项必须是 JSON 对象",
             }, 400)
-        data = self._read_exact(rem)
+        data = self._read_exact(rem, as_bytearray=True)
         if len(data) < rem:
+            data.clear()
             self.close_connection = True
             return self._json({
                 "ok": False, "code": "truncated",
                 "error": "上传不完整：声明 %d 字节，实际收到 %d 字节，请重新选择安装包再解析" % (rem, len(data)),
             }, 400)
         if len(data) > ARTIFACT_MAX_BYTES:
+            data.clear()
             return self._json({
                 "ok": False, "code": "too-large",
                 "error": "安装包超过 %dMB 上限，已拒绝解析" % (ARTIFACT_MAX_BYTES // 1048576),
             }, 413)
         if self._wants_ndjson():
-            return self._run_ndjson_stream(
-                lambda cb, ev: privacy_cli.cmd_artifact_parse(req, raw=data, progress_cb=cb, cancel_event=ev)
-            )
+            def _run_stream(cb, ev):
+                try:
+                    return privacy_cli.cmd_artifact_parse(
+                        req, raw=data, progress_cb=cb, cancel_event=ev, release_raw=True
+                    )
+                finally:
+                    if isinstance(data, bytearray):
+                        data.clear()
+            return self._run_ndjson_stream(_run_stream)
         try:
-            result = privacy_cli.cmd_artifact_parse(req, raw=data)
+            result = privacy_cli.cmd_artifact_parse(req, raw=data, release_raw=True)
         except ValueError as exc:
             return self._json({"ok": False, "code": "parse-failed", "error": str(exc)}, 400)
         except Exception:
             return self._json({"ok": False, "code": "parse-failed", "error": "解析失败",
                                "detail": traceback.format_exc()[-800:]}, 500)
+        finally:
+            if isinstance(data, bytearray):
+                data.clear()
         return self._json(result, 200 if result.get("ok", True) else 400)
 
     # -- 静态与下载 ------------------------------------------------------

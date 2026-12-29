@@ -233,5 +233,111 @@ check("每个 judge 产出的 kind 都有中文标签", () => {
     "以下 kind 没有中文标签，界面会直接显示英文 slug：" + missing.join(", "));
 });
 
+check("概览展示中文应用名与包体积，忽略 @0x 资源引用", () => {
+  reset();
+  paintBetaResult(mkRes({
+    manifest: { package: "com.demo.app", versionName: "2.1.0", label: "示例应用" },
+    appSize: "18.5MB",
+  }));
+  const t = nodes.betaSummary.allText();
+  assert.ok(t.includes("应用 示例应用"), "缺应用名：" + t);
+  assert.ok(t.includes("大小 18.5MB"), "缺包体积：" + t);
+
+  reset();
+  paintBetaResult(mkRes({
+    manifest: { package: "com.demo.app", versionName: "2.1.0", label: "@0x7f0e0001" },
+  }));
+  assert.ok(!nodes.betaSummary.allText().includes("@0x7f0e0001"), "不应直接暴露 @0x 资源 ID");
+});
+
+check("未加固时也展示跨端架构与敏感跨端 API", () => {
+  reset();
+  paintBetaResult(mkRes({
+    packer: {
+      packed: false,
+      packers: [],
+      frameworks: ["Flutter", "uni-app"],
+      crossPlatformApis: ["uni.getLocation", "plus.device.getInfo"],
+    },
+  }));
+  const t = nodes.betaSummary.allText();
+  assert.ok(t.includes("跨端架构：Flutter、uni-app"), "缺跨端架构：" + t);
+  assert.ok(t.includes("敏感跨端 API：uni.getLocation、plus.device.getInfo"), "缺敏感跨端 API：" + t);
+});
+
+check("概览展示静态破壳穿透摘要", () => {
+  reset();
+  paintBetaResult(mkRes({
+    packer: { packed: true, packers: ["示例加固"], warning: "检出加固壳" },
+    pierce: {
+      realApplication: "com.demo.RealApp",
+      sdkIds: ["amap", "umeng"],
+      hiddenDex: ["assets/sub.dat"],
+      nativeDomainsCount: 3,
+      arscStrings: 1200,
+    },
+  }));
+  const t = nodes.betaSummary.allText();
+  assert.ok(t.includes("静态破壳穿透："), "缺破壳穿透前缀：" + t);
+  assert.ok(t.includes("真实 Application com.demo.RealApp"), "缺真实 Application：" + t);
+  assert.ok(t.includes("还原 SDK 2 个"), "缺还原 SDK 数：" + t);
+  assert.ok(t.includes("伪装/嵌套 DEX 1 个"), "缺伪装 DEX 数：" + t);
+  assert.ok(t.includes("原生 SO 域名 3 个"), "缺原生 SO 域名数：" + t);
+  assert.ok(t.includes("ARSC 字符串 1200 条"), "缺 ARSC 字符串数：" + t);
+});
+
+check("SDK 合规门禁在缺失倾向不符合时标红", () => {
+  reset();
+  paintBetaResult(mkRes({
+    dexGraph: {
+      sdkComplianceGates: [
+        { sdkId: "amap", sdkName: "高德定位 SDK", status: "missing", suggested: "倾向不符合" },
+        { sdkId: "umeng", sdkName: "友盟统计 SDK", status: "present", suggested: "需实测" },
+      ],
+    },
+  }));
+  const sum = nodes.betaSummary;
+  const t = sum.allText();
+  assert.ok(t.includes("SDK 合规门禁："), "缺门禁摘要：" + t);
+  assert.ok(t.includes("未见前置 1 项（高德定位 SDK）"), "缺未见前置：" + t);
+  assert.ok(t.includes("已见前置 1 项"), "缺已见前置：" + t);
+  assert.ok(sum.findAll("bad").some((n) => n.textContent.includes("SDK 合规门禁")), "倾向不符合门禁应标红");
+
+  reset();
+  paintBetaResult(mkRes({
+    macho: {
+      sdkComplianceGates: [
+        { sdkId: "umeng", sdkName: "友盟统计 SDK", status: "present", suggested: "需实测" },
+      ],
+    },
+  }));
+  const sum2 = nodes.betaSummary;
+  assert.ok(sum2.allText().includes("已见前置 1 项"), "应合并 macho 门禁：" + sum2.allText());
+  assert.ok(!sum2.findAll("bad").some((n) => n.textContent.includes("SDK 合规门禁")), "无倾向不符合时不应标红");
+});
+
+check("网络安全配置展示明文流量与用户证书风险", () => {
+  reset();
+  paintBetaResult(mkRes({
+    manifest: {
+      package: "com.demo.net",
+      networkSecurityDetail: {
+        baseCleartext: true,
+        trustUserCerts: true,
+        cleartextDomains: ["api.example.com"],
+        entry: "res/xml/net_sec.xml",
+      },
+    },
+  }));
+  const sum = nodes.betaSummary;
+  const t = sum.allText();
+  assert.ok(t.includes("网络安全配置："), "缺网络安全配置：" + t);
+  assert.ok(t.includes("全局允许 HTTP 明文流量"), "缺明文提示：" + t);
+  assert.ok(t.includes("信任用户自装 CA 证书"), "缺用户证书提示：" + t);
+  assert.ok(t.includes("明文白名单域名 1 个（api.example.com）"), "缺明文域名：" + t);
+  assert.ok(t.includes("res/xml/net_sec.xml"), "缺配置路径：" + t);
+  assert.ok(sum.findAll("bad").some((n) => n.textContent.includes("网络安全配置")), "全局明文应标红");
+});
+
 console.log("\n" + pass + " passed, " + fail + " failed");
 process.exit(fail ? 1 : 0);
