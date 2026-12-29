@@ -38,6 +38,7 @@ _POLICY_PHRASES = [
     "隐私政策", "隐私权政策", "隐私保护政策", "个人信息保护政策",
     "隐私政策摘要", "个人信息处理规则",
 ]
+_POLICY_PHRASES_ENC = [(ph, ph.encode("utf-8"), len(ph.encode("utf-8"))) for ph in _POLICY_PHRASES]
 
 # 英文关键词：要求带 privacy 或 personal information，且必须像标题/链接片段
 _EN_POLICY = re.compile(
@@ -82,22 +83,29 @@ class _Acc:
             self.carry = b""
 
     def _scan(self, data: bytes, limit: Optional[int] = None) -> None:
-        for ph in _POLICY_PHRASES:
-            b = ph.encode("utf-8")
-            scan = data if limit is None else data[:limit + len(b) - 1]
-            n = scan.count(b)
-            if n:
-                self.hits[ph] = self.hits.get(ph, 0) + n
+        hits = self.hits
+        if limit is None:
+            for ph, b, _bl in _POLICY_PHRASES_ENC:
+                n = data.count(b)
+                if n:
+                    hits[ph] = hits.get(ph, 0) + n
+            endpos = len(data)
+        else:
+            for ph, b, bl in _POLICY_PHRASES_ENC:
+                n = data.count(b, 0, limit + bl - 1)
+                if n:
+                    hits[ph] = hits.get(ph, 0) + n
+            endpos = min(len(data), limit + 256)
 
         en_hits = sum(
-            1 for m in _EN_POLICY.finditer(data)
+            1 for m in _EN_POLICY.finditer(data, 0, endpos)
             if limit is None or m.start() < limit
         )
         if en_hits:
-            self.hits["privacy policy (en)"] = self.hits.get("privacy policy (en)", 0) + en_hits
+            hits["privacy policy (en)"] = hits.get("privacy policy (en)", 0) + en_hits
 
         if len(self.urls) < self.max_urls:
-            for m in _URL.finditer(data):
+            for m in _URL.finditer(data, 0, endpos):
                 if limit is not None and m.start() >= limit:
                     break
                 u = m.group(0)
@@ -115,24 +123,32 @@ class _Acc:
                     break
 
 
+def finalize_policy_acc(acc: _Acc, scanned: Optional[List[str]] = None, skipped: str = "") -> Dict[str, object]:
+    """把 _Acc 累加结果汇总为统一的 policyEntry 字典。"""
+    urls = acc.urls
+    https = [u for u in urls if u.lower().startswith("https://")]
+    http = [u for u in urls if u.lower().startswith("http://")]
+    out: Dict[str, object] = {
+        "hasEntry": bool(acc.hits) or bool(urls),
+        "phrases": acc.hits,
+        "urls": urls,
+        "httpsUrls": https,
+        "httpUrls": http,
+        "plaintextEntry": bool(http) and not https,
+    }
+    if scanned is not None:
+        out["scanned"] = scanned[:400]
+        out["skipped"] = skipped
+    return out
+
+
 def scan_chunks(chunks: Iterable[bytes]) -> Dict[str, object]:
     """流式扫描，返回 {hasEntry, phrases, urls, httpsUrls, httpUrls}。"""
     acc = _Acc()
     for c in chunks:
         acc.feed(c)
     acc.flush()
-    urls = acc.urls
-    https = [u for u in urls if u.lower().startswith("https://")]
-    http = [u for u in urls if u.lower().startswith("http://")]
-    return {
-        "hasEntry": bool(acc.hits) or bool(urls),
-        "phrases": acc.hits,
-        "urls": urls,
-        "httpsUrls": https,
-        "httpUrls": http,
-        # 找到的入口里只要有一条是明文 http，就值得单独提出来
-        "plaintextEntry": bool(http) and not https,
-    }
+    return finalize_policy_acc(acc)
 
 
 def _entry_reader(zf: zipfile.ZipFile, names: List[str], max_bytes: int):
@@ -235,19 +251,7 @@ def scan_zip(zf: zipfile.ZipFile, max_bytes: int = 64 * 1024 * 1024) -> Dict[str
             pass
         acc.flush()
     acc.flush()
-    urls = acc.urls
-    https = [u for u in urls if u.lower().startswith("https://")]
-    http = [u for u in urls if u.lower().startswith("http://")]
-    return {
-        "hasEntry": bool(acc.hits) or bool(urls),
-        "phrases": acc.hits,
-        "urls": urls,
-        "httpsUrls": https,
-        "httpUrls": http,
-        "plaintextEntry": bool(http) and not https,
-        "scanned": actual_scanned[:400],
-        "skipped": "",
-    }
+    return finalize_policy_acc(acc, scanned=actual_scanned, skipped="")
 
 
 def scan_bytes(data: bytes, max_bytes: int = 64 * 1024 * 1024) -> Dict[str, object]:

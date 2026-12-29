@@ -360,47 +360,123 @@ def scan_ios_zip(zf: zipfile.ZipFile, max_bytes: int = 96 * 1024 * 1024) -> Dict
 
 _CHUNK = 8 * 1024 * 1024
 _OVERLAP = 256
+_COMPACT_MIN_BYTES = 32 * 1024
+
+# 按 markers tuple 缓存预编译字节串与 ASCII 紧凑正则
+_COMPILED_MARKERS: Dict[tuple, tuple] = {}
+
+
+def _compile_markers(markers):
+    import re
+    key = tuple(m[0] for m in markers)
+    hit = _COMPILED_MARKERS.get(key)
+    if hit is not None:
+        return hit
+    encoded = []
+    min_len = 10**9
+    max_len = 0
+    all_ascii = bool(markers)
+    for m in markers:
+        ms = m[0]
+        mb = ms.encode("ascii", "replace")
+        ml = len(mb)
+        encoded.append((ms, mb, ml))
+        if ml < min_len:
+            min_len = ml
+        if ml > max_len:
+            max_len = ml
+        if all_ascii and (ml < 4 or not all(0x20 <= b <= 0x7E for b in mb)):
+            all_ascii = False
+    if not markers:
+        min_len = 4
+        max_len = 0
+    ascii_re = re.compile(rb"[ -~]{%d,}" % max(4, min_len)) if all_ascii else None
+    val = (encoded, min_len, max_len, all_ascii, ascii_re)
+    _COMPILED_MARKERS[key] = val
+    return val
 
 
 class Acc:
-    """跨块累加，保留尾部防 marker 被切在块边界。"""
+    """跨块累加，保留尾部防 marker 被切在块边界；对大块采用 C 正则 ASCII 紧凑 + 零拷贝 count 加速。"""
 
     def __init__(self, max_hits: int = 200, markers=None):
         self.hits: Dict[str, int] = {}
         self.max_hits = max_hits
         self.markers = markers if markers is not None else MARKERS
+        encoded, _min_len, max_len, all_ascii, ascii_re = _compile_markers(self.markers)
+        self._encoded = encoded
+        self._all_ascii = all_ascii
+        self._ascii_re = ascii_re
+        self._overlap = max(_OVERLAP, max_len)
         self._carry = b""
+
+    def _find_safe_cut(self, data: bytes) -> int:
+        """在尾部查找非可打印 ASCII 分隔字节位置，保证两侧绝对不存在跨界 marker。"""
+        n = len(data)
+        # 优先在最后 4KB 找 '\x00'（DEX/Mach-O/ABC 字符串池天然以 NUL 结尾）
+        cut = data.rfind(b"\x00", max(0, n - 4096))
+        if cut > 0:
+            return cut
+        # 次选倒扫最多 512 字节找任意非可打印 ASCII 字节
+        stop = max(0, n - 512)
+        for idx in range(n - 1, stop - 1, -1):
+            b = data[idx]
+            if b < 0x20 or b > 0x7E:
+                return idx
+        return -1
 
     def feed(self, buf: bytes) -> None:
         if not buf:
             return
         data = self._carry + buf if self._carry else buf
-        # 尾部 _OVERLAP 字节留到下一块作为重叠窗口，防止 marker 被切在块边界。
-        if len(data) <= _OVERLAP:
+        if len(data) <= self._overlap:
             self._carry = data
             return
-        limit = len(data) - _OVERLAP
-        self._count(data, limit=limit)
+        if self._all_ascii and len(data) >= _COMPACT_MIN_BYTES:
+            cut = self._find_safe_cut(data)
+            if cut > 0:
+                self._count_compacted(data[:cut])
+                self._carry = data[cut + 1:]
+                return
+        limit = len(data) - self._overlap
+        self._count_exact(data, limit=limit)
         self._carry = data[limit:]
 
     def flush(self) -> None:
-        """扫掉最后残留的 carry。
-
-        少了这一步，**每个文件的最后 _OVERLAP 字节永远不会被扫描**：
-        单文件短于 256 字节时看似正常，但只要前面还有别的条目，
-        最后那条的尾部就被悄悄吞掉——IPA 里主二进制排在 Info.plist 之后就正好中招。
-        """
+        """扫掉最后残留的 carry。"""
         if self._carry:
-            self._count(self._carry, limit=None)
+            if self._all_ascii and len(self._carry) >= _COMPACT_MIN_BYTES:
+                self._count_compacted(self._carry)
+            else:
+                self._count_exact(self._carry, limit=None)
             self._carry = b""
 
-    def _count(self, data: bytes, limit: Optional[int] = None) -> None:
-        for marker, *_ in self.markers:
-            b = marker.encode("ascii", "replace")
-            scan = data if limit is None else data[:limit + len(b) - 1]
-            n = scan.count(b)
+    def _count_compacted(self, blob: bytes) -> None:
+        runs = self._ascii_re.findall(blob)
+        if not runs:
+            return
+        compacted = b"\x00".join(runs)
+        hits = self.hits
+        for marker, mb, _ml in self._encoded:
+            n = compacted.count(mb)
             if n:
-                self.hits[marker] = self.hits.get(marker, 0) + n
+                hits[marker] = hits.get(marker, 0) + n
+
+    def _count_exact(self, data: bytes, limit: Optional[int] = None) -> None:
+        hits = self.hits
+        if limit is None:
+            for marker, mb, _ml in self._encoded:
+                n = data.count(mb)
+                if n:
+                    hits[marker] = hits.get(marker, 0) + n
+        else:
+            for marker, mb, ml in self._encoded:
+                n = data.count(mb, 0, limit + ml - 1)
+                if n:
+                    hits[marker] = hits.get(marker, 0) + n
+
+    def _count(self, data: bytes, limit: Optional[int] = None) -> None:
+        self._count_exact(data, limit=limit)
 
     def result(self) -> List[Dict[str, object]]:
         out: List[Dict[str, object]] = []

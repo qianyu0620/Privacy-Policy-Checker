@@ -172,17 +172,23 @@ def _eval_ios_sdk_gates(all_classes: Set[str], all_selectors: Set[str], all_syms
 
 
 def _extract_cstrings(blob: bytes, limit: int = 200_000) -> List[str]:
+    if not blob:
+        return []
     out: List[str] = []
-    pos = 0
-    n = len(blob)
-    while pos < n and len(out) < limit:
-        end = blob.find(b"\x00", pos)
-        if end < 0:
-            end = n
-        if end > pos:
-            out.append(blob[pos:end].decode("utf-8", "ignore"))
-        pos = end + 1
+    for part in blob.split(b"\x00"):
+        if not part:
+            continue
+        out.append(part.decode("utf-8", "ignore"))
+        if len(out) >= limit:
+            break
     return out
+
+
+_IOS_SYM_PREFILTER_BYTES = tuple(
+    s.encode("ascii", "ignore") for s, *_ in _IOS_SYMBOL_RULES
+) + tuple(
+    s.encode("ascii", "ignore") for _sid, _sn, s, _rm, _rl in _IOS_SDK_GATES
+)
 
 
 def _select_macho_slices(data: bytes) -> List[Tuple[int, int]]:
@@ -280,17 +286,20 @@ def _parse_macho_slice(buf: bytes, base: int, size: int, binary_name: str) -> Di
             ent_sz = 16 if is_64 else 12
             if 0 < nsyms <= _MAX_SYMS and sym_abs + nsyms * ent_sz <= end and str_abs + strsize <= end:
                 str_end = str_abs + strsize
-                for si in range(nsyms):
-                    n_strx = struct.unpack_from(endian + "I", buf, sym_abs + si * ent_sz)[0]
-                    if n_strx == 0 or str_abs + n_strx >= str_end:
-                        continue
-                    s_pos = str_abs + n_strx
-                    nul = buf.find(b"\x00", s_pos, min(str_end, s_pos + 256))
-                    if nul <= s_pos:
-                        continue
-                    sym = buf[s_pos:nul].decode("ascii", "ignore")
-                    if sym:
-                        symbols.add(sym)
+                strtab = buf[str_abs:str_end]
+                if (b"OBJC_CLASS_$_" in strtab) or any(tok in strtab for tok in _IOS_SYM_PREFILTER_BYTES):
+                    unpack_u32 = struct.Struct(endian + "I").unpack_from
+                    for si in range(nsyms):
+                        n_strx = unpack_u32(buf, sym_abs + si * ent_sz)[0]
+                        if n_strx == 0 or str_abs + n_strx >= str_end:
+                            continue
+                        s_pos = str_abs + n_strx
+                        nul = buf.find(b"\x00", s_pos, min(str_end, s_pos + 256))
+                        if nul <= s_pos:
+                            continue
+                        sym = buf[s_pos:nul].decode("ascii", "ignore")
+                        if sym:
+                            symbols.add(sym)
 
         elif cmd == LC_SEGMENT_64 and cmdsize >= 72:
             nsects = struct.unpack_from(endian + "I", buf, cmd_off + 64)[0]

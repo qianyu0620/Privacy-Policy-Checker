@@ -551,21 +551,6 @@ def parse_ipa(data: bytes, name: str = "artifact") -> Dict[str, Any]:
             if isinstance(ats, dict):
                 out["atsAllowsArbitraryLoads"] = bool(ats.get("NSAllowsArbitraryLoads"))
 
-        # 隐私政策入口痕迹：主二进制 + Info.plist + 各类文本资源。
-        # 入口常放在内嵌 H5 或 JS 配置里，所以不能只扫主二进制。
-        try:
-            from .policy_scan import scan_zip
-            out["policyEntry"] = scan_zip(zf)
-        except Exception as exc:
-            out["policyEntry"] = {"hasEntry": False, "error": str(exc)[:200]}
-
-        # 敏感 API 引用痕迹（Objective-C 选择器口径）
-        try:
-            from .api_scan import scan_ios_zip
-            out["apiRefs"] = scan_ios_zip(zf)
-        except Exception as exc:
-            out["apiRefs"] = {"hits": [], "scanned": [], "error": str(exc)[:200]}
-
         # 框架清单：Frameworks/*.framework
         fw = set()
         for n in names:
@@ -606,7 +591,6 @@ def parse_ipa(data: bytes, name: str = "artifact") -> Dict[str, Any]:
         out["plugins"] = sorted(plugins)
 
         # iOS 17 隐私清单：主 App、Frameworks、PlugIns 内都可能各有一份。
-        # 清单缺失不是「违规」，但意味着苹果上架审核口径下的合规姿态不明。
         manifests: List[Dict[str, Any]] = []
         seen_owner = set()
         for i in infos:
@@ -645,16 +629,142 @@ def parse_ipa(data: bytes, name: str = "artifact") -> Dict[str, Any]:
                 "error": "%s: %s" % (type(exc).__name__, exc),
             }
 
-        # v2.1/v2.2 深度分析：Mach-O 符号表、ObjC 类/选择器、合规门禁与 __cstring 网络端点扫描
-        try:
-            from .macho import scan_ipa_macho
-            m_res = scan_ipa_macho(zf, root, executable=out.get("executable") or "")
-            eps = m_res.pop("endpoints", None)
-            out["macho"] = m_res
-            if eps:
-                out["endpoints"] = eps
-        except Exception as exc:
-            out["machoError"] = "%s: %s" % (type(exc).__name__, exc)
+        # 单次 ZIP 解压同步复用：policy_scan + api_scan(IOS_MARKERS) + macho(主二进制优先)
+        from . import endpoints as _ep_mod
+        from .api_scan import IOS_MARKERS, Acc as ApiAcc, _is_ios_binary
+        from .macho import _MAX_BINARY_BYTES, _is_candidate_macho, _select_macho_slices, scan_macho_bytes
+        from .policy_scan import _Acc as PolicyAcc, _CHUNK as _POL_CHUNK, _TEXTY, _looks_binary_entry, finalize_policy_acc
+
+        executable = out.get("executable") or ""
+        main_path = root + executable if executable else ""
+        ordered_infos = sorted(infos, key=lambda i: (0 if i.filename == main_path else 1, i.filename))
+
+        policy_acc = PolicyAcc()
+        policy_budget = 64 * 1024 * 1024
+        policy_scanned: List[str] = []
+
+        api_acc = ApiAcc(markers=IOS_MARKERS)
+        api_budget = 96 * 1024 * 1024
+        api_scanned: List[str] = []
+
+        macho_budget = _MAX_BINARY_BYTES
+        m_scanned: List[str] = []
+        linked_fws: List[str] = []
+        seen_fw = set()
+        sens_syms: List[Dict[str, Any]] = []
+        seen_sym = set()
+        selectors: List[str] = []
+        seen_sel = set()
+        objc_classes: List[str] = []
+        seen_cls = set()
+        gates_by_id: Dict[str, Dict[str, Any]] = {}
+        ep_parts: List[Dict[str, Any]] = []
+
+        for info in ordered_infos:
+            fn = info.filename
+            if fn.endswith("/"):
+                continue
+            low = fn.lower()
+            need_pol = (low.endswith(_TEXTY) or _looks_binary_entry(fn)) and policy_budget > 0
+            need_api = _is_ios_binary(fn) and api_budget > 0
+            need_macho = _is_candidate_macho(fn, executable, root) and 0 < info.file_size <= macho_budget
+            if not (need_pol or need_api or need_macho):
+                continue
+            try:
+                if need_macho:
+                    with zf.open(info) as fh:
+                        raw = fh.read(min(macho_budget + 1, _MAX_BINARY_BYTES + 1))
+                    if need_pol and policy_budget > 0:
+                        policy_scanned.append(fn)
+                        ps = raw if len(raw) <= policy_budget else raw[:policy_budget]
+                        policy_budget -= len(ps)
+                        policy_acc.feed(ps)
+                        policy_acc.flush()
+                    if need_api and api_budget > 0:
+                        api_scanned.append(fn)
+                        as_ = raw if len(raw) <= api_budget else raw[:api_budget]
+                        api_budget -= len(as_)
+                        api_acc.feed(as_)
+                        api_acc.flush()
+                    if len(raw) <= macho_budget and len(raw) >= 28 and _select_macho_slices(raw):
+                        macho_budget -= len(raw)
+                        try:
+                            mres = scan_macho_bytes(raw, binary_name=fn.rsplit("/", 1)[-1])
+                            m_scanned.append(fn)
+                            for fw_name in mres.get("linkedFrameworks") or []:
+                                if fw_name not in seen_fw and len(linked_fws) < 200:
+                                    seen_fw.add(fw_name)
+                                    linked_fws.append(fw_name)
+                            for sym in mres.get("sensitiveSymbols") or []:
+                                key = (sym.get("symbol") or "", sym.get("source") or "")
+                                if key not in seen_sym and len(sens_syms) < 120:
+                                    seen_sym.add(key)
+                                    sens_syms.append(sym)
+                            for sel in mres.get("objcSelectorsHit") or []:
+                                if sel not in seen_sel and len(selectors) < 120:
+                                    seen_sel.add(sel)
+                                    selectors.append(sel)
+                            for cn in mres.get("objcClasses") or []:
+                                if cn not in seen_cls and len(objc_classes) < 600:
+                                    seen_cls.add(cn)
+                                    objc_classes.append(cn)
+                            for g in mres.get("sdkComplianceGates") or []:
+                                sid = g.get("sdkId") or ""
+                                prev = gates_by_id.get(sid)
+                                if prev is None or (prev.get("status") == "missing" and g.get("status") == "present"):
+                                    gates_by_id[sid] = g
+                            if mres.get("endpoints"):
+                                ep_parts.append(mres["endpoints"])
+                        except Exception as exc:
+                            out["machoError"] = "%s: %s" % (type(exc).__name__, exc)
+                    del raw
+                else:
+                    with zf.open(info) as fh:
+                        if need_pol:
+                            policy_scanned.append(fn)
+                        if need_api:
+                            api_scanned.append(fn)
+                        while (need_pol and policy_budget > 0) or (need_api and api_budget > 0):
+                            to_read = min(_POL_CHUNK, max(policy_budget if need_pol else 0, api_budget if need_api else 0))
+                            if to_read <= 0:
+                                break
+                            b = fh.read(to_read)
+                            if not b:
+                                break
+                            if need_pol and policy_budget > 0:
+                                ps = b if len(b) <= policy_budget else b[:policy_budget]
+                                policy_budget -= len(ps)
+                                policy_acc.feed(ps)
+                            if need_api and api_budget > 0:
+                                as_ = b if len(b) <= api_budget else b[:api_budget]
+                                api_budget -= len(as_)
+                                api_acc.feed(as_)
+                    if need_pol:
+                        policy_acc.flush()
+                    if need_api:
+                        api_acc.flush()
+            except ZIP_ERRORS:
+                continue
+
+        policy_acc.flush()
+        api_acc.flush()
+        out["policyEntry"] = finalize_policy_acc(policy_acc, scanned=policy_scanned, skipped="")
+        out["apiRefs"] = {
+            "hits": api_acc.result(),
+            "scanned": api_scanned,
+            "truncated": api_budget <= 0,
+            "error": "",
+        }
+        out["macho"] = {
+            "binariesScanned": m_scanned,
+            "linkedFrameworks": linked_fws,
+            "sensitiveSymbols": sens_syms,
+            "objcSelectorsHit": selectors,
+            "objcClasses": objc_classes,
+            "sdkComplianceGates": list(gates_by_id.values()),
+        }
+        if ep_parts:
+            out["endpoints"] = _ep_mod.merge_endpoints(*ep_parts)
 
         # v2.2：跨端容器识别与业务功能画像提取
         try:

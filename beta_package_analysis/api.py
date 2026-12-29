@@ -132,22 +132,6 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
                 except Exception as exc:  # 加密/损坏的 Manifest 很常见
                     out["manifestError"] = "%s: %s" % (type(exc).__name__, exc)
 
-        # 隐私政策入口痕迹：整个包（含 dex / assets）都扫，
-        # 入口常被放在 assets 的 H5 配置里而不是 dex 里。
-        try:
-            from .policy_scan import scan_zip
-            out["policyEntry"] = scan_zip(zf)
-        except Exception as exc:
-            out["policyEntry"] = {"hasEntry": False, "error": str(exc)[:200]}
-
-        # 敏感 API 引用痕迹：只扫 dex（方法名是 Java 符号，
-        # so 里是另一个命名空间，扫了只有噪声）。
-        try:
-            from .api_scan import scan_zip as scan_api_zip
-            out["apiRefs"] = scan_api_zip(zf, max_bytes=_MAX_DEX_ENTRY)
-        except Exception as exc:
-            out["apiRefs"] = {"hits": [], "scanned": [], "error": str(exc)[:200]}
-
         # 签名信息：报告 2.1 表「签名信息」一格要证书主题名。
         # 传已打开的 zf，省一次整包读取。
         try:
@@ -161,27 +145,197 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
                 "error": "%s: %s" % (type(exc).__name__, exc),
             }
 
-        # dex 包名：只扫 dex，不扫 so（so 里字符串噪声太大）
-        try:
-            from .dex import packages_from_counts, scan_apk_dex
-            counts, scanned, skipped = scan_apk_dex(zf, max_dex_bytes=_MAX_DEX_ENTRY)
-            out["packages"] = packages_from_counts(counts)
-            out["dexFiles"] = scanned
-            out["dexSkipped"] = skipped
-        except Exception as exc:
-            out["dexError"] = "%s: %s" % (type(exc).__name__, exc)
+        # 单次 ZIP 解压流式多路复用：
+        # 同步喂给 policy_scan / api_scan / dex 包名扫描 / dex_graph（逐个 DEX 驻留内存即释放） / uni-app JS
+        from .api_scan import Acc as ApiAcc
+        from .dex import _CHUNK as _DEX_CHUNK, _OVERLAP as _DEX_OVERLAP, _TYPE_DESC, _record_match, packages_from_counts
+        from .dex_graph import analyze_dex_bytes, extract_autostart_signals, merge_dex_graph_results
+        from .features import _UNIAPP_API_TOKENS
+        from .policy_scan import _Acc as PolicyAcc, _TEXTY, _looks_binary_entry, finalize_policy_acc
 
-        # v2.1/v2.2/v2.3 深度分析：DEX 轻量结构化调用链、SDK 合规门禁、启动期风险（含 ContentProvider）、自启动信号与网络端点提取
+        m_dict = out.get("manifest") if isinstance(out.get("manifest"), dict) else {}
+        app_cls = str(m_dict.get("applicationName") or "")
+        prov_cls = {
+            str(c.get("name") or "")
+            for c in (m_dict.get("components") or [])
+            if isinstance(c, dict) and c.get("kind") == "provider" and c.get("name")
+        }
+
+        policy_acc = PolicyAcc()
+        policy_budget = 64 * 1024 * 1024
+        policy_scanned = []
+
+        api_acc = ApiAcc()
+        api_budget = _MAX_DEX_ENTRY
+        api_scanned = []
+
+        dex_counts: Dict[str, int] = {}
+        dex_scanned = []
+        dex_skipped = 0
+        dex_total_read = 0
+        dex_max_total = 160 * 1024 * 1024
+
+        dg_results = []
+        dg_truncated = False
+
+        uni_hits = set()
+        uni_budget = 8 * 1024 * 1024
+        uni_max_file = 4 * 1024 * 1024
+
+        chunk_sz = _DEX_CHUNK
+        for info in safe:
+            name = info.filename
+            if name.endswith("/"):
+                continue
+            low = name.lower()
+            is_dex = low.endswith(".dex")
+            need_pol = (low.endswith(_TEXTY) or _looks_binary_entry(name)) and policy_budget > 0
+            need_uni = (
+                name.startswith("assets/apps/")
+                and name.endswith(("/www/app-service.js", "/www/app-view.js"))
+                and 0 < info.file_size <= uni_max_file
+                and uni_budget > 0
+            )
+            if is_dex:
+                need_api = api_budget > 0
+                can_full_dex = info.file_size <= _MAX_DEX_ENTRY and dex_total_read < dex_max_total
+                if not (need_pol or need_api or can_full_dex):
+                    dex_skipped += max(0, info.file_size)
+                    dg_truncated = True
+                    continue
+                if not can_full_dex:
+                    dex_skipped += max(0, info.file_size)
+                    dg_truncated = True
+                try:
+                    with zf.open(info) as fh:
+                        if need_pol:
+                            policy_scanned.append(name)
+                        if need_api:
+                            api_scanned.append(name)
+                        dex_parts = [] if can_full_dex else None
+                        dex_entry_read = 0
+                        dex_carry = b""
+                        dex_part_counts: Dict[str, int] = {}
+                        dex_hit_cap = False
+                        while True:
+                            rem_dex = min(_MAX_DEX_ENTRY - dex_entry_read, dex_max_total - dex_total_read) if can_full_dex else 0
+                            rem_max = max(
+                                rem_dex if can_full_dex else 0,
+                                policy_budget if need_pol else 0,
+                                api_budget if need_api else 0,
+                            )
+                            if rem_max <= 0:
+                                break
+                            b = fh.read(min(chunk_sz, rem_max))
+                            if not b:
+                                break
+                            if can_full_dex:
+                                dex_slice = b if len(b) <= rem_dex else b[:rem_dex]
+                                if dex_slice:
+                                    dex_entry_read += len(dex_slice)
+                                    dex_total_read += len(dex_slice)
+                                    dex_parts.append(dex_slice)
+                                    # 流式包名扫描
+                                    buf = dex_carry + dex_slice if dex_carry else dex_slice
+                                    if len(buf) <= _DEX_OVERLAP:
+                                        dex_carry = buf
+                                    else:
+                                        safe_end = len(buf) - _DEX_OVERLAP
+                                        cut = safe_end
+                                        for m in _TYPE_DESC.finditer(buf):
+                                            if m.start() >= safe_end:
+                                                break
+                                            _record_match(m, dex_part_counts, 2, False, max_seg_len=5)
+                                            if m.end() > cut:
+                                                cut = m.end()
+                                        dex_carry = buf[cut:]
+                                elif not dex_hit_cap and rem_dex <= 0:
+                                    dex_hit_cap = True
+                            if need_pol and policy_budget > 0:
+                                ps = b if len(b) <= policy_budget else b[:policy_budget]
+                                policy_budget -= len(ps)
+                                policy_acc.feed(ps)
+                            if need_api and api_budget > 0:
+                                as_ = b if len(b) <= api_budget else b[:api_budget]
+                                api_budget -= len(as_)
+                                api_acc.feed(as_)
+                        if can_full_dex:
+                            if dex_carry:
+                                for m in _TYPE_DESC.finditer(dex_carry):
+                                    _record_match(m, dex_part_counts, 2, False, max_seg_len=5)
+                            for k, v in dex_part_counts.items():
+                                dex_counts[k] = dex_counts.get(k, 0) + v
+                            dex_scanned.append(name)
+                            if dex_parts is not None and dex_entry_read <= _MAX_DEX_ENTRY:
+                                raw_dex = b"".join(dex_parts)
+                                del dex_parts
+                                if len(raw_dex) <= _MAX_DEX_ENTRY:
+                                    try:
+                                        dg_results.append((
+                                            name,
+                                            analyze_dex_bytes(
+                                                raw_dex, dex_name=name,
+                                                app_class=app_cls, provider_classes=prov_cls,
+                                            ),
+                                        ))
+                                    except Exception as exc:
+                                        out["dexGraphError"] = "%s: %s" % (type(exc).__name__, exc)
+                                del raw_dex
+                except ZIP_ERRORS:
+                    pass
+                if need_pol:
+                    policy_acc.flush()
+                if need_api:
+                    api_acc.flush()
+            elif need_pol or need_uni:
+                try:
+                    with zf.open(info) as fh:
+                        if need_pol:
+                            policy_scanned.append(name)
+                        uni_buf = [] if need_uni else None
+                        uni_read = 0
+                        while (need_pol and policy_budget > 0) or (need_uni and uni_read < uni_max_file and uni_budget > 0):
+                            rem_uni = min(uni_max_file - uni_read, uni_budget) if need_uni else 0
+                            to_read = min(chunk_sz, max(policy_budget if need_pol else 0, rem_uni))
+                            if to_read <= 0:
+                                break
+                            b = fh.read(to_read)
+                            if not b:
+                                break
+                            if need_pol and policy_budget > 0:
+                                ps = b if len(b) <= policy_budget else b[:policy_budget]
+                                policy_budget -= len(ps)
+                                policy_acc.feed(ps)
+                            if uni_buf is not None and rem_uni > 0:
+                                us = b if len(b) <= rem_uni else b[:rem_uni]
+                                uni_read += len(us)
+                                uni_budget -= len(us)
+                                uni_buf.append(us)
+                        if uni_buf:
+                            txt = b"".join(uni_buf).decode("utf-8", "ignore")
+                            for tok in _UNIAPP_API_TOKENS:
+                                if tok in txt:
+                                    uni_hits.add(tok)
+                except ZIP_ERRORS:
+                    pass
+                if need_pol:
+                    policy_acc.flush()
+
+        policy_acc.flush()
+        api_acc.flush()
+        out["policyEntry"] = finalize_policy_acc(policy_acc, scanned=policy_scanned, skipped="")
+        out["apiRefs"] = {
+            "hits": api_acc.result(),
+            "scanned": api_scanned,
+            "truncated": api_budget <= 0,
+            "error": "",
+        }
+        out["packages"] = packages_from_counts(dex_counts)
+        out["dexFiles"] = dex_scanned
+        out["dexSkipped"] = dex_skipped
+
         try:
-            from .dex_graph import analyze_apk_dex_graph, extract_autostart_signals
-            m_dict = out.get("manifest") if isinstance(out.get("manifest"), dict) else {}
-            app_cls = str(m_dict.get("applicationName") or "")
-            prov_cls = {
-                str(c.get("name") or "")
-                for c in (m_dict.get("components") or [])
-                if isinstance(c, dict) and c.get("kind") == "provider" and c.get("name")
-            }
-            dg = analyze_apk_dex_graph(zf, max_dex_bytes=_MAX_DEX_ENTRY, app_class=app_cls, provider_classes=prov_cls)
+            dg = merge_dex_graph_results(dg_results, truncated=dg_truncated)
             eps = dg.pop("endpoints", None)
             out["dexGraph"] = dg
             out["autoStart"] = extract_autostart_signals(out.get("manifest"), dg.get("schedulingCalls"))
@@ -190,13 +344,12 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
         except Exception as exc:
             out["dexGraphError"] = "%s: %s" % (type(exc).__name__, exc)
 
-        # v2.2：加固壳/跨端容器识别（含 uni-app JS 扫描）与业务功能画像提取
+        # v2.2：加固壳/跨端容器识别与业务功能画像提取
         try:
             from . import judge as _judge_mod
-            from .features import detect_packer_and_frameworks, extract_business_features, scan_uniapp_js_zip
-            uni_apis = scan_uniapp_js_zip(zf)
-            if uni_apis:
-                out["packer"] = {"crossPlatformApis": uni_apis}
+            from .features import detect_packer_and_frameworks, extract_business_features
+            if uni_hits:
+                out["packer"] = {"crossPlatformApis": sorted(uni_hits)}
             detected_sdks = _judge_mod._detect_sdks(_judge_mod._facts(out), "android")  # noqa: SLF001
             out["packer"] = detect_packer_and_frameworks(out, "android", detected_sdks=detected_sdks)
             out["features"] = extract_business_features(out, "android", detected_sdks=detected_sdks)

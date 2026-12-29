@@ -99,46 +99,77 @@ def looks_like_hap(zf: zipfile.ZipFile) -> bool:
     return False
 
 
-def _scan_hap_bytecode(zf: zipfile.ZipFile, infos: List[zipfile.ZipInfo]) -> Tuple[Dict[str, Any], List[str], Dict[str, List[str]]]:
+def _scan_hap_bytecode_and_policy(
+    zf: zipfile.ZipFile,
+    infos: List[zipfile.ZipInfo],
+    policy_max_bytes: int = 64 * 1024 * 1024,
+) -> Tuple[Dict[str, Any], List[str], Dict[str, List[str]], Dict[str, Any]]:
+    """单次 ZIP 解压同步完成鸿蒙字节码/rawfile（API + OHPM + 端点）与隐私政策入口扫描。"""
     from .api_scan import Acc
+    from .policy_scan import _Acc as PolicyAcc, _TEXTY, _looks_binary_entry, finalize_policy_acc
+
     acc = Acc(markers=HARMONY_MARKERS)
+    policy_acc = PolicyAcc()
     scanned: List[str] = []
+    policy_scanned: List[str] = []
     ohpm_hits: Set[str] = set()
-    ep_blobs: List[bytes] = []
+    ep_parts: List[Dict[str, List[str]]] = []
     budget = _MAX_ABC_BYTES
+    policy_budget = policy_max_bytes
 
     for info in infos:
         fn = info.filename
-        if not (fn.endswith(".abc") or fn.startswith("resources/rawfile/")):
+        if fn.endswith("/") or info.file_size <= 0:
             continue
-        if info.file_size <= 0 or budget <= 0:
+        need_abc = (fn.endswith(".abc") or fn.startswith("resources/rawfile/")) and budget > 0
+        need_pol = (fn.lower().endswith(_TEXTY) or _looks_binary_entry(fn)) and policy_budget > 0
+        if not need_abc and not need_pol:
             continue
         try:
             with zf.open(info) as fh:
-                scanned.append(fn)
+                if need_abc:
+                    scanned.append(fn)
+                if need_pol:
+                    policy_scanned.append(fn)
                 carry = b""
-                while budget > 0:
-                    chunk = fh.read(min(_CHUNK, budget))
+                while (need_abc and budget > 0) or (need_pol and policy_budget > 0):
+                    read_sz = min(
+                        _CHUNK,
+                        max(budget if need_abc else 0, policy_budget if need_pol else 0),
+                    )
+                    if read_sz <= 0:
+                        break
+                    chunk = fh.read(read_sz)
                     if not chunk:
                         break
-                    budget -= len(chunk)
-                    acc.feed(chunk)
-                    blob = carry + chunk
-                    for m in _OHPM_RE.finditer(blob):
-                        tok = m.group(0)
-                        if any(tok.startswith(p) for p in _IGNORE_OHPM_SCOPES):
-                            continue
-                        ohpm_hits.add(tok.decode("ascii", "ignore").lower())
-                    for ext in _EXTRA_OHPM_TOKENS:
-                        if ext in blob:
-                            ohpm_hits.add(ext.decode("ascii", "ignore").lower())
-                    if len(ep_blobs) < 40 and (b"http://" in blob or b"https://" in blob):
-                        ep_blobs.append(blob)
-                    carry = blob[-128:]
+                    if need_abc and budget > 0:
+                        sub = chunk if len(chunk) <= budget else chunk[:budget]
+                        budget -= len(sub)
+                        acc.feed(sub)
+                        blob = carry + sub if carry else sub
+                        for m in _OHPM_RE.finditer(blob):
+                            tok = m.group(0)
+                            if any(tok.startswith(p) for p in _IGNORE_OHPM_SCOPES):
+                                continue
+                            ohpm_hits.add(tok.decode("ascii", "ignore").lower())
+                        for ext in _EXTRA_OHPM_TOKENS:
+                            if ext in blob:
+                                ohpm_hits.add(ext.decode("ascii", "ignore").lower())
+                        if b"http://" in blob or b"https://" in blob:
+                            ep_parts.append(endpoints_mod.extract_endpoints([blob]))
+                        carry = blob[-128:]
+                    if need_pol and policy_budget > 0:
+                        psub = chunk if len(chunk) <= policy_budget else chunk[:policy_budget]
+                        policy_budget -= len(psub)
+                        policy_acc.feed(psub)
         except ZIP_ERRORS:
             continue
-        acc.flush()
+        if need_abc:
+            acc.flush()
+        if need_pol:
+            policy_acc.flush()
     acc.flush()
+    policy_acc.flush()
 
     api_refs = {
         "hits": acc.result(),
@@ -146,8 +177,14 @@ def _scan_hap_bytecode(zf: zipfile.ZipFile, infos: List[zipfile.ZipInfo]) -> Tup
         "truncated": budget <= 0,
         "error": "",
     }
-    eps = endpoints_mod.extract_endpoints(ep_blobs)
-    return api_refs, sorted(ohpm_hits)[:200], eps
+    eps = endpoints_mod.merge_endpoints(*ep_parts) if ep_parts else {"urls": [], "httpsUrls": [], "httpUrls": [], "domains": []}
+    policy_entry = finalize_policy_acc(policy_acc, scanned=policy_scanned, skipped="")
+    return api_refs, sorted(ohpm_hits)[:200], eps, policy_entry
+
+
+def _scan_hap_bytecode(zf: zipfile.ZipFile, infos: List[zipfile.ZipInfo]) -> Tuple[Dict[str, Any], List[str], Dict[str, List[str]]]:
+    api_refs, ohpm_pkgs, eps, _pol = _scan_hap_bytecode_and_policy(zf, infos, policy_max_bytes=0)
+    return api_refs, ohpm_pkgs, eps
 
 
 def parse_hap(data: bytes, name: str = "app.hap") -> Dict[str, Any]:
@@ -280,16 +317,13 @@ def parse_hap(data: bytes, name: str = "app.hap") -> Dict[str, Any]:
                 })
         out["components"] = comps
 
-        # 4) 扫描字节码与资源
-        api_refs, ohpm_pkgs, eps = _scan_hap_bytecode(zf, safe_infos)
-        out["apiRefs"] = api_refs
-        out["ohpmPackages"] = ohpm_pkgs
-        out["endpoints"] = eps
-
-        # 5) 隐私政策入口痕迹
+        # 4) 单次 ZIP 解压同步扫描字节码、资源与隐私政策入口
         try:
-            from .policy_scan import scan_zip
-            out["policyEntry"] = scan_zip(zf)
+            api_refs, ohpm_pkgs, eps, policy_entry = _scan_hap_bytecode_and_policy(zf, safe_infos)
+            out["apiRefs"] = api_refs
+            out["ohpmPackages"] = ohpm_pkgs
+            out["endpoints"] = eps
+            out["policyEntry"] = policy_entry
         except Exception as exc:
             out["policyEntry"] = {"hasEntry": False, "error": str(exc)[:200]}
 
