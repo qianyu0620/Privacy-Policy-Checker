@@ -10,6 +10,7 @@
   const API = (typeof window !== "undefined" && window.__PC_API_BASE__) || "/api";
   const LS_MODEL = "pc-model-settings"; // 只持久化模型连接与界面选项，不含政策内容
   const LS_DRAFT = "pc-workspace-draft-v1"; // 本地实时草稿（不含 API Key），用于刷新/重开自动恢复
+  const LS_DISMISSED_UPDATE = "pc-dismissed-update"; // 记录用户主动忽略的新版本号
   const DRAFT_MAX_POLICY_CHARS = 500000;
   const DRAFT_SAVE_MS = 150;
   const MODEL_SAVE_MS = 200;
@@ -463,6 +464,79 @@ const state = {
       draftTimer = null;
       saveLocalDraft({ quiet: false });
     }, DRAFT_SAVE_MS);
+  }
+
+  let lastUpdateInfo = null;
+
+  function renderUpdateUi(info, opts = {}) {
+    const manual = Boolean(opts.manual);
+    const pill = $("updatePill");
+    const banner = $("updateBanner");
+    const title = $("updateTitle");
+    const sub = $("updateSub");
+    const notes = $("updateNotes");
+    const link = $("updateLink");
+    lastUpdateInfo = info || null;
+    if (!info || !info.hasUpdate || !info.latestVersion) {
+      if (pill && pill.classList && typeof pill.classList.add === "function") pill.classList.add("hidden");
+      if (banner && banner.classList && typeof banner.classList.add === "function") banner.classList.add("hidden");
+      if (manual) {
+        if (info && info.checked) {
+          toast("当前已是最新版本 v" + (info.currentVersion || ""));
+        } else {
+          toast("检查更新失败：" + ((info && info.error) || "网络不可用"), true);
+        }
+      }
+      return;
+    }
+    const latest = String(info.latestVersion).replace(/^[vV]/, "");
+    const cur = String(info.currentVersion || "").replace(/^[vV]/, "");
+    if (pill) {
+      pill.textContent = "新版本 v" + latest;
+      if (typeof pill.setAttribute === "function") {
+        pill.setAttribute("title", "发现新版本 v" + latest + "（当前 v" + cur + "），点击查看");
+      }
+      if (pill.classList && typeof pill.classList.remove === "function") pill.classList.remove("hidden");
+    }
+    if (title) title.textContent = "发现新版本 v" + latest;
+    if (sub) sub.textContent = cur ? ("当前版本 v" + cur) : "";
+    if (notes) {
+      const nTxt = String(info.releaseNotes || "").trim();
+      notes.textContent = nTxt;
+      if (notes.classList && typeof notes.classList.toggle === "function") {
+        notes.classList.toggle("hidden", !nTxt);
+      }
+    }
+    if (link && info.releaseUrl) {
+      link.href = info.releaseUrl;
+    }
+    const dismissed = lsGet(LS_DISMISSED_UPDATE) || "";
+    const shouldShowBanner = manual || dismissed !== latest;
+    if (banner && banner.classList && typeof banner.classList.toggle === "function") {
+      banner.classList.toggle("hidden", !shouldShowBanner);
+    }
+    if (manual) {
+      toast("发现新版本 v" + latest + "（当前 v" + cur + "）");
+    }
+  }
+
+  async function checkForUpdate(force = false) {
+    const btn = $("btnCheckUpdate");
+    if (force && btn) {
+      btn.disabled = true;
+      btn.textContent = "检查中…";
+    }
+    try {
+      const res = await getJson("/check-update" + (force ? "?force=1" : ""));
+      renderUpdateUi(res, { manual: force });
+    } catch (err) {
+      if (force) toast("检查更新失败：" + ((err && err.message) || "网络错误"), true);
+    } finally {
+      if (force && btn) {
+        btn.disabled = false;
+        btn.textContent = "检查更新";
+      }
+    }
   }
 
   function applyDraftFields(d, opts = {}) {
@@ -2766,10 +2840,40 @@ const state = {
         renderItems();
       };
     }
+    const btnCheckUpd = $("btnCheckUpdate");
+    if (btnCheckUpd) btnCheckUpd.onclick = () => checkForUpdate(true);
+    const updPill = $("updatePill");
+    if (updPill) {
+      updPill.onclick = () => {
+        const b = $("updateBanner");
+        if (b && b.classList && typeof b.classList.remove === "function") b.classList.remove("hidden");
+        if (typeof window.scrollTo === "function") window.scrollTo({ top: 0, behavior: "smooth" });
+      };
+    }
+    const btnCloseUpd = $("btnCloseUpdate");
+    if (btnCloseUpd) {
+      btnCloseUpd.onclick = () => {
+        const b = $("updateBanner");
+        if (b && b.classList && typeof b.classList.add === "function") b.classList.add("hidden");
+      };
+    }
+    const btnDismissUpd = $("btnDismissUpdate");
+    if (btnDismissUpd) {
+      btnDismissUpd.onclick = () => {
+        if (lastUpdateInfo && lastUpdateInfo.latestVersion) {
+          lsSet(LS_DISMISSED_UPDATE, String(lastUpdateInfo.latestVersion).replace(/^[vV]/, ""));
+        }
+        const b = $("updateBanner");
+        if (b && b.classList && typeof b.classList.add === "function") b.classList.add("hidden");
+        toast("已忽略该版本提醒，点击顶部版本标签仍可查看");
+      };
+    }
     $("onlyEdited").onchange = (e) => { state.onlyEdited = e.target.checked; renderItems(); };
     updatePolicyMeta();
     syncSearchClear();
     await restoreLocalDraft();
+    // 异步静默检查 GitHub 仓库新版本（带 6 小时本地缓存，绝不阻塞启动）
+    checkForUpdate(false);
   }
 
   document.addEventListener("DOMContentLoaded", boot);

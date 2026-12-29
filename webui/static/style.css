@@ -100,6 +100,44 @@ body {
 .top h1 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: -.01em; white-space: nowrap; color: var(--ink); }
 .ver { font-family: var(--mono); font-size: 10.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
 .ver:empty { display: none; }
+.update-pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: var(--pill);
+  border: 1px solid color-mix(in srgb, var(--brand) 25%, transparent);
+  background: var(--brand-soft); color: var(--brand);
+  font: inherit; font-size: 11px; font-weight: 600;
+  cursor: pointer; white-space: nowrap;
+  transition: background .14s ease, border-color .14s ease, transform .1s ease;
+}
+.update-pill:hover { background: color-mix(in srgb, var(--brand) 16%, transparent); border-color: var(--brand); }
+.update-pill:active { transform: scale(.96); }
+
+/* GitHub 新版本提示条 */
+.update-banner {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px 16px; flex-wrap: wrap;
+  padding: 13px 16px 13px 18px; margin-bottom: 16px;
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--brand) 28%, transparent);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  animation: appleReveal .24s cubic-bezier(.22, 1, .36, 1) both;
+}
+.update-body { flex: 1 1 280px; min-width: 0; }
+.update-hd { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.update-dot {
+  width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto;
+  background: var(--brand);
+  box-shadow: 0 0 0 3px var(--brand-soft);
+}
+.update-hd strong { font-size: 13.5px; font-weight: 600; color: var(--ink); letter-spacing: -.01em; }
+.update-notes {
+  margin: 4px 0 0 16px; font-size: 12px; color: var(--muted); line-height: 1.55;
+  overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.update-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; flex-wrap: wrap; }
+.update-actions a { text-decoration: none; }
+.update-actions #btnCloseUpdate { padding: 4px 8px; font-size: 16px; line-height: 1; }
 
 /* 顶部步骤胶囊 */
 .steps { display: flex; align-items: center; gap: 3px; flex: 1 1 auto; min-width: 0; }
@@ -656,6 +694,12 @@ input[type="file"]::file-selector-button:hover {
 .foot { margin-top: 16px; font-size: 11.5px; color: var(--faint); line-height: 1.7; }
 .foot a { color: var(--brand); text-decoration: none; margin-left: 8px; }
 .foot a:hover { text-decoration: underline; }
+.foot-btn {
+  margin-left: 10px; padding: 0; border: 0; background: transparent;
+  color: var(--brand); font: inherit; font-size: 11.5px; cursor: pointer;
+}
+.foot-btn:hover:not(:disabled) { text-decoration: underline; }
+.foot-btn:disabled { opacity: .5; cursor: not-allowed; }
 
 /* ── 返回顶部悬浮按钮 / HUD Toast / 毛玻璃抽屉 ───────────────── */
 .back-top {
@@ -833,7 +877,7 @@ details.beta-raw-wrap > summary { cursor: pointer; user-select: none; width: fit
   .top { padding: 8px 12px; gap: 8px; }
   .brand { gap: 8px; min-width: 0; }
   .top h1 { font-size: 13.5px; }
-  .ver, .saveflag { display: none; }
+  .ver, .saveflag, .update-pill { display: none; }
   .top-right { gap: 6px; }
   .top-right .btn.sm { padding: 4px 10px; font-size: 11.5px; }
   .top-right .icon-btn { width: 28px; height: 28px; padding: 0; }

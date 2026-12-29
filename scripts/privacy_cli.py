@@ -1350,10 +1350,21 @@ def cmd_probe_links(req):
     return {"ok": True, "links": links_mod.public_report(report)}
 
 
+def cmd_check_update(req):
+    """检查 GitHub 仓库是否存在新版本（带 6 小时本地缓存，离线平滑降级）。"""
+    from privacy_compliance import updater as updater_mod
+    return updater_mod.check_update(
+        force=bool(req.get("force")),
+        root=ROOT,
+        timeout=_int_param(req, "timeout", 6, lo=1, hi=30),
+    )
+
+
 COMMANDS = {
     "analyze": cmd_analyze,
     "fetch_url": cmd_fetch_url,
     "probe_links": cmd_probe_links,
+    "check_update": cmd_check_update,
     "upload": cmd_upload,
     "test_model": cmd_test_model,
     "list_models": cmd_list_models,

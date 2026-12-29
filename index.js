@@ -1410,6 +1410,16 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
     writeJson(res, 200, await betaState(cfg));
   });
 
+  const checkUpdate = guard(async (req, res) => {
+    if (!requireGetOrHead(req, res)) return;
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const forceRaw = (url.searchParams.get("force") ?? "").trim().toLowerCase();
+    const force = forceRaw === "1" || forceRaw === "true" || forceRaw === "yes";
+    const cfg = runtimeConfig({});
+    const result = await runCli("check_update", { force }, cfg, { timeoutMs: 15000 });
+    writeJson(res, 200, result);
+  });
+
   const health = guard(async (req, res) => {
     if (!requireGetOrHead(req, res)) return;
     // 面板里嵌的是本地版界面，它读 python / outDir / providers 来填顶栏与下拉;
@@ -1426,6 +1436,7 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
 
   return [
     { kind: "exact", path: `${API_PREFIX}/health`, handler: health },
+    { kind: "exact", path: `${API_PREFIX}/check-update`, handler: checkUpdate },
     // 这两条恒注册：开关状态在 handler 内部判定，切完立即生效。
     { kind: "exact", path: `${API_PREFIX}/beta`, handler: betaRoute },
     { kind: "exact", path: `${API_PREFIX}/artifact/parse`, handler: betaParse },

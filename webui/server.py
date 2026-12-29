@@ -356,6 +356,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(privacy_cli.cmd_probe({}))
         if path == "/api/beta":
             return self._json(privacy_cli.cmd_beta({}))
+        if path == "/api/check-update":
+            qs = parse_qs(urlparse(self.path).query)
+            force_raw = ((qs.get("force") or [""])[0]).strip().lower()
+            force = force_raw in ("1", "true", "yes")
+            return self._json(privacy_cli.cmd_check_update({"force": force}))
         if path == "/api/projects":
             # ?id=xxx 取单个项目，不带 id 就是列表（两种宿主同一套 URL）
             pid = (parse_qs(urlparse(self.path).query).get("id") or [""])[0].strip()
