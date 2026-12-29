@@ -186,3 +186,69 @@
   }
   syncThemeBtn();
 })();
+
+/* 返回顶部按钮与 Apple 风格快捷键（⌘K / Ctrl+K 搜索或项目库，⌘Enter / Ctrl+Enter 开始检测，Esc 清空搜索）。
+ * 全部 DOM 调用做空值保护，确保极简 VM 单测环境零异常。 */
+(() => {
+  "use strict";
+
+  const topBtn = typeof document.getElementById === "function" ? document.getElementById("btnTop") : null;
+  if (topBtn) {
+    const syncTop = () => {
+      const y = typeof window.scrollY === "number" ? window.scrollY : 0;
+      if (topBtn.classList && typeof topBtn.classList.toggle === "function") {
+        topBtn.classList.toggle("hidden", y < 420);
+      }
+    };
+    if (typeof topBtn.addEventListener === "function") {
+      topBtn.addEventListener("click", () => {
+        if (typeof window.scrollTo === "function") {
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        }
+      });
+    }
+    if (typeof window.addEventListener === "function") {
+      window.addEventListener("scroll", syncTop, { passive: true });
+    }
+    syncTop();
+  }
+
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("keydown", (e) => {
+      if (!e) return;
+      const key = String(e.key || "").toLowerCase();
+      if ((e.metaKey || e.ctrlKey) && key === "k") {
+        e.preventDefault();
+        const cardRes = typeof document.getElementById === "function" ? document.getElementById("cardResult") : null;
+        const resVisible = cardRes && cardRes.classList && !cardRes.classList.contains("hidden");
+        if (resVisible) {
+          const search = document.getElementById("search");
+          if (search) {
+            if (typeof search.scrollIntoView === "function") {
+              search.scrollIntoView({ behavior: "smooth", block: "center" });
+            }
+            if (typeof search.focus === "function") search.focus();
+            if (typeof search.select === "function") search.select();
+            return;
+          }
+        }
+        const btnProj = typeof document.getElementById === "function" ? document.getElementById("btnProjects") : null;
+        if (btnProj && typeof btnProj.click === "function") btnProj.click();
+      } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        const btnAn = typeof document.getElementById === "function" ? document.getElementById("btnAnalyze") : null;
+        if (btnAn && !btnAn.disabled && typeof btnAn.click === "function") {
+          e.preventDefault();
+          btnAn.click();
+        }
+      } else if (e.key === "Escape") {
+        const search = typeof document.getElementById === "function" ? document.getElementById("search") : null;
+        if (search && document.activeElement === search && search.value) {
+          search.value = "";
+          if (typeof search.dispatchEvent === "function" && typeof Event === "function") {
+            search.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+        }
+      }
+    });
+  }
+})();

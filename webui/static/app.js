@@ -503,6 +503,7 @@ const state = {
       $("analyzeNote").textContent = "已恢复存档，点「开始检测」重新研判";
     }
     setSaveFlag("已载入项目", "ok");
+    updatePolicyMeta();
     closeDrawer();
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -528,6 +529,7 @@ const state = {
     $("cardResult").classList.add("hidden");
     $("cardExport").classList.add("hidden");
     if (typeof renderLinks === "function") renderLinks(null);
+    updatePolicyMeta();
     setSaveFlag("");
     if (!opts.keepDrawer) closeDrawer();
     if (!opts.silent) toast("已新建项目");
@@ -838,7 +840,7 @@ const state = {
     try {
       paintBeta(await postJson("/beta", { enabled: Boolean(on) }));
       if (note && !note.classList.contains("bad")) {
-        note.className = "mini ok";
+        note.className = on ? "mini ok" : "mini";
         note.textContent = on ? "已开启，现在可以导入安装包。" : "已关闭。";
       }
     } catch (err) {
@@ -1364,6 +1366,34 @@ const state = {
     }
   }
 
+  function updatePolicyMeta() {
+    const pt = $("policyText");
+    const meta = $("policyMeta");
+    const clr = $("btnClearPolicy");
+    const n = pt ? String(pt.value || "").trim().length : 0;
+    if (meta) meta.textContent = n ? ("已输入 " + n.toLocaleString() + " 字") : "";
+    if (clr && clr.classList && typeof clr.classList.toggle === "function") {
+      clr.classList.toggle("hidden", n === 0);
+    }
+  }
+
+  function syncSearchClear() {
+    const clr = $("btnClearSearch");
+    const s = $("search");
+    if (clr && clr.classList && typeof clr.classList.toggle === "function") {
+      clr.classList.toggle("hidden", !(s && String(s.value || "").length > 0));
+    }
+  }
+
+  function syncExpandBtn(rows) {
+    const btn = $("btnToggleExpand");
+    if (!btn) return;
+    const vis = Array.isArray(rows) ? rows : effectiveRows().filter(passFilter);
+    const anyOpen = vis.some((r) => Boolean(state.expanded[r.no]));
+    btn.textContent = anyOpen ? "收起全部" : "展开全部";
+    btn.disabled = vis.length === 0;
+  }
+
   function markArtifactPolicyDirty() {
     if (state.artifact) {
       state.artifact.crossChecked = false;
@@ -1395,6 +1425,7 @@ const state = {
           // 文本要一并存进 state.policy：Beta 包解析靠它做政策交叉核对，
           // 只填文本框会让「政策 + 安装包一起分析」拿不到政策。
           curPolicy.text = decoded;
+          updatePolicyMeta();
         } catch (e) { /* 保留空文本即可 */ }
         $("analyzeNote").textContent = "";
         scheduleSave("file");
@@ -1789,16 +1820,38 @@ const state = {
     // 窄屏按 nth-child 画分隔线会整体错位一格（vbar 占了 child 1）。
     const grid = el("div", "stat-grid");
     const cards = [
-      ["总数", c.total, ""],
-      ["不符合", c.nonconform, "bad"],
-      ["其中问题项", c.issue, "bad"],
-      ["建议项", c.suggest, "warn"],
-      ["待核实", c.pending, "warn"],
-      ["符合", c.conform, "ok"],
-      ["不适用", c.na, "gray"],
+      ["总数", c.total, "", "all", true],
+      ["不符合", c.nonconform, "bad", "nonconform", true],
+      ["其中问题项", c.issue, "bad", "nonconform", false],
+      ["建议项", c.suggest, "warn", "nonconform", false],
+      ["待核实", c.pending, "warn", "pending", true],
+      ["符合", c.conform, "ok", "conform", true],
+      ["不适用", c.na, "gray", "na", true],
     ];
-    cards.forEach(([k, v, cls]) => {
-      const d = el("div", "stat " + cls);
+    cards.forEach(([k, v, cls, filterKey, showActive]) => {
+      const canClick = !(filterKey === "na" && !v);
+      const isActive = showActive && state.filter === filterKey;
+      const d = el("div", "stat" + (cls ? " " + cls : "") + (canClick ? " clickable" : "") + (isActive ? " active" : ""));
+      if (canClick) {
+        if (typeof d.setAttribute === "function") {
+          d.setAttribute("role", "button");
+          d.setAttribute("tabindex", "0");
+          d.setAttribute("title", "筛选：" + k);
+        }
+        const activate = () => {
+          state.filter = filterKey;
+          renderTabs();
+          renderItems();
+          renderStats();
+        };
+        d.onclick = activate;
+        d.onkeydown = (ev) => {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            activate();
+          }
+        };
+      }
       d.appendChild(el("div", "k", k));
       d.appendChild(el("div", "v", String(v)));
       grid.appendChild(d);
@@ -1853,7 +1906,7 @@ const state = {
       const n = map[key] || 0;
       if (key === "na" && !n) return;
       const b = el("button", "tab" + (state.filter === key ? " on" : ""), label + " " + n);
-      b.onclick = () => { state.filter = key; renderTabs(); renderItems(); };
+      b.onclick = () => { state.filter = key; renderTabs(); renderItems(); renderStats(); };
       wrap.appendChild(b);
     });
   }
@@ -1881,6 +1934,7 @@ const state = {
     const wrap = $("items");
     wrap.innerHTML = "";
     const rows = effectiveRows().filter(passFilter);
+    syncExpandBtn(rows);
     if (!rows.length) {
       wrap.appendChild(el("p", "mini", "当前筛选下没有条目。"));
       return;
@@ -2394,6 +2448,7 @@ const state = {
     if (ptEl) {
       ptEl.addEventListener("input", () => {
         markArtifactPolicyDirty();
+        updatePolicyMeta();
         const val = ptEl.value.trim();
         if (!state.policy) return;
         if (!val || state.policy.fileBase64) {
@@ -2460,8 +2515,54 @@ const state = {
     });
     window.addEventListener("beforeunload", flushOnUnload);
 
-    $("search").oninput = (e) => { state.keyword = e.target.value; renderItems(); };
+    $("search").oninput = (e) => {
+      state.keyword = e.target.value;
+      syncSearchClear();
+      renderItems();
+    };
+    const clearSearchBtn = $("btnClearSearch");
+    if (clearSearchBtn) {
+      clearSearchBtn.onclick = () => {
+        const s = $("search");
+        if (s) s.value = "";
+        state.keyword = "";
+        syncSearchClear();
+        renderItems();
+        if (s && typeof s.focus === "function") s.focus();
+      };
+    }
+    const clearPolicyBtn = $("btnClearPolicy");
+    if (clearPolicyBtn) {
+      clearPolicyBtn.onclick = () => {
+        const pt = $("policyText");
+        if (pt) pt.value = "";
+        state.policy = null;
+        if ($("fileName")) $("fileName").textContent = "";
+        markArtifactPolicyDirty();
+        updatePolicyMeta();
+        scheduleSave("form");
+        if (pt && typeof pt.focus === "function") pt.focus();
+      };
+    }
+    const toggleExpandBtn = $("btnToggleExpand");
+    if (toggleExpandBtn) {
+      toggleExpandBtn.onclick = () => {
+        const rows = effectiveRows().filter(passFilter);
+        if (!rows.length) return;
+        const anyOpen = rows.some((r) => Boolean(state.expanded[r.no]));
+        if (anyOpen) {
+          rows.forEach((r) => { delete state.expanded[r.no]; });
+        } else {
+          const cap = Math.min(rows.length, 30);
+          for (let i = 0; i < cap; i += 1) state.expanded[rows[i].no] = true;
+          if (rows.length > 30) toast("已展开当前前 30 项（共 " + rows.length + " 项）");
+        }
+        renderItems();
+      };
+    }
     $("onlyEdited").onchange = (e) => { state.onlyEdited = e.target.checked; renderItems(); };
+    updatePolicyMeta();
+    syncSearchClear();
   }
 
   document.addEventListener("DOMContentLoaded", boot);
