@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import warnings
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -132,6 +133,30 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
                 except Exception as exc:  # 加密/损坏的 Manifest 很常见
                     out["manifestError"] = "%s: %s" % (type(exc).__name__, exc)
 
+        # network_security_config.xml 明文流量与用户证书信任解析
+        m_obj = out.get("manifest")
+        if isinstance(m_obj, dict) and (
+            m_obj.get("networkSecurityConfig")
+            or any(i.filename == "res/xml/network_security_config.xml" for i in safe)
+        ):
+            try:
+                from .axml import parse_network_security_config
+                xml_candidates = [
+                    i for i in safe
+                    if i.filename.startswith("res/xml/")
+                    and i.filename.endswith(".xml")
+                    and 0 < i.file_size <= 256 * 1024
+                ]
+                xml_candidates.sort(key=lambda info: (0 if info.filename == "res/xml/network_security_config.xml" else 1, info.filename))
+                for xi in xml_candidates:
+                    detail = parse_network_security_config(read_zip_member(zf, xi))
+                    if detail is not None:
+                        detail["entry"] = xi.filename
+                        m_obj["networkSecurityDetail"] = detail
+                        break
+            except Exception:
+                pass
+
         # 签名信息：报告 2.1 表「签名信息」一格要证书主题名。
         # 传已打开的 zf，省一次整包读取。
         try:
@@ -146,10 +171,11 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
             }
 
         # 单次 ZIP 解压流式多路复用：
-        # 同步喂给 policy_scan / api_scan / dex 包名扫描 / dex_graph（逐个 DEX 驻留内存即释放） / uni-app JS
+        # 同步喂给 policy_scan / api_scan / dex 包名扫描 / dex_graph（逐个 DEX 驻留内存即释放） / uni-app JS / Flutter libapp.so
+        from . import endpoints as endpoints_mod
         from .api_scan import Acc as ApiAcc
         from .dex import _CHUNK as _DEX_CHUNK, _OVERLAP as _DEX_OVERLAP, _TYPE_DESC, _record_match, packages_from_counts
-        from .dex_graph import analyze_dex_bytes, extract_autostart_signals, merge_dex_graph_results
+        from .dex_graph import _FLUTTER_CHANNEL_BYTES, analyze_dex_bytes, extract_autostart_signals, merge_dex_graph_results
         from .features import _UNIAPP_API_TOKENS
         from .policy_scan import (
             _Acc as PolicyAcc,
@@ -190,6 +216,37 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
         uni_budget = 8 * 1024 * 1024
         uni_max_file = 4 * 1024 * 1024
 
+        _MAX_LIBAPP_BYTES = 32 * 1024 * 1024
+        primary_libapp = ""
+        for i in safe:
+            fn = i.filename
+            if fn.startswith("lib/") and fn.endswith("/libapp.so") and 0 < i.file_size <= _MAX_LIBAPP_BYTES:
+                if fn == "lib/arm64-v8a/libapp.so":
+                    primary_libapp = fn
+                    break
+                if not primary_libapp:
+                    primary_libapp = fn
+
+        extra_ep_parts = []
+        extra_flutter_channels = set()
+        flutter_plugins = set()
+        _FLUTTER_NOTICE_CHANNEL_MAP = {
+            "geolocator": "flutter.baseflow.com/geolocator",
+            "amap_flutter_location": "amap_flutter_location",
+            "device_info_plus": "dev.fluttercommunity.plus/device_info",
+            "jpush_flutter": "jpush_flutter",
+            "fluwx": "fluwx",
+            "tobias": "tobias",
+            "sensors_analytics_flutter_plugin": "sensors_analytics_flutter_plugin",
+        }
+        _FLUTTER_KNOWN_PLUGINS = frozenset({
+            "geolocator", "amap_flutter_map", "amap_flutter_location",
+            "device_info_plus", "jpush_flutter", "fluwx", "tobias",
+            "sensors_analytics_flutter_plugin", "flutter_inappwebview",
+            "webview_flutter_android", "mobile_scanner", "permission_handler",
+            "share_plus", "connectivity_plus", "workmanager",
+        })
+
         chunk_sz = _DEX_CHUNK
         for info in safe:
             name = info.filename
@@ -198,9 +255,11 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
             low = name.lower()
             is_dex = low.endswith(".dex")
             is_so = low.endswith(".so")
+            is_primary_libapp = bool(primary_libapp) and name == primary_libapp
+            is_flutter_notices = name == "assets/flutter_assets/NOTICES.Z" and 0 < info.file_size <= 2 * 1024 * 1024
             need_pol = (
                 (0 < info.file_size <= _MAX_SO_POLICY_FILE and so_policy_budget > 0)
-                if is_so
+                if (is_so and not is_primary_libapp)
                 else ((low.endswith(_TEXTY) or _looks_binary_entry(name)) and policy_budget > 0)
             )
             need_uni = (
@@ -209,7 +268,63 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
                 and 0 < info.file_size <= uni_max_file
                 and uni_budget > 0
             )
-            if is_dex:
+            if is_primary_libapp:
+                try:
+                    with zf.open(info) as fh:
+                        if need_pol:
+                            policy_scanned.append(name)
+                        la_parts = []
+                        la_read = 0
+                        while la_read < _MAX_LIBAPP_BYTES:
+                            b = fh.read(min(chunk_sz, _MAX_LIBAPP_BYTES - la_read))
+                            if not b:
+                                break
+                            la_read += len(b)
+                            la_parts.append(b)
+                            if need_pol and policy_budget > 0:
+                                ps = b if len(b) <= policy_budget else b[:policy_budget]
+                                policy_budget -= len(ps)
+                                policy_acc.feed(ps)
+                        if la_parts:
+                            raw_libapp = b"".join(la_parts)
+                            del la_parts
+                            ep_la = endpoints_mod.extract_endpoints([raw_libapp])
+                            if ep_la.get("urls") or ep_la.get("domains"):
+                                extra_ep_parts.append(ep_la)
+                            for tok, tb in _FLUTTER_CHANNEL_BYTES:
+                                if tb in raw_libapp:
+                                    extra_flutter_channels.add(tok)
+                            del raw_libapp
+                except ZIP_ERRORS:
+                    pass
+                if need_pol:
+                    policy_acc.flush()
+            elif is_flutter_notices:
+                try:
+                    with zf.open(info) as fh:
+                        raw_nz = fh.read(2 * 1024 * 1024)
+                    if need_pol and policy_budget > 0:
+                        policy_scanned.append(name)
+                        ps = raw_nz if len(raw_nz) <= policy_budget else raw_nz[:policy_budget]
+                        policy_budget -= len(ps)
+                        policy_acc.feed(ps)
+                        policy_acc.flush()
+                    dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                    ntxt = dec.decompress(raw_nz, 8 * 1024 * 1024).decode("utf-8", "ignore")
+                    sep = "-" * 80
+                    for blk in ntxt.split(sep):
+                        for ln in blk.splitlines()[:3]:
+                            pkg_tok = ln.strip()
+                            if pkg_tok and len(pkg_tok) < 60 and " " not in pkg_tok:
+                                if pkg_tok in _FLUTTER_KNOWN_PLUGINS:
+                                    flutter_plugins.add(pkg_tok)
+                                ch = _FLUTTER_NOTICE_CHANNEL_MAP.get(pkg_tok)
+                                if ch:
+                                    extra_flutter_channels.add(ch)
+                                break
+                except (ZIP_ERRORS, zlib.error):
+                    pass
+            elif is_dex:
                 need_api = api_budget > 0
                 can_full_dex = info.file_size <= _MAX_DEX_ENTRY and dex_total_read < dex_max_total
                 if not (need_pol or need_api or can_full_dex):
@@ -353,11 +468,17 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
 
         try:
             dg = merge_dex_graph_results(dg_results, truncated=dg_truncated)
+            if extra_flutter_channels:
+                dg["flutterChannels"] = sorted(set(dg.get("flutterChannels") or []) | extra_flutter_channels)
             eps = dg.pop("endpoints", None)
+            if extra_ep_parts:
+                eps = endpoints_mod.merge_endpoints(*([eps] if eps else []), *extra_ep_parts)
             out["dexGraph"] = dg
             out["autoStart"] = extract_autostart_signals(out.get("manifest"), dg.get("schedulingCalls"))
             if eps:
                 out["endpoints"] = eps
+            if flutter_plugins:
+                out["flutterPlugins"] = sorted(flutter_plugins)
         except Exception as exc:
             out["dexGraphError"] = "%s: %s" % (type(exc).__name__, exc)
 

@@ -16,8 +16,9 @@ APK 里的 AndroidManifest.xml 不是文本，而是 AXML：
 from __future__ import annotations
 
 import struct
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 # ---------------------------------------------------------------------------
 # chunk 类型
@@ -146,6 +147,7 @@ class AxmlNode:
     attrs: List[AxmlAttr] = field(default_factory=list)
     children: List["AxmlNode"] = field(default_factory=list)
     parent: Optional["AxmlNode"] = None
+    text: str = ""
 
     # -- 属性读取 ---------------------------------------------------------
     def attr(self, name: str, ns: Optional[str] = ANDROID_NS) -> Optional[AxmlAttr]:
@@ -359,7 +361,13 @@ def parse(buf: bytes) -> AxmlNode:
         elif ctype == RES_XML_END_ELEMENT:
             if len(stack) > 1:
                 stack.pop()
-        # START_NAMESPACE / END_NAMESPACE / CDATA：本工具不需要
+        elif ctype == RES_XML_CDATA:
+            if pool is not None and len(stack) > 1 and off + hsize + 4 <= off + csize:
+                t_idx = _u32(buf, off + hsize)
+                t_val = pool.get(t_idx)
+                if t_val:
+                    stack[-1].text = (stack[-1].text + t_val) if stack[-1].text else t_val
+        # START_NAMESPACE / END_NAMESPACE：本工具不需要
         off += csize
 
     return root
@@ -620,6 +628,120 @@ def _coerce_int(value, default):
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+def parse_network_security_config(buf: bytes) -> Optional[Dict[str, Any]]:
+    """解析 Android network_security_config.xml（支持编译后 AXML 与明文 XML）。"""
+    if not isinstance(buf, (bytes, bytearray)) or not buf:
+        return None
+    raw = bytes(buf)
+    base_cleartext = False
+    cleartext_domains: List[str] = []
+    seen_domains = set()
+    trust_user_certs = False
+    debug_user_certs = False
+
+    def _add_domain(val: str) -> None:
+        d = (val or "").strip()
+        if d and d not in seen_domains and len(cleartext_domains) < 20:
+            seen_domains.add(d)
+            cleartext_domains.append(d)
+
+    def _bool_attr(val: str) -> bool:
+        return (val or "").strip().lower() in ("true", "1")
+
+    try:
+        root = parse(raw)
+        nsc = root.find("network-security-config")
+        if nsc is None:
+            return None
+
+        def _has_user_cert_axml(node: AxmlNode) -> bool:
+            for c in node.find_all("certificates"):
+                src = c.value("src", ns=None) or c.value("src")
+                if (src or "").strip().lower() == "user":
+                    return True
+            return False
+
+        def _walk_dc_axml(node: AxmlNode, inherited_clear: bool = False) -> None:
+            nonlocal trust_user_certs
+            attr = node.attr("cleartextTrafficPermitted", ns=None) or node.attr("cleartextTrafficPermitted")
+            dc_clear = inherited_clear if attr is None else node.flag("cleartextTrafficPermitted", False) if attr.ns == ANDROID_NS else _bool_attr(attr.as_text())
+            if dc_clear:
+                for ch in node.children:
+                    if ch.tag == "domain":
+                        _add_domain(ch.text)
+            if _has_user_cert_axml(node):
+                trust_user_certs = True
+            for ch in node.children:
+                if ch.tag == "domain-config":
+                    _walk_dc_axml(ch, dc_clear)
+
+        for ch in nsc.children:
+            if ch.tag == "base-config":
+                attr = ch.attr("cleartextTrafficPermitted", ns=None) or ch.attr("cleartextTrafficPermitted")
+                if attr is not None:
+                    is_clear = ch.flag("cleartextTrafficPermitted", False) if attr.ns == ANDROID_NS else _bool_attr(attr.as_text())
+                    if is_clear:
+                        base_cleartext = True
+                if _has_user_cert_axml(ch):
+                    trust_user_certs = True
+            elif ch.tag == "domain-config":
+                _walk_dc_axml(ch, False)
+            elif ch.tag == "debug-overrides":
+                if _has_user_cert_axml(ch):
+                    debug_user_certs = True
+    except AxmlError:
+        if raw.lstrip()[:1] != b"<":
+            return None
+        try:
+            et_root = ET.fromstring(raw.decode("utf-8", "replace"))
+        except (ET.ParseError, ValueError):
+            return None
+        tag_name = et_root.tag.rsplit("}", 1)[-1]
+        if tag_name != "network-security-config":
+            return None
+
+        def _et_has_user_cert(elem: ET.Element) -> bool:
+            for c in elem.iter():
+                if c.tag.rsplit("}", 1)[-1] == "certificates":
+                    if (c.attrib.get("src") or "").strip().lower() == "user":
+                        return True
+            return False
+
+        def _walk_dc_et(elem: ET.Element, inherited_clear: bool = False) -> None:
+            nonlocal trust_user_certs
+            raw_attr = elem.attrib.get("cleartextTrafficPermitted")
+            dc_clear = inherited_clear if raw_attr is None else _bool_attr(raw_attr)
+            if dc_clear:
+                for ch in elem:
+                    if ch.tag.rsplit("}", 1)[-1] == "domain" and ch.text:
+                        _add_domain(ch.text)
+            if _et_has_user_cert(elem):
+                trust_user_certs = True
+            for ch in elem:
+                if ch.tag.rsplit("}", 1)[-1] == "domain-config":
+                    _walk_dc_et(ch, dc_clear)
+
+        for ch in et_root:
+            cname = ch.tag.rsplit("}", 1)[-1]
+            if cname == "base-config":
+                if _bool_attr(ch.attrib.get("cleartextTrafficPermitted", "")):
+                    base_cleartext = True
+                if _et_has_user_cert(ch):
+                    trust_user_certs = True
+            elif cname == "domain-config":
+                _walk_dc_et(ch, False)
+            elif cname == "debug-overrides":
+                if _et_has_user_cert(ch):
+                    debug_user_certs = True
+
+    return {
+        "baseCleartext": base_cleartext,
+        "cleartextDomains": cleartext_domains,
+        "trustUserCerts": trust_user_certs,
+        "debugUserCerts": debug_user_certs,
+    }
 
 
 def parse_manifest_safe(buf: bytes):

@@ -1446,6 +1446,34 @@
       "personalInfoCategory": "其他",
       "ruleNos": [],
       "note": "仅补光控制，不直接采集个人信息"
+    },
+    {
+      "permission": "android.permission.RESTART_PACKAGES",
+      "label": "结束后台进程（旧接口）",
+      "group": "NONE",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "干预其他后台应用运行状态（已废弃接口）"
+      ],
+      "personalInfoCategory": "其他",
+      "ruleNos": [
+        "5.4.1.1"
+      ],
+      "note": "早期系统任务管理权限，现代系统仅映射至 killBackgroundProcesses"
+    },
+    {
+      "permission": "com.huawei.android.launcher.permission.CHANGE_BADGE",
+      "label": "修改华为桌面图标角标",
+      "group": "NONE",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "无（仅更新桌面未读消息角标数字）"
+      ],
+      "personalInfoCategory": "其他",
+      "ruleNos": [],
+      "note": "厂商桌面角标通知展示，不采集个人信息"
     }
   ]
 }

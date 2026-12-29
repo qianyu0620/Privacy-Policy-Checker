@@ -181,6 +181,26 @@ _SAFE_PREINIT_TOKENS = (
     "setAuthorizedState", "setAgreePrivacyStrategy",
 )
 
+_SUPPORT_WRAPPER_PREFIXES = (
+    "android.support.",
+    "androidx.",
+    "com.google.android.material.",
+    "com.google.android.datatransport.",
+)
+
+
+def _is_support_wrapper(cls_name: str) -> bool:
+    return bool(cls_name) and cls_name.startswith(_SUPPORT_WRAPPER_PREFIXES)
+
+
+_REFLECTED_GATE_METHODS = frozenset({
+    "updatePrivacyShow",
+    "updatePrivacyAgree",
+    "setAgreePrivacy",
+    "setUserAgreePrivacy",
+})
+
+
 # 每条门禁：(sdk_id, sdk_name, triggers, req_groups, rules, miss_suggested)
 # req_groups 中每个元素为 (显示名, [替代 (cls, method) ...])；method="<subclass>" 表示匹配继承父类
 _SDK_GATES_ANDROID: List[Tuple[str, str, Set[Tuple[str, str]], List[Tuple[str, List[Tuple[str, str]]]], List[str], str]] = [
@@ -188,8 +208,16 @@ _SDK_GATES_ANDROID: List[Tuple[str, str, Set[Tuple[str, str]], List[Tuple[str, L
         "com.amap.api", "高德地图/定位 SDK",
         {("com.amap.api.location.AMapLocationClient", "startLocation"), ("com.amap.api.location.AMapLocationClient", "<init>")},
         [
-            ("updatePrivacyShow", [("com.amap.api.location.AMapLocationClient", "updatePrivacyShow")]),
-            ("updatePrivacyAgree", [("com.amap.api.location.AMapLocationClient", "updatePrivacyAgree")]),
+            ("updatePrivacyShow", [
+                ("com.amap.api.location.AMapLocationClient", "updatePrivacyShow"),
+                ("com.amap.flutter.map.utils.ConvertUtil", "setPrivacyStatement"),
+                ("com.amap.flutter.location.AMapFlutterLocationPlugin", "updatePrivacyStatement"),
+            ]),
+            ("updatePrivacyAgree", [
+                ("com.amap.api.location.AMapLocationClient", "updatePrivacyAgree"),
+                ("com.amap.flutter.map.utils.ConvertUtil", "setPrivacyStatement"),
+                ("com.amap.flutter.location.AMapFlutterLocationPlugin", "updatePrivacyStatement"),
+            ]),
         ],
         ["5.2.1.7", "5.5.2.3"], "倾向不符合",
     ),
@@ -270,6 +298,10 @@ _WATCH_STRINGS = frozenset({
     "/sys/class/net/wlan0/address",
     "device_name",
     "bluetooth_name",
+    "updatePrivacyShow",
+    "updatePrivacyAgree",
+    "setAgreePrivacy",
+    "setUserAgreePrivacy",
 })
 
 _FLUTTER_CHANNEL_TOKENS = (
@@ -574,7 +606,8 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
     reverse_edges: Dict[int, List[int]] = defaultdict(list)
     method_strings: Dict[int, Set[str]] = {}
     method_fields: Dict[int, List[Tuple[str, str]]] = {}
-    sensitive_callees: List[Tuple[int, Tuple[str, str, List[str], str], str]] = []
+    sensitive_callees: List[Tuple[int, Tuple[str, str, List[str], str], str, Optional[Set[int]]]] = []
+    reflected_gate_methods: Set[str] = set()
     scheduling_hits: List[Dict[str, str]] = []
     seen_sched: Set[Tuple[str, str]] = set()
     app_classes: Set[str] = {app_class} if app_class else set()
@@ -670,78 +703,104 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
         if not cls_name or not m_name:
             continue
         all_called_pairs.add((cls_name, m_name))
+        if cls_name == "java.lang.Class" and m_name in ("getMethod", "getDeclaredMethod"):
+            for caller_idx in callers:
+                for sv in method_strings.get(caller_idx, ()):
+                    if sv in _REFLECTED_GATE_METHODS:
+                        reflected_gate_methods.add(sv)
         sched_api = _SCHEDULING_METHODS.get((cls_name, m_name))
         if sched_api:
-            for caller_idx in callers[:4]:
+            for caller_idx in callers[:8]:
                 c_cls, c_m = reader.get_method(caller_idx)
-                key = (sched_api, f"{c_cls}.{c_m}")
+                eff_cls, eff_m = c_cls, c_m
+                if _is_support_wrapper(c_cls):
+                    real_h2 = [
+                        h2 for h2 in reverse_edges.get(caller_idx, [])
+                        if not _is_support_wrapper(reader.get_method(h2)[0])
+                    ]
+                    if not real_h2:
+                        continue
+                    eff_cls, eff_m = reader.get_method(real_h2[0])
+                key = (sched_api, f"{eff_cls}.{eff_m}")
                 if key not in seen_sched and len(scheduling_hits) < _MAX_SCHEDULING:
                     seen_sched.add(key)
                     scheduling_hits.append({
                         "api": sched_api,
-                        "caller": f"{c_cls}.{c_m}",
-                        "owner": _attribute_caller(c_cls),
+                        "caller": f"{eff_cls}.{eff_m}",
+                        "owner": _attribute_caller(eff_cls),
                         "dex": dex_name,
                     })
         meta = _SENSITIVE_INDEX.get((cls_name, m_name))
         if meta and callee_idx not in seen_sinks:
             seen_sinks.add(callee_idx)
-            sensitive_callees.append((callee_idx, meta, f"{_short_cls(cls_name)}.{m_name}"))
+            sensitive_callees.append((callee_idx, meta, f"{_short_cls(cls_name)}.{m_name}", None))
         elif cls_name in ("android.provider.Settings$Secure", "android.provider.Settings$System", "android.provider.Settings$Global") and m_name == "getString":
-            if any("android_id" in method_strings.get(c, ()) for c in callers):
+            aid_callers = {c for c in callers if "android_id" in method_strings.get(c, ())}
+            if aid_callers:
                 seen_sinks.add(callee_idx)
                 sensitive_callees.append((
                     callee_idx,
                     ("读取 ANDROID_ID", "设备标识", ["5.7.3.1"], "需实测"),
                     f"{_short_cls(cls_name)}.getString(android_id)",
+                    aid_callers,
                 ))
-            if any(("device_name" in method_strings.get(c, ()) or "bluetooth_name" in method_strings.get(c, ())) for c in callers):
+            dn_callers = {
+                c for c in callers
+                if ("device_name" in method_strings.get(c, ()) or "bluetooth_name" in method_strings.get(c, ()))
+            }
+            if dn_callers:
                 sensitive_callees.append((
                     callee_idx,
                     ("读取设备/蓝牙名称（常含用户姓名）", "设备名称", ["5.7.3.1"], "需实测"),
                     f"{_short_cls(cls_name)}.getString(device_name)",
+                    dn_callers,
                 ))
         elif (cls_name == "java.lang.Runtime" and m_name == "exec") or (cls_name == "java.lang.ProcessBuilder" and m_name in ("<init>", "command")):
-            if any("pm list packages" in method_strings.get(c, ()) for c in callers):
+            pm_callers = {c for c in callers if "pm list packages" in method_strings.get(c, ())}
+            if pm_callers:
                 seen_sinks.add(callee_idx)
                 sensitive_callees.append((
                     callee_idx,
                     ("Shell 命令偷读应用列表", "已安装应用清单", ["5.7.2.1", "5.8.6.1"], "倾向不符合"),
                     f"{_short_cls(cls_name)}.{m_name}(pm list packages)",
+                    pm_callers,
                 ))
         elif cls_name in ("java.io.FileInputStream", "java.io.File", "java.io.FileReader") and m_name == "<init>":
-            if any("/sys/class/net/wlan0/address" in method_strings.get(c, ()) for c in callers):
+            wl_callers = {c for c in callers if "/sys/class/net/wlan0/address" in method_strings.get(c, ())}
+            if wl_callers:
                 seen_sinks.add(callee_idx)
                 sensitive_callees.append((
                     callee_idx,
                     ("直读 wlan0 硬件 MAC", "网卡硬件 MAC", ["5.7.3.1", "5.8.6.1"], "倾向不符合"),
                     f"{_short_cls(cls_name)}.<init>(wlan0/address)",
+                    wl_callers,
                 ))
         elif cls_name == "android.content.ContentResolver" and m_name == "query":
-            matched_uri = None
-            for c in callers:
-                for u in method_strings.get(c, ()):
-                    if u.startswith("content://"):
-                        matched_uri = u
-                        break
-                if matched_uri:
-                    break
-            if matched_uri == "content://sms":
-                sensitive_callees.append((callee_idx, ("读取短信库", "短信内容", ["5.7.4.1"], "需实测"), "ContentResolver.query(sms)"))
-            elif matched_uri == "content://com.android.contacts":
-                sensitive_callees.append((callee_idx, ("查询联系人", "通讯录", ["5.7.6.1"], "需实测"), "ContentResolver.query(contacts)"))
-            elif matched_uri == "content://call_log":
-                sensitive_callees.append((callee_idx, ("读取通话记录", "通话记录", ["5.7.5.1"], "需实测"), "ContentResolver.query(call_log)"))
+            sms_callers = {c for c in callers if "content://sms" in method_strings.get(c, ())}
+            contacts_callers = {c for c in callers if "content://com.android.contacts" in method_strings.get(c, ())}
+            call_callers = {c for c in callers if "content://call_log" in method_strings.get(c, ())}
+            if sms_callers:
+                sensitive_callees.append((callee_idx, ("读取短信库", "短信内容", ["5.7.4.1"], "需实测"), "ContentResolver.query(sms)", sms_callers))
+            if contacts_callers:
+                sensitive_callees.append((callee_idx, ("查询联系人", "通讯录", ["5.7.6.1"], "需实测"), "ContentResolver.query(contacts)", contacts_callers))
+            if call_callers:
+                sensitive_callees.append((callee_idx, ("读取通话记录", "通话记录", ["5.7.5.1"], "需实测"), "ContentResolver.query(call_log)", call_callers))
 
     # 4) 回溯 1~2 层调用链（优先保留 2 层调用链以揭示包装函数入口）
     chains: List[Dict[str, Any]] = []
     seen_chain: Set[str] = set()
-    for sink_idx, (label, info, rules, suggested), sink_api in sensitive_callees:
-        for hop1 in reverse_edges.get(sink_idx, [])[:8]:
+    for sink_idx, (label, info, rules, suggested), sink_api, allowed_callers in sensitive_callees:
+        for hop1 in reverse_edges.get(sink_idx, [])[:16]:
+            if allowed_callers is not None and hop1 not in allowed_callers:
+                continue
             h1_cls, h1_m = reader.get_method(hop1)
             if not h1_cls or not h1_m:
                 continue
-            hop2_list = [h2 for h2 in reverse_edges.get(hop1, [])[:6] if h2 != hop1 and h2 != sink_idx]
+            hop2_list = [h2 for h2 in reverse_edges.get(hop1, [])[:8] if h2 != hop1 and h2 != sink_idx]
+            if _is_support_wrapper(h1_cls):
+                hop2_list = [h2 for h2 in hop2_list if not _is_support_wrapper(reader.get_method(h2)[0])]
+                if not hop2_list:
+                    continue
             if hop2_list:
                 for hop2 in hop2_list:
                     h2_cls, h2_m = reader.get_method(hop2)
@@ -785,7 +844,7 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
     # 敏感静态字段读取线索（如 Build.SERIAL / MediaStore 相册 URI）
     for midx, flist in method_fields.items():
         c_cls, c_m = reader.get_method(midx)
-        if not c_cls or not c_m:
+        if not c_cls or not c_m or _is_support_wrapper(c_cls):
             continue
         for fc, fn in flist:
             label, info, rules, suggested = _SENSITIVE_FIELDS[(fc, fn)]
@@ -808,6 +867,8 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
     def _gate_alt_matched(alt_cls: str, alt_m: str) -> bool:
         if alt_m == "<subclass>":
             return alt_cls in seen_superclasses or any(sc == alt_cls for sc in seen_superclasses)
+        if alt_m in reflected_gate_methods:
+            return True
         return (alt_cls, alt_m) in all_called_pairs or any(
             m == alt_m and c.startswith(alt_cls.rsplit(".", 2)[0]) for c, m in all_called_pairs
         )

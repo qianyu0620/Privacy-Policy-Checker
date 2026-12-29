@@ -207,7 +207,7 @@ def _build_minimal_dex(classes: list[dict]) -> bytes:
 
     total = base + len(data)
     buf = bytearray(total)
-    struct.pack_into("<8s20sIII", buf, 0, b"dex\n035\x00", b"\x00" * 20, total, hdr_size, 0x12345678)
+    struct.pack_into("<8sI20sIII", buf, 0, b"dex\n035\x00", 0, b"\x00" * 20, total, hdr_size, 0x12345678)
     struct.pack_into("<II", buf, 56, len(s_list), sid_off)
     struct.pack_into("<II", buf, 64, len(t_list), tid_off)
     struct.pack_into("<II", buf, 72, len(p_list), pid_off)

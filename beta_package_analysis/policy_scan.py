@@ -36,13 +36,15 @@ from .safety import safe_name
 # 用在判断「有没有隐私政策入口」上会造出假阳性（宽松档踩过完全一样的坑）。
 _POLICY_PHRASES = [
     "隐私政策", "隐私权政策", "隐私保护政策", "个人信息保护政策",
-    "隐私政策摘要", "个人信息处理规则",
+    "隐私政策摘要", "个人信息处理规则", "隐私协议", "隐私条款", "隐私声明",
+    "私隐政策", "私隱政策", "隱私政策", "隱私權政策", "私隱聲明",
+    "個人資料收集聲明", "個人資料保護政策",
 ]
 _POLICY_PHRASES_ENC = [(ph, ph.encode("utf-8"), len(ph.encode("utf-8"))) for ph in _POLICY_PHRASES]
 
 # 英文关键词：要求带 privacy 或 personal information，且必须像标题/链接片段
 _EN_POLICY = re.compile(
-    rb"(?:privacy[\s_-]?(?:policy|notice|statement|agreement)"
+    rb"(?:privacy[\s_-]?(?:policy|notice|statement|agreement|terms|clause|protocol)"
     rb"|personal[\s_-]?information[\s_-]?(?:protection|processing|policy))",
     re.I,
 )

@@ -449,7 +449,36 @@ def _android_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
                        "android:usesCleartextTraffic=\"true\"",
                        "抓包确认个人信息上传链路是否走明文 HTTP",
                        "倾向不符合", "high", source="manifest.usesCleartextTraffic"))
-    if pkg.get("networkSecurityConfig"):
+    nsc_detail = _as_dict(pkg.get("networkSecurityDetail"))
+    if nsc_detail:
+        nsc_entry = str(nsc_detail.get("entry") or pkg.get("networkSecurityConfig") or "res/xml")
+        if nsc_detail.get("baseCleartext"):
+            out.append(_ev(
+                "manifest", "5.8.6.1",
+                "network_security_config（%s）全局开启了 base-config cleartextTrafficPermitted=\"true\"，允许明文 HTTP 传输"
+                % nsc_entry,
+                "抓包确认个人信息与登录/交易链路是否走明文 HTTP，生产包应关闭全局明文传输",
+                "倾向不符合", "high", source="manifest.networkSecurityConfig.cleartext",
+            ))
+        if nsc_detail.get("cleartextDomains"):
+            nsc_doms = [str(d) for d in _as_list(nsc_detail.get("cleartextDomains")) if d]
+            if nsc_doms:
+                out.append(_ev(
+                    "manifest", "5.8.6.1",
+                    "network_security_config（%s）为 %d 个域名开启了明文 HTTP 例外：%s"
+                    % (nsc_entry, len(nsc_doms), "、".join(nsc_doms[:6])),
+                    "核实上述明文例外域名是否用于传输个人信息或生产接口",
+                    "需实测", "high", source="manifest.networkSecurityConfig.domains",
+                ))
+        if nsc_detail.get("trustUserCerts"):
+            out.append(_ev(
+                "manifest", "5.8.6.1",
+                "network_security_config（%s）在生产配置中信任用户安装证书（certificates src=\"user\"），存在中间人抓包解密风险"
+                % nsc_entry,
+                "确认是否为测试/UAT 配置误带入发布包，正式环境不应在 base/domain-config 信任 user 证书",
+                "倾向不符合", "high", source="manifest.networkSecurityConfig.userCerts",
+            ))
+    elif pkg.get("networkSecurityConfig"):
         out.append(_ev("manifest", "5.8.6.1",
                        "配置了 networkSecurityConfig（%s），需查看是否存在明文例外域"
                        % pkg["networkSecurityConfig"],

@@ -80,7 +80,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
         "sdkIds": ("com.cmic", "com.chinatelecom", "com.unicom", "com.aliyun.auth", "cn.jiguang.verify", "com.getui.gy", "com.chuanglan.shanyan", "com.mob.secverify"),
         "sdkCats": (),
         "perms": (),
-        "apis": ("AuthnHelper", "UniAccountHelper", "CtAuth", "PhoneNumberAuthHelper", "JVerificationInterface", "GYManager", "OneKeyLoginManager", "SecVerify", "UASDKLogin", "TXCommonHandler", "JVERIFICATIONService", "EAccountHYSDK", "UniAuthHelper", "univerify"),
+        "apis": ("AuthnHelper", "UniAccountHelper", "CtAuth", "PhoneNumberAuthHelper", "Lcn/jiguang/verifysdk/api/JVerificationInterface;", "JVerificationInterface.loginAuth", "GYManager", "OneKeyLoginManager", "SecVerify", "UASDKLogin", "TXCommonHandler", "JVERIFICATIONService", "EAccountHYSDK", "UniAuthHelper", "univerify"),
         "usageKeys": (),
         "infoTypes": ["手机号", "运营商网络类型", "IP 地址"],
         "rules": ["5.1.3.1", "5.7.3.1", "5.5.2.3"],
@@ -181,7 +181,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
     {
         "id": "media_av_voice",
         "name": "扫码拍摄、音视频通话与语音识别",
-        "sdkIds": ("com.tencent.trtc", "io.agora", "im.zego", "com.aliyun.player", "com.ksyun", "com.alibaba.livecloud", "com.iflytek", "com.baidu.speech", "com.ezviz", "com.lechange", "tv.danmaku.ijk.media"),
+        "sdkIds": ("com.tencent.trtc", "io.agora", "im.zego", "com.aliyun.player", "com.ksyun", "com.alibaba.livecloud", "com.iflytek", "com.baidu.speech", "com.ezviz", "com.lechange", "tv.danmaku.ijk.media", "com.google.mlkit.barcode"),
         "sdkCats": ("音视频", "直播"),
         "perms": ("CAMERA", "RECORD_AUDIO"),
         "apis": ("openCamera", "takePicture", "MediaRecorder", "AVCaptureDevice", "AVAudioRecorder", "wx.createCameraContext", "wx.scanCode", "wx.getRecorderManager", "uni.scanCode"),
@@ -246,7 +246,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
     {
         "id": "cross_platform_hotfix",
         "name": "跨端容器与动态热更新",
-        "sdkIds": ("com.taobao.sophix", "com.tencent.tinker", "com.meituan.robust", "io.dcloud", "io.flutter", "com.facebook.react", "org.apache.cordova", "com.getcapacitor", "com.tencent.smtt", "com.uc.webview", "org.xwalk"),
+        "sdkIds": ("com.taobao.sophix", "com.tencent.tinker", "com.meituan.robust", "io.dcloud", "io.flutter", "com.facebook.react", "org.apache.cordova", "com.getcapacitor", "com.tencent.smtt", "com.uc.webview", "org.xwalk", "com.pichillilorenzo.flutter_inappwebview"),
         "sdkCats": ("热更新", "WebView内核"),
         "perms": ("REQUEST_INSTALL_PACKAGES",),
         "apis": ("DexClassLoader", "InMemoryDexClassLoader", "addJavascriptInterface", "dlopen", "WKUserContentController", "addUserScript"),

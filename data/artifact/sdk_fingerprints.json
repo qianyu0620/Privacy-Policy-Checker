@@ -6120,6 +6120,110 @@
       "sdkType": "第三方SDK",
       "notes": "开源播放器底层组件，本身不直接采集个人信息。",
       "confidence": 0.9
+    },
+    {
+      "id": "com.yitong.safe",
+      "name": "屹通信息安全密码键盘 / 移动金融组件（YiTong）",
+      "vendor": "上海屹通信息科技发展有限公司",
+      "category": "风控安全",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.yitong.android.widget.keyboard",
+        "com.yitong.safe"
+      ],
+      "classes": [],
+      "assets": [
+        "yt_safe.cfg"
+      ],
+      "so": [
+        "libYTKeyboard.so"
+      ],
+      "frameworks": [],
+      "collects": [
+        "本身不采集（安全密码输入保护与通信加密组件）"
+      ],
+      "permissions": [],
+      "purposes": [
+        "安全密码键盘输入",
+        "金融通信加密"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "银行与金融类 App 常用安全输入与报文加解密组件。",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.google.mlkit.barcode",
+      "name": "Google ML Kit 扫码与视觉识别 SDK",
+      "vendor": "Google",
+      "category": "其他",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.google.mlkit.vision.barcode",
+        "com.google.mlkit.common",
+        "com.google.barhopper"
+      ],
+      "classes": [
+        "com.google.mlkit.common.internal.MlKitInitProvider"
+      ],
+      "assets": [],
+      "so": [
+        "libbarhopper_v3.so",
+        "libbarhopper_v2.so"
+      ],
+      "frameworks": [
+        "MLKitBarcodeScanning",
+        "MLKitVision"
+      ],
+      "collects": [
+        "摄像头画面（条码/二维码识别）",
+        "设备型号与运行诊断信息"
+      ],
+      "permissions": [
+        "android.permission.CAMERA"
+      ],
+      "purposes": [
+        "二维码与条形码扫描识别"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "常见于 Flutter mobile_scanner 等跨端扫码插件底层。",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.pichillilorenzo.flutter_inappwebview",
+      "name": "Flutter InAppWebView 跨端浏览器组件",
+      "vendor": "开源组件（flutter_inappwebview）",
+      "category": "WebView内核",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.pichillilorenzo.flutter_inappwebview",
+        "com.pichillilorenzo.flutter_inappwebview_android"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "flutter_inappwebview",
+        "flutter_inappwebview_ios"
+      ],
+      "collects": [
+        "本身不采集（跨端内嵌 WebView 容器，取决于加载页面与 JS 桥）"
+      ],
+      "permissions": [],
+      "purposes": [
+        "内嵌网页浏览与混合渲染"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "需核查加载的第三方 H5 页面及 JS 交互通道是否收集个人信息。",
+      "confidence": 0.9
     }
   ]
 }
