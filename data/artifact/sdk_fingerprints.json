@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "updated": "2026-12-11",
+  "updated": "2026-12-29",
   "sdks": [
     {
       "id": "com.umeng",
@@ -51,6 +51,10 @@
         "UMCommon",
         "UMDevice",
         "UMAPM"
+      ],
+      "iosClasses": [
+        "UMConfigure",
+        "MobClick"
       ]
     },
     {
@@ -94,6 +98,9 @@
       "frameworks": [
         "UMCommon",
         "UMAPM"
+      ],
+      "iosClasses": [
+        "UMessage"
       ]
     },
     {
@@ -133,6 +140,9 @@
       "confidence": 0.9,
       "frameworks": [
         "UMShare"
+      ],
+      "iosClasses": [
+        "UMSocialManager"
       ]
     },
     {
@@ -331,6 +341,12 @@
       "confidence": 0.9,
       "frameworks": [
         "SensorsAnalyticsSDK"
+      ],
+      "iosClasses": [
+        "SensorsAnalyticsSDK"
+      ],
+      "bundles": [
+        "SensorsAnalyticsSDK.bundle"
       ]
     },
     {
@@ -644,7 +660,10 @@
       "sdkType": "第三方SDK",
       "notes": "",
       "confidence": 0.95,
-      "frameworks": []
+      "frameworks": [],
+      "iosClasses": [
+        "JPUSHService"
+      ]
     },
     {
       "id": "com.igexin",
@@ -686,7 +705,10 @@
       "sdkType": "第三方SDK",
       "notes": "",
       "confidence": 0.9,
-      "frameworks": []
+      "frameworks": [],
+      "iosClasses": [
+        "GeTuiSdk"
+      ]
     },
     {
       "id": "com.tencent.tpush",
@@ -1023,6 +1045,10 @@
       "confidence": 0.95,
       "frameworks": [
         "Bugly"
+      ],
+      "iosClasses": [
+        "Bugly",
+        "BuglyConfig"
       ]
     },
     {
@@ -1207,6 +1233,14 @@
       "confidence": 0.95,
       "frameworks": [
         "BUAdSDK"
+      ],
+      "iosClasses": [
+        "BUAdSDKManager",
+        "PAGSdk"
+      ],
+      "bundles": [
+        "BUAdSDK.bundle",
+        "PAGAdSDK.bundle"
       ]
     },
     {
@@ -1251,6 +1285,10 @@
       "confidence": 0.95,
       "frameworks": [
         "GDTMobSDK"
+      ],
+      "iosClasses": [
+        "GDTSDKConfig",
+        "GDTSplashAd"
       ]
     },
     {
@@ -1288,7 +1326,10 @@
       "sdkType": "第三方SDK",
       "notes": "",
       "confidence": 0.9,
-      "frameworks": []
+      "frameworks": [],
+      "iosClasses": [
+        "KSAdSDKManager"
+      ]
     },
     {
       "id": "com.baidu.mobads",
@@ -1593,19 +1634,24 @@
       "packages": [
         "com.amap.api",
         "com.autonavi.amap",
-        "com.loc"
+        "com.loc",
+        "com.autonavi.aps"
       ],
       "classes": [
         "com.amap.api.location.AMapLocationClient",
-        "com.amap.api.maps.MapView"
+        "com.amap.api.maps.MapView",
+        "com.amap.api.maps.MapsInitializer"
       ],
       "assets": [
         "amap-wx.js",
-        "amap-wx.130.js"
+        "amap-wx.130.js",
+        "amap-wx.min.js"
       ],
       "so": [
         "libAMapSDK_MAP_v10.so",
-        "libgdinamapv4sdk752.so"
+        "libgdinamapv4sdk752.so",
+        "libamapv304.so",
+        "libapssdk.so"
       ],
       "collects": [
         "位置信息（GPS/基站/WiFi）",
@@ -1630,7 +1676,21 @@
       "notes": "",
       "confidence": 0.95,
       "frameworks": [
-        "AMapFoundation"
+        "AMapFoundation",
+        "AMapFoundationKit",
+        "AMapLocationKit",
+        "MAMapKit",
+        "AMapSearchKit",
+        "AMapNaviKit"
+      ],
+      "iosClasses": [
+        "AMapLocationManager",
+        "MAMapView",
+        "AMapServices",
+        "AMapSearchAPI"
+      ],
+      "bundles": [
+        "AMap.bundle"
       ]
     },
     {
@@ -1658,7 +1718,9 @@
       ],
       "so": [
         "libBaiduMapSDK_base_v7_5_2.so",
-        "liblocSDK8a.so"
+        "liblocSDK8a.so",
+        "liblocSDK8b.so",
+        "libBaiduMapSDK_base.so"
       ],
       "collects": [
         "位置信息（GPS/基站/WiFi）",
@@ -1681,7 +1743,20 @@
       "notes": "",
       "confidence": 0.9,
       "frameworks": [
-        "BaiduMapAPI"
+        "BaiduMapAPI",
+        "BaiduMapAPI_Base",
+        "BaiduMapAPI_Location",
+        "BaiduMapAPI_Map",
+        "BMKLocationKit"
+      ],
+      "iosClasses": [
+        "BMKLocationManager",
+        "BMKLocationAuth",
+        "BMKMapManager",
+        "BMKMapView"
+      ],
+      "bundles": [
+        "mapapi.bundle"
       ]
     },
     {
@@ -1696,14 +1771,19 @@
       ],
       "packages": [
         "com.tencent.map",
-        "com.tencent.tencentmap"
+        "com.tencent.tencentmap",
+        "com.tencent.map.geolocation",
+        "com.tencent.lbssearch"
       ],
       "classes": [
         "com.tencent.tencentmap.mapsdk.maps.MapView",
         "com.tencent.map.geolocation.TencentLocationManager"
       ],
       "assets": [],
-      "so": [],
+      "so": [
+        "libtencentloc.so",
+        "libtxmapengine.so"
+      ],
       "collects": [
         "位置信息（GPS/基站/WiFi）",
         "设备信息（IMEI/Android ID）",
@@ -1723,7 +1803,16 @@
       "notes": "",
       "confidence": 0.85,
       "frameworks": [
-        "QMapKit"
+        "QMapKit",
+        "TencentLBS"
+      ],
+      "iosClasses": [
+        "TencentLBSLocationManager",
+        "QMapView",
+        "QMapServices"
+      ],
+      "bundles": [
+        "TencentMapSDK.bundle"
       ]
     },
     {
@@ -1808,6 +1897,12 @@
       "confidence": 0.9,
       "frameworks": [
         "AlipaySDK"
+      ],
+      "iosClasses": [
+        "AlipaySDK"
+      ],
+      "bundles": [
+        "AlipaySDK.bundle"
       ]
     },
     {
@@ -1889,6 +1984,10 @@
       "confidence": 0.95,
       "frameworks": [
         "WXApi"
+      ],
+      "iosClasses": [
+        "WXApi",
+        "WXApiObject"
       ]
     },
     {
@@ -1967,6 +2066,12 @@
       "confidence": 0.95,
       "frameworks": [
         "TencentOpenAPI"
+      ],
+      "iosClasses": [
+        "TencentOAuth"
+      ],
+      "bundles": [
+        "TencentOpenApi_IOS_Bundle.bundle"
       ]
     },
     {
@@ -2007,6 +2112,12 @@
       "confidence": 0.85,
       "frameworks": [
         "WeiboSDK"
+      ],
+      "iosClasses": [
+        "WeiboSDK"
+      ],
+      "bundles": [
+        "WeiboSDK.bundle"
       ]
     },
     {
@@ -2265,7 +2376,14 @@
       "sdkType": "第三方SDK",
       "notes": "",
       "confidence": 0.85,
-      "frameworks": []
+      "frameworks": [],
+      "iosClasses": [
+        "UASDKLogin",
+        "TYRZResource"
+      ],
+      "bundles": [
+        "TYRZResource.bundle"
+      ]
     },
     {
       "id": "com.chinatelecom",
@@ -2276,7 +2394,8 @@
         "android"
       ],
       "packages": [
-        "com.chinatelecom"
+        "com.chinatelecom",
+        "cn.com.chinatelecom.account"
       ],
       "classes": [],
       "assets": [],
@@ -2297,7 +2416,10 @@
       "sdkType": "第三方SDK",
       "notes": "仅按厂商域名反写前缀 com.chinatelecom 收录，具体 SDK 子包（如登录组件）需按实际 APK 复核，可能漏匹配。",
       "confidence": 0.45,
-      "frameworks": []
+      "frameworks": [],
+      "iosClasses": [
+        "EAccountHYSDK"
+      ]
     },
     {
       "id": "com.unicom",
@@ -2329,7 +2451,10 @@
       "sdkType": "第三方SDK",
       "notes": "联通侧 SDK 包名版本差异大（另有 com.unicom.pay 等支付组件），前缀匹配可能误伤或漏匹配，置信度低。",
       "confidence": 0.35,
-      "frameworks": []
+      "frameworks": [],
+      "iosClasses": [
+        "UniAuthHelper"
+      ]
     },
     {
       "id": "com.taobao.sophix",
@@ -3014,7 +3139,8 @@
         "ios"
       ],
       "packages": [
-        "com.tongdun.android"
+        "com.tongdun.android",
+        "cn.tongdun.android"
       ],
       "classes": [
         "com.tongdun.android.shell.FMAgent"
@@ -3044,7 +3170,10 @@
       "sdkType": "第三方SDK",
       "notes": "",
       "confidence": 0.85,
-      "frameworks": []
+      "frameworks": [],
+      "iosClasses": [
+        "FMDeviceManager"
+      ]
     },
     {
       "id": "com.geetest",
@@ -3126,6 +3255,9 @@
       "notes": "",
       "confidence": 0.8,
       "frameworks": [
+        "SmAntiFraud"
+      ],
+      "iosClasses": [
         "SmAntiFraud"
       ]
     },
@@ -3750,7 +3882,8 @@
       "assets": [],
       "so": [
         "libsecexe.so",
-        "libsecmain.so"
+        "libsecmain.so",
+        "libDexHelper.so"
       ],
       "collects": [
         "应用自身代码与资源（壳保护）",
@@ -3769,7 +3902,7 @@
     {
       "id": "com.qihoo.util",
       "name": "360 加固保",
-      "vendor": "360 / 奇虎",
+      "vendor": "奇虎 360",
       "category": "应用加固",
       "platforms": [
         "android"
@@ -3785,7 +3918,9 @@
       "assets": [],
       "so": [
         "libjiagu.so",
-        "libjiagu_art.so"
+        "libjiagu_art.so",
+        "libjiagu_a64.so",
+        "libjiagu_x86.so"
       ],
       "collects": [
         "应用自身代码与资源（壳保护）"
@@ -3813,10 +3948,13 @@
       "classes": [
         "com.tencent.StubShell.TxAppEntry"
       ],
-      "assets": [],
+      "assets": [
+        "0OO00l111l1l"
+      ],
       "so": [
         "libshella.so",
-        "libshellx.so"
+        "libshellx.so",
+        "libtup.so"
       ],
       "collects": [
         "应用自身代码与资源（壳保护）"
@@ -3846,7 +3984,10 @@
         "com.shell.SuperApplication",
         "s.h.e.l.l.S"
       ],
-      "assets": [],
+      "assets": [
+        "ijiami.dat",
+        "ijiami.ajm"
+      ],
       "so": [
         "libexec.so",
         "libexecmain.so"
@@ -4407,7 +4548,8 @@
       ],
       "assets": [
         "ald-stat.js",
-        "ald-stat.min.js"
+        "ald-stat.min.js",
+        "ald-game.js"
       ],
       "so": [],
       "collects": [
@@ -4441,7 +4583,9 @@
       "assets": [
         "sensorsdata.min.js",
         "sensorsdata.es6.min.js",
-        "sensorsdata.custom.min.js"
+        "sensorsdata.custom.min.js",
+        "sensorsdata.esm.js",
+        "sensorsdata.wx.js"
       ],
       "so": [],
       "collects": [
@@ -4693,6 +4837,510 @@
       "frameworks": [
         "InMobiSDK"
       ]
+    },
+    {
+      "id": "com.bun.miitmdid",
+      "name": "移动安全联盟 OAID SDK（MSA）",
+      "vendor": "中国信息通信研究院 / 移动安全联盟",
+      "category": "风控安全",
+      "platforms": [
+        "android"
+      ],
+      "packages": [
+        "com.bun.miitmdid",
+        "com.bun.supplier",
+        "com.asus.msa",
+        "org.repackage.com.zui.opendeviceidlibrary"
+      ],
+      "classes": [
+        "com.bun.miitmdid.core.MdidSdkHelper"
+      ],
+      "assets": [
+        "supplierconfig.json"
+      ],
+      "so": [
+        "libmsaoaidsec.so"
+      ],
+      "frameworks": [],
+      "collects": [
+        "设备信息（OAID/VAID/AAID）",
+        "设备制造商与型号"
+      ],
+      "permissions": [],
+      "purposes": [
+        "获取可重置设备标识（OAID）",
+        "广告归因与风控"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "国内 Android 生态获取 OAID 的主流标准库，常与广告、统计及风控 SDK 协同集成。",
+      "confidence": 0.92
+    },
+    {
+      "id": "com.gzuliyujiang.oaid",
+      "name": "Android_CN_OAID 设备标识库",
+      "vendor": "开源组件（Android_CN_OAID）",
+      "category": "风控安全",
+      "platforms": [
+        "android"
+      ],
+      "packages": [
+        "com.github.gzuliyujiang.oaid"
+      ],
+      "classes": [
+        "com.github.gzuliyujiang.oaid.DeviceID"
+      ],
+      "assets": [],
+      "so": [],
+      "frameworks": [],
+      "collects": [
+        "设备信息（OAID/Android ID/IMEI/GUID）"
+      ],
+      "permissions": [],
+      "purposes": [
+        "获取设备唯一标识或 OAID"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "常见开源 OAID 兼容封装库。",
+      "confidence": 0.88
+    },
+    {
+      "id": "com.aliyun.auth",
+      "name": "阿里云号码认证 SDK（一键登录）",
+      "vendor": "阿里云计算有限公司",
+      "category": "登录分享",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.mobile.auth.gatewayauth",
+        "com.nirvana.tools"
+      ],
+      "classes": [
+        "com.mobile.auth.gatewayauth.PhoneNumberAuthHelper"
+      ],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "ATAuthSDK"
+      ],
+      "iosClasses": [
+        "TXCommonHandler"
+      ],
+      "bundles": [
+        "ATAuthSDK.bundle"
+      ],
+      "collects": [
+        "设备信息（IP/网络类型/SIM 卡状态）",
+        "手机号（本机号码一键登录掩码与取号）"
+      ],
+      "permissions": [
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.ACCESS_WIFI_STATE",
+        "android.permission.CHANGE_NETWORK_STATE"
+      ],
+      "purposes": [
+        "本机号码一键登录",
+        "手机号校验"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "集成运营商网关取号能力，需向用户单独告知并展示运营商服务条款。",
+      "confidence": 0.92
+    },
+    {
+      "id": "cn.jiguang.verify",
+      "name": "极光认证 SDK（JVerification）",
+      "vendor": "极光（深圳和讯华谷）",
+      "category": "登录分享",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "cn.jiguang.verifysdk"
+      ],
+      "classes": [
+        "cn.jiguang.verifysdk.api.JVerificationInterface"
+      ],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "JVerification"
+      ],
+      "iosClasses": [
+        "JVERIFICATIONService"
+      ],
+      "collects": [
+        "设备信息（网络状态/运营商/IP）",
+        "手机号（本机号码一键登录）"
+      ],
+      "permissions": [
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.CHANGE_NETWORK_STATE"
+      ],
+      "purposes": [
+        "本机号码一键登录",
+        "号码认证"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.getui.gy",
+      "name": "个验一键登录 SDK（GVerify）",
+      "vendor": "每日互动（个推）",
+      "category": "登录分享",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.g.gysdk"
+      ],
+      "classes": [
+        "com.g.gysdk.GYManager"
+      ],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "GeYanSdk"
+      ],
+      "iosClasses": [
+        "GeYanSdk"
+      ],
+      "collects": [
+        "设备信息（网络状态/运营商/OAID）",
+        "手机号（本机号码一键登录）"
+      ],
+      "permissions": [
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.CHANGE_NETWORK_STATE"
+      ],
+      "purposes": [
+        "本机号码一键登录"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.chuanglan.shanyan",
+      "name": "创蓝闪验一键登录 SDK",
+      "vendor": "上海创蓝云智",
+      "category": "登录分享",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.chuanglan.shanyan_sdk"
+      ],
+      "classes": [
+        "com.chuanglan.shanyan_sdk.OneKeyLoginManager"
+      ],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "CL_ShanYanSDK"
+      ],
+      "iosClasses": [
+        "CLShanYanSDKManager"
+      ],
+      "collects": [
+        "设备信息（网络状态/运营商/IP）",
+        "手机号（本机号码一键登录）"
+      ],
+      "permissions": [
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.CHANGE_NETWORK_STATE"
+      ],
+      "purposes": [
+        "本机号码一键登录"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.mob.secverify",
+      "name": "Mob 秒验一键登录 SDK",
+      "vendor": "MobTech（掌淘科技）",
+      "category": "登录分享",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.mob.secverify"
+      ],
+      "classes": [
+        "com.mob.secverify.SecVerify"
+      ],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "SecVerify"
+      ],
+      "iosClasses": [
+        "SVSDKVerify"
+      ],
+      "collects": [
+        "设备信息（网络状态/运营商/设备标识）",
+        "手机号（本机号码一键登录）"
+      ],
+      "permissions": [
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.CHANGE_NETWORK_STATE"
+      ],
+      "purposes": [
+        "本机号码一键登录"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.hihonor.push",
+      "name": "荣耀推送（Honor Push）",
+      "vendor": "荣耀终端有限公司",
+      "category": "推送通知",
+      "platforms": [
+        "android"
+      ],
+      "packages": [
+        "com.hihonor.push.sdk"
+      ],
+      "classes": [
+        "com.hihonor.push.sdk.HonorPushClient"
+      ],
+      "assets": [],
+      "so": [],
+      "frameworks": [],
+      "collects": [
+        "设备信息（AAID/应用包名）",
+        "推送 token"
+      ],
+      "permissions": [
+        "android.permission.ACCESS_NETWORK_STATE"
+      ],
+      "purposes": [
+        "荣耀设备系统级消息推送"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.sigmob",
+      "name": "Sigmob 移动广告 SDK",
+      "vendor": "北京创智汇聚（Sigmob）",
+      "category": "广告营销",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.sigmob.windad",
+        "com.sigmob.sdk"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "WindSDK"
+      ],
+      "iosClasses": [
+        "WindAds"
+      ],
+      "collects": [
+        "设备信息（IMEI/OAID/IDFA/Android ID）",
+        "位置信息（可选）",
+        "传感器（摇一摇广告）",
+        "应用安装列表"
+      ],
+      "permissions": [
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.ACCESS_WIFI_STATE"
+      ],
+      "purposes": [
+        "广告投放与归因"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.88
+    },
+    {
+      "id": "com.jd.ad",
+      "name": "京准通 / 京东联盟广告（JADYun）",
+      "vendor": "京东集团",
+      "category": "广告营销",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.jd.ad.sdk"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "JADYun"
+      ],
+      "iosClasses": [
+        "JADYunSDK"
+      ],
+      "collects": [
+        "设备信息（OAID/IDFA/Android ID）",
+        "传感器（摇一摇广告）",
+        "网络状态",
+        "广告交互行为"
+      ],
+      "permissions": [
+        "android.permission.ACCESS_NETWORK_STATE"
+      ],
+      "purposes": [
+        "广告投放与效果归因"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.88
+    },
+    {
+      "id": "com.tencent.wbcloud",
+      "name": "腾讯云慧眼人脸核身 SDK",
+      "vendor": "腾讯云计算",
+      "category": "风控安全",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.tencent.cloud.huiyansdkface"
+      ],
+      "classes": [
+        "com.tencent.cloud.huiyansdkface.facelight.api.WbCloudFaceVerifySdk"
+      ],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "YTFaceLiveValidate"
+      ],
+      "iosClasses": [
+        "WBFaceVerifyCustomerService"
+      ],
+      "collects": [
+        "人脸生物识别信息",
+        "活体检测视频/照片",
+        "摄像头画面",
+        "设备信息"
+      ],
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO"
+      ],
+      "purposes": [
+        "实人认证与活体检测"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "涉及敏感人脸生物特征，需单独同意并明确告知存储与删除规则。",
+      "confidence": 0.92
+    },
+    {
+      "id": "io.dcloud",
+      "name": "DCloud uni-app / 5+ 跨端引擎",
+      "vendor": "数字天堂（DCloud）",
+      "category": "其他",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "io.dcloud"
+      ],
+      "classes": [],
+      "assets": [
+        "dcloud_control.xml",
+        "dcloud_properties.xml"
+      ],
+      "so": [
+        "libweexcore.so"
+      ],
+      "frameworks": [
+        "DCUniMP"
+      ],
+      "iosClasses": [
+        "DCUniMPSDKEngine",
+        "PDRCore"
+      ],
+      "collects": [
+        "本身不采集（跨端容器，取决于业务与插件）"
+      ],
+      "permissions": [],
+      "purposes": [
+        "跨端应用运行容器"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "需进一步核查 assets/apps/*/www/ 内的 uni.* 与 plus.* JS API 调用及原生插件。",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.baidu.protect",
+      "name": "百度应用加固",
+      "vendor": "百度",
+      "category": "应用加固",
+      "platforms": [
+        "android"
+      ],
+      "packages": [
+        "com.baidu.protect"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [
+        "libbaiduprotect.so"
+      ],
+      "frameworks": [],
+      "collects": [
+        "本身不采集（应用加固壳）"
+      ],
+      "permissions": [],
+      "purposes": [
+        "应用安全加固与防反编译"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "加固壳会隐藏原始 DEX 字节码，静态解析需配合动态抓包/Hook 复核。",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.umeng.miniapp",
+      "name": "友盟+小程序统计 SDK",
+      "vendor": "阿里巴巴 / 友盟同欣",
+      "category": "统计分析",
+      "platforms": [
+        "miniapp"
+      ],
+      "packages": [],
+      "classes": [],
+      "assets": [
+        "umtrack-wx.js",
+        "umtrack-wx.min.js"
+      ],
+      "so": [],
+      "frameworks": [],
+      "collects": [
+        "设备信息",
+        "网络状态",
+        "页面访问与事件行为"
+      ],
+      "permissions": [],
+      "purposes": [
+        "小程序统计分析"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
     }
   ]
 }

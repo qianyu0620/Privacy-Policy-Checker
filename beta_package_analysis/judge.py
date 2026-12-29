@@ -152,6 +152,10 @@ def _sdk_index() -> List[tuple]:
                 rows.append((so.lower(), sdk, "so"))
             for fw in sdk.get("frameworks") or []:
                 rows.append((fw.lower(), sdk, "fw"))
+            for ic in sdk.get("iosClasses") or []:
+                rows.append((ic.lower(), sdk, "objc"))
+            for bd in sdk.get("bundles") or []:
+                rows.append((bd.lower(), sdk, "bundle"))
         _cache["sdk"] = rows
     return _cache["sdk"]
 
@@ -252,6 +256,14 @@ def _perm_without_api_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
     这样规则库改动后两边自动同步，不会出现两套表互相漂移。
     """
     pkg = _facts(pkg)
+    if _as_dict(pkg.get("packer")).get("packed"):
+        return []
+    try:
+        from .features import detect_packer_and_frameworks
+        if detect_packer_and_frameworks(pkg, "android").get("packed"):
+            return []
+    except Exception:
+        pass
     refs = [r for r in _as_list(_as_dict(pkg.get("apiRefs")).get("hits")) if isinstance(r, dict)]
     if not refs:
         return []          # 一个 marker 都没扫到，多半是加固/混淆，不做推断
@@ -460,7 +472,11 @@ def _android_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
     out.extend(_autostart_evidence(pkg))
     # v2.1：包内明文 HTTP 端点线索
     out.extend(_endpoint_evidence(pkg))
-    # 声明了却找不到调用点的权限（5.4.1.2 的唯一静态线索）
+    # v2.2：加固壳/跨端容器、国内 SDK 合规前置门禁与启动期初始化、业务功能复合线索
+    out.extend(_packer_evidence(pkg))
+    out.extend(_sdk_gate_evidence(pkg, "android"))
+    out.extend(_feature_evidence(pkg, "android"))
+    # 声明了却找不到调用点的权限（5.4.1.2 的唯一静态线索；已加壳包内部自动跳过）
     out.extend(_perm_without_api_evidence(pkg))
     # 隐私政策入口有无
     out.extend(_policy_entry_evidence(pkg))
@@ -619,6 +635,9 @@ def _ios_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
     out.extend(_api_ref_evidence(pkg))
     out.extend(_macho_evidence(pkg))
     out.extend(_endpoint_evidence(pkg))
+    out.extend(_packer_evidence(pkg))
+    out.extend(_sdk_gate_evidence(pkg, "ios"))
+    out.extend(_feature_evidence(pkg, "ios"))
     # 隐私政策入口有无（IPA 同样要查：不少 App 的政策页是内嵌 H5）
     out.extend(_policy_entry_evidence(pkg))
 
@@ -807,6 +826,25 @@ def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
         if stem.endswith(".framework"):
             stem = stem[:-len(".framework")]
         fw_stems.append(stem)
+    for lfw in _as_list(_as_dict(pkg.get("macho")).get("linkedFrameworks")):
+        if not isinstance(lfw, str) or not lfw:
+            continue
+        parts = lfw.replace("\\", "/").split("/")
+        for seg in parts:
+            sl = seg.lower()
+            if sl.endswith(".framework") and len(sl) > len(".framework"):
+                fw_stems.append(sl[:-len(".framework")])
+    objc_classes = {
+        str(c).lower() for c in _as_list(_as_dict(pkg.get("macho")).get("objcClasses"))
+        if isinstance(c, str) and c
+    }
+    for sobj in _as_list(_as_dict(pkg.get("macho")).get("sensitiveSymbols")):
+        if isinstance(sobj, dict) and sobj.get("symbol"):
+            objc_classes.add(str(sobj["symbol"]).lower())
+    bundle_names = {
+        str(b).replace("\\", "/").rsplit("/", 1)[-1].lower()
+        for b in _as_list(pkg.get("bundles")) if isinstance(b, str) and b
+    }
 
     eff_plat = "android" if platform == "app" else ("miniapp" if platform == "harmony" else platform)
     for key, sdk, kind in rows:
@@ -825,6 +863,10 @@ def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
         elif kind == "fw":
             k_fw = key[:-len(".framework")] if key.endswith(".framework") else key
             hit = any(stem == k_fw for stem in fw_stems)
+        elif kind == "objc":
+            hit = (key in objc_classes)
+        elif kind == "bundle":
+            hit = (key in bundle_names)
         else:  # so
             hit = any(n == key for n in so_names)
         if hit:
@@ -923,7 +965,151 @@ def _miniapp_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
             "实测首次调用敏感接口前是否弹出隐私授权提示；未接入官方隐私协议流程时，需确认宿主是否统一兜底",
             "需实测", "medium", source="privacyProtocol:missing"))
     out.extend(_endpoint_evidence(pkg))
+    out.extend(_packer_evidence(pkg))
+    out.extend(_feature_evidence(pkg, "miniapp"))
     return out
+
+
+def _packer_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
+    packer = _as_dict(pkg.get("packer"))
+    if not packer:
+        return []
+    out: List[Dict[str, Any]] = []
+    if packer.get("packed"):
+        pnames = "、".join(str(x) for x in _as_list(packer.get("packers"))[:4] if x)
+        msg = str(packer.get("warning") or ("检出加固壳：%s（原始 DEX 字节码受保护，存在静态分析盲区）" % pnames))
+        out.append(_ev(
+            "packer", "5.8.4.4", msg,
+            "使用真机抓包/动态 Hook 复核脱壳后的真实 SDK 初始化与个人信息采集行为",
+            "需实测", "high", source="packer:%s" % (pnames or "detected"),
+        ))
+        out.append(_ev(
+            "packer", "5.2.1.4",
+            "安装包已加固（%s），静态扫描无法覆盖壳内真实业务调用，需动态实测确认" % (pnames or "未知加固壳"),
+            "在真机冷启动同意前后抓包，补充确认实际采集字段",
+            "需实测", "medium", source="packer:blindspot",
+        ))
+    cross_apis = [str(x) for x in _as_list(packer.get("crossPlatformApis")) if isinstance(x, str) and x]
+    fws = [str(x) for x in _as_list(packer.get("frameworks")) if isinstance(x, str) and x]
+    if cross_apis:
+        out.append(_ev(
+            "packer", "5.1.3.1",
+            "跨端框架（%s）检出敏感插件/JS 通道调用：%s"
+            % ("、".join(fws[:3]) or "跨端容器", "、".join(cross_apis[:6])),
+            "核对跨端页面及原生插件触发的隐私采集时机与政策披露一致性",
+            "需实测", "medium", source="packer:cross-apis",
+        ))
+    return out
+
+
+def _sdk_gate_evidence(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    gates = (
+        _as_list(_as_dict(pkg.get("dexGraph")).get("sdkComplianceGates"))
+        + _as_list(_as_dict(pkg.get("macho")).get("sdkComplianceGates"))
+    )
+    for g in gates:
+        if not isinstance(g, dict):
+            continue
+        status = str(g.get("status") or "")
+        sug = str(g.get("suggested") or ("倾向不符合" if status == "missing" else "需实测"))
+        detail = str(g.get("detail") or "")
+        conf = "high" if (status == "missing" and sug == "倾向不符合") else "medium"
+        for r in _as_list(g.get("rules")):
+            if not isinstance(r, str) or not r:
+                continue
+            out.append(_ev(
+                "sdk-gate", r, detail,
+                "核实代码是否在调用该 SDK 初始化/定位前先展示隐私弹窗并调用官方合规前置接口；动态抓包确认同意前无请求",
+                sug, conf, source="sdk-gate:%s:%s" % (g.get("sdkId") or "sdk", status),
+            ))
+
+    for er in _as_list(_as_dict(pkg.get("dexGraph")).get("earlyInitRisks"))[:15]:
+        if not isinstance(er, dict):
+            continue
+        detail = str(er.get("detail") or er.get("chain") or "")
+        for r in _as_list(er.get("rules")):
+            if not isinstance(r, str) or not r:
+                continue
+            out.append(_ev(
+                "sdk-gate", r, detail,
+                "冷启动（同意隐私政策前）抓包核对该 Application 启动期调用是否触发设备标识采集或联网上报",
+                "需实测", "high", source="early-init:%s" % (er.get("api") or "app"),
+            ))
+    return out
+
+
+def _feature_evidence(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
+    feats = _as_list(pkg.get("features"))
+    if not feats:
+        try:
+            from .features import extract_business_features
+            sdks = _detect_sdks(_facts(pkg), platform)
+            feats = extract_business_features(pkg, platform, detected_sdks=sdks)
+        except Exception:
+            feats = []
+    out: List[Dict[str, Any]] = []
+    for ft in feats:
+        if not isinstance(ft, dict):
+            continue
+        fid = str(ft.get("id") or "")
+        summary = str(ft.get("summary") or "")
+        if fid == "ads_shake" and ft.get("hasShakeSignal"):
+            msg = "复合业务功能线索「%s」：同时检出广告 SDK 与运动传感器调用（%s），存在摇一摇/扭一扭跳转广告风险" % (
+                ft.get("name") or fid, summary
+            )
+            for r in ("5.7.10.1", "5.5.3.1"):
+                out.append(_ev(
+                    "feature", r, msg,
+                    "在开屏及广告位场景实测摇晃/倾斜设备，核查是否存在误触跳转及是否提供关闭摇一摇入口",
+                    "需实测", "high", source="feature:ads_shake",
+                ))
+        elif fid == "onekey_login":
+            msg = "复合业务功能线索「%s」（%s）" % (ft.get("name") or fid, summary)
+            for r in ("5.1.3.1", "5.7.3.1"):
+                out.append(_ev(
+                    "feature", r, msg,
+                    "核实一键登录页是否单独告知并展示对应运营商认证服务条款，且未经同意不得预取号",
+                    "需实测", "medium", source="feature:onekey_login",
+                ))
+        elif fid == "biometric_kyc":
+            msg = "复合业务功能线索「%s」（%s）" % (ft.get("name") or fid, summary)
+            for r in ("5.2.2.1", "5.7.8.1"):
+                out.append(_ev(
+                    "feature", r, msg,
+                    "确认人脸/实人核身是否取得单独同意、明示存储期限及是否提供替代验证方式",
+                    "需实测", "high", source="feature:biometric_kyc",
+                ))
+    return out
+
+
+def _cross_check_features(policy: str, pkg: Dict[str, Any], platform: str,
+                          findings: List[Dict[str, Any]]) -> None:
+    if not policy:
+        return
+    feats = _as_list(pkg.get("features"))
+    if not feats:
+        try:
+            from .features import extract_business_features
+            sdks = _detect_sdks(_facts(pkg), platform)
+            feats = extract_business_features(pkg, platform, detected_sdks=sdks)
+        except Exception:
+            feats = []
+    pol_low = policy.lower()
+    missing_names: List[str] = []
+    for ft in feats:
+        if not isinstance(ft, dict) or not ft.get("crossCheck"):
+            continue
+        terms = [str(t).lower() for t in _as_list(ft.get("policyTerms")) if isinstance(t, str) and t]
+        if terms and not any(t in pol_low for t in terms):
+            missing_names.append(str(ft.get("name") or ft.get("id") or ""))
+    if missing_names:
+        findings.append(_ev(
+            "cross", "5.1.3.1",
+            "包内提取出以下业务功能画像，但隐私政策全文未检出对应场景说明：%s" % "、".join(missing_names[:6]),
+            "核对隐私政策各业务功能章节是否遗漏对应场景及所收集个人信息范围说明",
+            "倾向不符合", "medium", source="feature-coverage",
+        ))
 
 
 # ---------------------------------------------------------------------------
@@ -1277,6 +1463,7 @@ def evaluate(pkg: Dict[str, Any], platform: str = "android",
     if policy:
         _cross_check(raw, pkg, platform, policy)
         _cross_check_info(policy, pkg, platform, raw)
+        _cross_check_features(policy, pkg, platform, raw)
 
     known = _known_rules(platform)
     order = {"high": 3, "medium": 2, "low": 1}

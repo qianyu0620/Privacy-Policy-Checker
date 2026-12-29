@@ -82,7 +82,93 @@ _IOS_SYMBOL_RULES: List[Tuple[str, str, str, List[str], str, str]] = [
     ("statfs", "读取磁盘空间信息", "Required Reason API：磁盘空间", ["5.7.3.1"], "需实测", "symbol"),
     ("fstat", "读取文件时间戳/属性", "Required Reason API：文件时间戳", ["5.7.3.1"], "需实测", "symbol"),
     ("NSUserDefaults", "引用偏好存储", "Required Reason API：UserDefaults", ["5.7.3.1"], "需实测", "symbol"),
+    # --- 传感器 / 摇一摇广告（iOS）---
+    ("CMMotionManager", "运动传感器管理器", "加速度计/陀螺仪（常见于摇一摇广告）", ["5.7.10.1"], "需实测", "symbol"),
+    ("startAccelerometerUpdates", "启动加速度计监听", "加速度传感器（摇一摇/扭一扭）", ["5.7.10.1"], "需实测", "selector"),
+    ("startAccelerometerUpdatesToQueue:withHandler:", "启动加速度计监听", "加速度传感器（摇一摇/扭一扭）", ["5.7.10.1"], "需实测", "selector"),
+    ("startGyroUpdates", "启动陀螺仪监听", "陀螺仪传感器（摇一摇/扭一扭）", ["5.7.10.1"], "需实测", "selector"),
+    ("startDeviceMotionUpdates", "启动设备姿态监听", "复合运动传感器（摇一摇/扭一扭）", ["5.7.10.1"], "需实测", "selector"),
+    # --- 国内主流 iOS SDK 核心类与选择器 ---
+    ("AMapLocationManager", "高德 iOS 定位 SDK", "位置信息", ["5.7.7.1", "5.5.2.3"], "需实测", "symbol"),
+    ("BMKLocationManager", "百度 iOS 定位 SDK", "位置信息", ["5.7.7.1", "5.5.2.3"], "需实测", "symbol"),
+    ("TencentLBSLocationManager", "腾讯 iOS 定位 SDK", "位置信息", ["5.7.7.1", "5.5.2.3"], "需实测", "symbol"),
+    ("UMConfigure", "友盟 iOS 初始化入口", "设备标识与埋点统计", ["5.2.1.4", "5.7.3.1"], "需实测", "symbol"),
+    ("JPUSHService", "极光推送 iOS SDK", "推送令牌与设备标识", ["5.2.4.3"], "需实测", "symbol"),
+    ("GeTuiSdk", "个推 iOS SDK", "推送令牌与设备标识", ["5.2.4.3"], "需实测", "symbol"),
+    ("SensorsAnalyticsSDK", "神策 iOS 统计 SDK", "行为埋点与设备标识", ["5.2.1.4", "5.7.3.1"], "需实测", "symbol"),
+    ("BUAdSDKManager", "穿山甲 iOS 广告 SDK", "广告归因与定向推荐", ["5.2.4.1", "5.8.7.1"], "需实测", "symbol"),
+    ("GDTSDKConfig", "优量汇 iOS 广告 SDK", "广告归因与定向推荐", ["5.2.4.1", "5.8.7.1"], "需实测", "symbol"),
+    ("KSAdSDKManager", "快手 iOS 广告 SDK", "广告归因与定向推荐", ["5.2.4.1", "5.8.7.1"], "需实测", "symbol"),
+    ("WXApi", "微信 iOS OpenSDK", "登录/分享/支付", ["5.1.3.3"], "需实测", "symbol"),
+    ("isWXAppInstalled", "探测微信是否安装", "通过 Scheme 探测已安装应用", ["5.7.2.1"], "需实测", "selector"),
+    ("AlipaySDK", "支付宝 iOS SDK", "支付交易", ["5.7.13.1"], "需实测", "symbol"),
+    ("SmAntiFraud", "数美 iOS 设备指纹", "设备指纹与风控特征", ["5.7.3.1", "5.8.7.1"], "需实测", "symbol"),
+    ("FMDeviceManager", "同盾 iOS 设备指纹", "设备指纹与风控特征", ["5.7.3.1", "5.8.7.1"], "需实测", "symbol"),
+    ("UASDKLogin", "中国移动 iOS 一键登录", "手机号与运营商信息", ["5.7.3.1", "5.1.3.1"], "需实测", "symbol"),
+    ("TXCommonHandler", "阿里云号码认证 iOS 一键登录", "手机号与运营商信息", ["5.7.3.1", "5.1.3.1"], "需实测", "symbol"),
+    ("JVERIFICATIONService", "极光认证 iOS 一键登录", "手机号与运营商信息", ["5.7.3.1", "5.1.3.1"], "需实测", "symbol"),
+    ("WBFaceVerifyCustomerService", "腾讯云慧眼 iOS 人脸核身", "人脸生物特征与活体视频", ["5.7.8.1", "5.2.2.1"], "需实测", "symbol"),
 ]
+
+_APPLE_CLASS_PREFIXES = (
+    "NS", "UI", "CF", "CG", "CA", "CL", "CT", "CN", "CM", "CB", "CK", "AV", "AK",
+    "MK", "WK", "PH", "EK", "HK", "SK", "LA", "MF", "MP", "SC", "SF", "NW", "OS",
+    "CI", "CV", "ML", "AR", "UN", "BG", "CX", "AS", "AT", "PK", "SL", "GL", "SC",
+    "__", "_Tt", "std::", "Swift",
+)
+
+_IOS_SDK_GATES: List[Tuple[str, str, str, Tuple[str, ...], List[str]]] = [
+    ("com.amap.api", "高德 iOS 定位 SDK", "AMapLocationManager", ("updatePrivacyShow", "updatePrivacyAgree"), ["5.2.1.7", "5.5.2.3"]),
+    ("com.baidu.map", "百度 iOS 定位 SDK", "BMKLocationManager", ("setAgreePrivacy",), ["5.2.1.7", "5.5.2.3"]),
+    ("com.tencent.map", "腾讯 iOS 定位 SDK", "TencentLBSLocationManager", ("setUserAgreePrivacy",), ["5.2.1.7", "5.5.2.3"]),
+]
+
+
+def _is_third_party_objc_class(cls_name: str) -> bool:
+    if not cls_name or len(cls_name) < 3 or len(cls_name) > 120:
+        return False
+    if cls_name.startswith(_APPLE_CLASS_PREFIXES):
+        return False
+    return True
+
+
+def _eval_ios_sdk_gates(all_classes: Set[str], all_selectors: Set[str], all_syms: Set[str]) -> List[Dict[str, Any]]:
+    gates: List[Dict[str, Any]] = []
+    sel_bases = {s.split(":", 1)[0] for s in all_selectors}
+    sym_norm = {s.lstrip("_") for s in all_syms}
+    for sdk_id, sdk_name, trigger_cls, req_methods, rules in _IOS_SDK_GATES:
+        has_trigger = (
+            trigger_cls in all_classes
+            or ("OBJC_CLASS_$_" + trigger_cls) in sym_norm
+            or trigger_cls in sym_norm
+        )
+        if not has_trigger:
+            continue
+        present = []
+        missing = []
+        for m in req_methods:
+            if m in sel_bases or any(s.startswith(m) for s in sel_bases):
+                present.append(m)
+            else:
+                missing.append(m)
+        status = "missing" if missing else "present"
+        gates.append({
+            "sdkId": sdk_id,
+            "sdkName": sdk_name,
+            "trigger": trigger_cls,
+            "required": list(req_methods),
+            "present": present,
+            "missing": missing,
+            "status": status,
+            "suggested": "倾向不符合" if status == "missing" else "需实测",
+            "rules": list(rules),
+            "detail": (
+                f"检出 {trigger_cls}，但主二进制/框架未见隐私合规前置方法：{'、'.join(missing)}"
+                if missing else
+                f"检出 {trigger_cls} 及合规前置方法：{'、'.join(present)}（仍需动态确认调用时序先于初始化）"
+            ),
+        })
+    return gates
 
 
 def _extract_cstrings(blob: bytes, limit: int = 200_000) -> List[str]:
@@ -258,7 +344,7 @@ def _parse_macho_slice(buf: bytes, base: int, size: int, binary_name: str) -> Di
             matched_in = "symtab"
         elif token in objc_classnames:
             matched_in = "__objc_classname"
-        elif token in objc_methnames or (token.rstrip(":") in objc_methnames):
+        elif token in objc_methnames or (token.rstrip(":") in objc_methnames) or any(m.startswith(token) for m in objc_methnames if ":" in token):
             matched_in = "__objc_methname"
             if token not in selectors_hit:
                 selectors_hit.append(token)
@@ -274,11 +360,26 @@ def _parse_macho_slice(buf: bytes, base: int, size: int, binary_name: str) -> Di
                 "kind": kind_hint,
             })
 
+    # 收集第三方 ObjC 类名（兼容 CocoaPods 静态库 .a 链接进主二进制的国内 SDK 识别）
+    third_party_classes: Set[str] = set()
+    for cn in objc_classnames:
+        if _is_third_party_objc_class(cn):
+            third_party_classes.add(cn)
+    for sn in norm_syms:
+        if sn.startswith("OBJC_CLASS_$_"):
+            cn = sn[len("OBJC_CLASS_$_"):]
+            if _is_third_party_objc_class(cn):
+                third_party_classes.add(cn)
+    objc_classes_sorted = sorted(third_party_classes)[:600]
+    gates = _eval_ios_sdk_gates(third_party_classes | objc_classnames, objc_methnames, norm_syms)
+
     eps = endpoints_mod.extract_endpoints(cstring_blobs)
     return {
         "linkedFrameworks": dylibs,
         "sensitiveSymbols": hits,
         "objcSelectorsHit": selectors_hit,
+        "objcClasses": objc_classes_sorted,
+        "sdkComplianceGates": gates,
         "endpoints": eps,
     }
 
@@ -289,6 +390,8 @@ def scan_macho_bytes(data: bytes, binary_name: str = "main") -> Dict[str, Any]:
         "linkedFrameworks": [],
         "sensitiveSymbols": [],
         "objcSelectorsHit": [],
+        "objcClasses": [],
+        "sdkComplianceGates": [],
         "endpoints": {"urls": [], "httpsUrls": [], "httpUrls": [], "domains": []},
     }
     if not isinstance(data, (bytes, bytearray)) or len(data) < 28:
@@ -328,6 +431,9 @@ def scan_ipa_macho(zf: zipfile.ZipFile, root: str, executable: str = "",
     seen_sym: Set[Tuple[str, str]] = set()
     selectors: List[str] = []
     seen_sel: Set[str] = set()
+    objc_classes: List[str] = []
+    seen_cls: Set[str] = set()
+    gates_by_id: Dict[str, Dict[str, Any]] = {}
     ep_parts: List[Dict[str, Any]] = []
     budget = max_total_bytes
 
@@ -371,6 +477,15 @@ def scan_ipa_macho(zf: zipfile.ZipFile, root: str, executable: str = "",
             if sel not in seen_sel and len(selectors) < 120:
                 seen_sel.add(sel)
                 selectors.append(sel)
+        for cn in res.get("objcClasses") or []:
+            if cn not in seen_cls and len(objc_classes) < 600:
+                seen_cls.add(cn)
+                objc_classes.append(cn)
+        for g in res.get("sdkComplianceGates") or []:
+            sid = g.get("sdkId") or ""
+            prev = gates_by_id.get(sid)
+            if prev is None or (prev.get("status") == "missing" and g.get("status") == "present"):
+                gates_by_id[sid] = g
         if res.get("endpoints"):
             ep_parts.append(res["endpoints"])
 
@@ -379,6 +494,8 @@ def scan_ipa_macho(zf: zipfile.ZipFile, root: str, executable: str = "",
         "linkedFrameworks": linked_fws,
         "sensitiveSymbols": sens_syms,
         "objcSelectorsHit": selectors,
+        "objcClasses": objc_classes,
+        "sdkComplianceGates": list(gates_by_id.values()),
         "endpoints": endpoints_mod.merge_endpoints(*ep_parts) if ep_parts else {"urls": [], "httpsUrls": [], "httpUrls": [], "domains": []},
     }
 

@@ -315,6 +315,38 @@ def _facts_block(pkg: Dict[str, Any], platform: str) -> str:
         lines.append("Mach-O 敏感符号/选择器 %d 项：" % len(msyms))
         for s in msyms[:15]:
             lines.append("  · %s（%s，%s）" % (s.get("symbol") or "", s.get("source") or "", s.get("label") or ""))
+    # v2.2：加固壳/跨端框架、业务功能画像、国内 SDK 合规前置门禁与启动期初始化风险
+    packer = _as_dict(pkg.get("packer"))
+    if packer.get("packed") or _as_list(packer.get("frameworks")):
+        pparts = []
+        if _as_list(packer.get("packers")):
+            pparts.append("加固壳:" + "、".join(str(x) for x in _as_list(packer.get("packers"))[:4]))
+        if _as_list(packer.get("frameworks")):
+            pparts.append("跨端框架:" + "、".join(str(x) for x in _as_list(packer.get("frameworks"))[:5]))
+        if _as_list(packer.get("crossPlatformApis")):
+            pparts.append("跨端敏感通道:" + "、".join(str(x) for x in _as_list(packer.get("crossPlatformApis"))[:6]))
+        if pparts:
+            lines.append("架构与加固：" + "；".join(pparts))
+    feats = [f for f in _as_list(pkg.get("features")) if isinstance(f, dict)]
+    if feats:
+        lines.append("提取的业务功能画像 %d 项：" % len(feats))
+        for ft in feats[:15]:
+            shake = " [疑似摇一摇广告]" if ft.get("hasShakeSignal") else ""
+            lines.append("  · %s%s：%s" % (ft.get("name") or ft.get("id") or "", shake, str(ft.get("summary") or "")[:120]))
+    gates = [
+        g for g in (_as_list(_as_dict(pkg.get("dexGraph")).get("sdkComplianceGates")) + _as_list(_as_dict(pkg.get("macho")).get("sdkComplianceGates")))
+        if isinstance(g, dict)
+    ]
+    if gates:
+        lines.append("国内 SDK 合规前置门禁核查：")
+        for g in gates[:10]:
+            lines.append("  · %s [%s]：%s" % (g.get("sdkName") or g.get("sdkId") or "", g.get("status") or "", str(g.get("detail") or "")[:120]))
+    early = [e for e in _as_list(_as_dict(pkg.get("dexGraph")).get("earlyInitRisks")) if isinstance(e, dict)]
+    if early:
+        lines.append("Application 启动期敏感调用 %d 条：" % len(early))
+        for er in early[:8]:
+            lines.append("  · %s（%s）" % (er.get("chain") or "", er.get("label") or ""))
+
     pcfg = _as_dict(pkg.get("privacyConfig"))
     if pcfg:
         upc = pcfg.get("usePrivacyCheck")

@@ -286,5 +286,61 @@ class XlsxBuilder:
                 continue
             _append(["网络域名", "5.1.3.3", d, "需实测", "核对是否属自有域或已在隐私政策披露"])
 
+        for ft in _as_list(artifact.get("features"))[:25]:
+            if not isinstance(ft, dict):
+                continue
+            nm = str(ft.get("name") or ft.get("id") or "")
+            if ft.get("hasShakeSignal"):
+                nm += "（疑似摇一摇广告）"
+            _append([
+                "业务功能画像",
+                "、".join(str(x) for x in _as_list(ft.get("rules")) if x),
+                nm,
+                "需实测",
+                str(ft.get("summary") or "")[:600],
+            ])
+
+        packer = artifact.get("packer") if isinstance(artifact.get("packer"), dict) else {}
+        if packer.get("packed"):
+            _append([
+                "加固壳盲区",
+                "5.8.4.4、5.2.1.4",
+                "、".join(str(x) for x in _as_list(packer.get("packers"))[:4] if x),
+                "需实测",
+                str(packer.get("warning") or "")[:600],
+            ])
+        if _as_list(packer.get("frameworks")):
+            cp = "、".join(str(x) for x in _as_list(packer.get("crossPlatformApis"))[:6] if x)
+            _append([
+                "跨端框架",
+                "5.1.3.1",
+                "、".join(str(x) for x in _as_list(packer.get("frameworks"))[:6] if x),
+                "需实测",
+                ("敏感通道：" + cp) if cp else "检测到跨端运行容器",
+            ])
+
+        gates = [
+            g for g in (_as_list(dg.get("sdkComplianceGates")) + _as_list(mc.get("sdkComplianceGates")))
+            if isinstance(g, dict)
+        ]
+        for g in gates[:20]:
+            _append([
+                "SDK合规门禁",
+                "、".join(str(x) for x in _as_list(g.get("rules")) if x),
+                str(g.get("sdkName") or g.get("sdkId") or ""),
+                str(g.get("suggested") or "需实测"),
+                str(g.get("detail") or "")[:600],
+            ])
+        for er in _as_list(dg.get("earlyInitRisks"))[:20]:
+            if not isinstance(er, dict):
+                continue
+            _append([
+                "启动期敏感调用",
+                "、".join(str(x) for x in _as_list(er.get("rules")) if x),
+                str(er.get("entry") or ""),
+                str(er.get("suggested") or "需实测"),
+                str(er.get("detail") or er.get("chain") or "")[:600],
+            ])
+
         for col, w in (("A", 16), ("B", 16), ("C", 44), ("D", 14), ("E", 64)):
             ws2.column_dimensions[col].width = w

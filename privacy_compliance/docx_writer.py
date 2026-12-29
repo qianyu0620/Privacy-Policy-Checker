@@ -710,6 +710,61 @@ class ReportBuilder:
                 rc[1].text = _xml_safe(d)
                 rc[2].text = "核对是否属自有域或已在第三方SDK清单披露"
 
+        # v2.2：业务功能画像、加固壳与跨端框架、国内 SDK 合规前置门禁与启动期初始化风险
+        feats = [f for f in _as_list(artifact.get("features")) if isinstance(f, dict)]
+        if feats:
+            doc.add_heading(_xml_safe("四、业务功能与采集能力提取"), level=2)
+            t4 = doc.add_table(rows=1, cols=4)
+            for idx, title in enumerate(("业务功能", "涉及 SDK", "关键 API/权限与说明", "关联规则")):
+                t4.rows[0].cells[idx].text = title
+            for ft in feats[:20]:
+                rc = t4.add_row().cells
+                nm = str(ft.get("name") or ft.get("id") or "")
+                if ft.get("hasShakeSignal"):
+                    nm += "（疑似摇一摇广告）"
+                rc[0].text = _xml_safe(nm)
+                rc[1].text = _xml_safe("、".join(str(x) for x in _as_list(ft.get("sdks"))[:5] if x) or "-")
+                rc[2].text = _xml_safe(str(ft.get("summary") or "")[:400])
+                rc[3].text = _xml_safe("、".join(str(x) for x in _as_list(ft.get("rules")) if x))
+
+        packer = artifact.get("packer") if isinstance(artifact.get("packer"), dict) else {}
+        gates = [
+            g for g in (_as_list(dg.get("sdkComplianceGates")) + _as_list(mc.get("sdkComplianceGates")))
+            if isinstance(g, dict)
+        ]
+        early = [e for e in _as_list(dg.get("earlyInitRisks")) if isinstance(e, dict)]
+        if packer.get("packed") or _as_list(packer.get("frameworks")) or gates or early:
+            doc.add_heading(_xml_safe("五、加固壳、跨端框架与国内 SDK 合规前置门禁"), level=2)
+            t5 = doc.add_table(rows=1, cols=4)
+            for idx, title in enumerate(("核查项", "状态/方向", "详情与调用入口", "关联规则")):
+                t5.rows[0].cells[idx].text = title
+            if packer.get("packed"):
+                rc = t5.add_row().cells
+                rc[0].text = "加固壳盲区"
+                rc[1].text = "需动态实测"
+                rc[2].text = _xml_safe(str(packer.get("warning") or "、".join(str(x) for x in _as_list(packer.get("packers")))))
+                rc[3].text = "5.8.4.4、5.2.1.4"
+            if _as_list(packer.get("frameworks")):
+                rc = t5.add_row().cells
+                rc[0].text = "跨端框架"
+                rc[1].text = "已识别"
+                cp = "、".join(str(x) for x in _as_list(packer.get("crossPlatformApis"))[:6] if x)
+                fw_txt = "、".join(str(x) for x in _as_list(packer.get("frameworks"))[:6] if x)
+                rc[2].text = _xml_safe(fw_txt + ("；敏感通道：" + cp if cp else ""))
+                rc[3].text = "5.1.3.1"
+            for g in gates[:15]:
+                rc = t5.add_row().cells
+                rc[0].text = _xml_safe(str(g.get("sdkName") or g.get("sdkId") or "SDK门禁"))
+                rc[1].text = _xml_safe(str(g.get("suggested") or "需实测"))
+                rc[2].text = _xml_safe(str(g.get("detail") or "")[:400])
+                rc[3].text = _xml_safe("、".join(str(x) for x in _as_list(g.get("rules")) if x))
+            for er in early[:15]:
+                rc = t5.add_row().cells
+                rc[0].text = "启动期敏感调用"
+                rc[1].text = _xml_safe(str(er.get("suggested") or "需实测"))
+                rc[2].text = _xml_safe(str(er.get("detail") or er.get("chain") or "")[:400])
+                rc[3].text = _xml_safe("、".join(str(x) for x in _as_list(er.get("rules")) if x))
+
     # -- 封面 ------------------------------------------------------------
     def _build_cover(self, doc, name, p):
         """封面标题 = 检测对象名称（通常已经含应用类型）。

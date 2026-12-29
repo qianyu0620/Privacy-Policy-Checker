@@ -432,6 +432,7 @@ class Manifest:
     allow_backup: Optional[bool] = None
     uses_cleartext: Optional[bool] = None
     network_security_config: str = ""
+    application_name: str = ""
     app_label: str = ""
     permissions: List[UsesPermission] = field(default_factory=list)
     declared_permissions: List[str] = field(default_factory=list)  # <permission> 自定义
@@ -453,6 +454,7 @@ class Manifest:
             "allowBackup": self.allow_backup,
             "usesCleartextTraffic": self.uses_cleartext,
             "networkSecurityConfig": self.network_security_config,
+            "applicationName": self.application_name,
             "label": self.app_label,
             "permissions": [p.name for p in self.permissions],
             "customPermissions": list(self.declared_permissions),
@@ -505,6 +507,10 @@ def read_manifest(buf: bytes) -> Manifest:
         if app.attr("usesCleartextTraffic") is not None:
             m.uses_cleartext = app.flag("usesCleartextTraffic", False)
         m.network_security_config = app.value("networkSecurityConfig")
+        raw_app_name = _coerce_str(app.value("name")).strip()
+        if raw_app_name.startswith(".") and m.package:
+            raw_app_name = m.package + raw_app_name
+        m.application_name = raw_app_name
         m.app_label = _coerce_str(app.value("label"))
 
         # 组件：只看 application 的直接子节点（这层里可能还嵌 intent-filter）

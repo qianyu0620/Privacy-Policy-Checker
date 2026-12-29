@@ -134,6 +134,36 @@ _API_PATTERNS: List[Tuple[str, str, str]] = [
     ("my.getSystemInfo", "设备信息", "获取系统信息"),
     ("my.startBluetoothDevicesDiscovery", "蓝牙", "蓝牙设备发现"),
     ("my.addPhoneContact", "通讯录（写入）", "添加手机联系人"),
+    # --- 传感器 / 摇一摇广告 ---
+    ("wx.onAccelerometerChange", "传感器（加速度）", "监听加速度计（摇一摇/广告交互）"),
+    ("wx.startAccelerometer", "传感器（加速度）", "启动加速度计"),
+    ("wx.onGyroscopeChange", "传感器（陀螺仪）", "监听陀螺仪（摇一摇/扭一扭）"),
+    ("wx.startGyroscope", "传感器（陀螺仪）", "启动陀螺仪"),
+    ("wx.onCompassChange", "传感器（罗盘）", "监听罗盘方向"),
+    ("wx.onDeviceMotionChange", "传感器（姿态）", "监听设备姿态变化"),
+    ("my.onAccelerometerChange", "传感器（加速度）", "监听加速度计"),
+    ("my.onGyroChange", "传感器（陀螺仪）", "监听陀螺仪"),
+    # --- 人脸 / 生物识别核身 ---
+    ("wx.startFacialRecognitionVerify", "生物识别（人脸）", "人脸实人核身"),
+    ("wx.startFacialRecognitionVerifyAndUploadVideo", "生物识别（人脸）", "人脸核身并上传视频"),
+    ("wx.startSoterAuthentication", "生物识别", "指纹/人脸本地生物认证"),
+    # --- 支付 / 跳转 / 设备与网络 ---
+    ("wx.requestPayment", "支付交易", "发起微信支付"),
+    ("wx.requestOrderPayment", "支付交易", "发起订单支付"),
+    ("wx.navigateToMiniProgram", "关联跳转", "跳转第三方小程序"),
+    ("wx.openEmbeddedMiniProgram", "关联跳转", "打开半屏小程序"),
+    ("wx.onUserCaptureScreen", "行为监听", "监听用户截屏事件"),
+    ("wx.getDeviceInfo", "设备信息", "读取设备品牌/型号/系统版本"),
+    ("wx.getAppBaseInfo", "应用信息", "读取宿主基础信息"),
+    ("wx.getNFCAdapter", "NFC 硬件", "访问 NFC 适配器"),
+    ("wx.getLocalIPAddress", "网络信息（IP）", "获取局域网 IP 地址"),
+    ("my.tradePay", "支付交易", "发起支付宝交易"),
+    ("my.navigateToMiniProgram", "关联跳转", "跳转其他小程序"),
+    # --- 国内小程序 SDK 封装 ---
+    ("AMapWX", "位置信息（高德 SDK）", "调用高德小程序定位/地图 SDK"),
+    ("QQMapWX", "位置信息（腾讯 SDK）", "调用腾讯位置服务小程序 SDK"),
+    ("BMapWX", "位置信息（百度 SDK）", "调用百度地图小程序 SDK"),
+    ("wx.uma", "行为埋点（友盟 SDK）", "调用友盟+小程序统计 SDK"),
 ]
 
 # 会把个人信息直接送到第三方的写法
@@ -159,6 +189,14 @@ _THIRD_PARTY_SIGNS = [
     ("anythink", "TopOn 聚合广告"),
     ("tradplus", "TradPlus 聚合广告"),
     ("inmobi", "InMobi 广告"),
+    ("amap-wx", "高德地图小程序 SDK"),
+    ("qqmap-wx-jssdk", "腾讯位置服务小程序 SDK"),
+    ("bmap-wx", "百度地图小程序 SDK"),
+    ("umtrack-wx", "友盟+小程序统计 SDK"),
+    ("ald-stat", "阿拉丁小程序统计"),
+    ("thinkingdata", "数数科技小程序 SDK"),
+    ("shumei", "数美风控"),
+    ("tongdun", "同盾风控"),
 ]
 
 # 隐私政策 / 协议类页面（用于判断「App 内能否找到政策」）
@@ -400,6 +438,15 @@ def parse_wxapkg(data, wxid: str = "") -> dict:
     }
     if decrypted and used_wxid:
         out["appId"] = used_wxid
+    try:
+        from . import judge as _judge_mod
+        from .features import detect_packer_and_frameworks, extract_business_features
+        detected_sdks = _judge_mod._detect_sdks(out, "miniapp")  # noqa: SLF001
+        out["packer"] = detect_packer_and_frameworks(out, "miniapp", detected_sdks=detected_sdks)
+        out["features"] = extract_business_features(out, "miniapp", detected_sdks=detected_sdks)
+    except Exception:
+        out["packer"] = {"packed": False, "packers": [], "frameworks": [], "crossPlatformApis": [], "warning": ""}
+        out["features"] = []
     return out
 
 
@@ -641,7 +688,7 @@ def parse_multi(packages: Sequence[bytes], wxid: str = "") -> dict:
         "hasAgreeButton": has_agree,
         "privacyApis": sorted(priv_apis),
     }
-    return {
+    out = {
         "format": "wxapkg",
         "parts": len(parts),
         "encrypted": any(p.get("encrypted") for p in parts),
@@ -654,6 +701,16 @@ def parse_multi(packages: Sequence[bytes], wxid: str = "") -> dict:
         "privacyConfig": merged_priv,
         "endpoints": endpoints_mod.merge_endpoints(*ep_parts) if ep_parts else {"urls": [], "httpsUrls": [], "httpUrls": [], "domains": []},
     }
+    try:
+        from . import judge as _judge_mod
+        from .features import detect_packer_and_frameworks, extract_business_features
+        detected_sdks = _judge_mod._detect_sdks(out, "miniapp")  # noqa: SLF001
+        out["packer"] = detect_packer_and_frameworks(out, "miniapp", detected_sdks=detected_sdks)
+        out["features"] = extract_business_features(out, "miniapp", detected_sdks=detected_sdks)
+    except Exception:
+        out["packer"] = {"packed": False, "packers": [], "frameworks": [], "crossPlatformApis": [], "warning": ""}
+        out["features"] = []
+    return out
 
 
 __all__ = [

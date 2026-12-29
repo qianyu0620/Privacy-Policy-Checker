@@ -171,10 +171,11 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
         except Exception as exc:
             out["dexError"] = "%s: %s" % (type(exc).__name__, exc)
 
-        # v2.1 深度分析：DEX 轻量结构化调用链、自启动信号与网络端点提取
+        # v2.1/v2.2 深度分析：DEX 轻量结构化调用链、SDK 合规门禁、启动期风险、自启动信号与网络端点提取
         try:
             from .dex_graph import analyze_apk_dex_graph, extract_autostart_signals
-            dg = analyze_apk_dex_graph(zf, max_dex_bytes=_MAX_DEX_ENTRY)
+            app_cls = str((out.get("manifest") or {}).get("applicationName") or "") if isinstance(out.get("manifest"), dict) else ""
+            dg = analyze_apk_dex_graph(zf, max_dex_bytes=_MAX_DEX_ENTRY, app_class=app_cls)
             eps = dg.pop("endpoints", None)
             out["dexGraph"] = dg
             out["autoStart"] = extract_autostart_signals(out.get("manifest"), dg.get("schedulingCalls"))
@@ -182,6 +183,21 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
                 out["endpoints"] = eps
         except Exception as exc:
             out["dexGraphError"] = "%s: %s" % (type(exc).__name__, exc)
+
+        # v2.2：加固壳/跨端容器识别（含 uni-app JS 扫描）与业务功能画像提取
+        try:
+            from . import judge as _judge_mod
+            from .features import detect_packer_and_frameworks, extract_business_features, scan_uniapp_js_zip
+            uni_apis = scan_uniapp_js_zip(zf)
+            if uni_apis:
+                out["packer"] = {"crossPlatformApis": uni_apis}
+            detected_sdks = _judge_mod._detect_sdks(_judge_mod._facts(out), "android")  # noqa: SLF001
+            out["packer"] = detect_packer_and_frameworks(out, "android", detected_sdks=detected_sdks)
+            out["features"] = extract_business_features(out, "android", detected_sdks=detected_sdks)
+        except Exception as exc:
+            out.setdefault("packer", {"packed": False, "packers": [], "frameworks": [], "crossPlatformApis": [], "warning": ""})
+            out.setdefault("features", [])
+            out["featuresError"] = "%s: %s" % (type(exc).__name__, exc)
 
     return out
 

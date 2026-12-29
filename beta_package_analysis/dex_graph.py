@@ -92,7 +92,115 @@ _SENSITIVE_METHODS: List[Tuple[str, str, str, str, List[str], str]] = [
     ("dalvik.system.InMemoryDexClassLoader", "<init>", "内存动态加载代码", "热更新/插件化", ["5.5.2.4"], "需实测"),
     ("android.accounts.AccountManager", "getAccountsByType", "读取设备账号", "已登录账号", ["5.7.3.1", "5.2.1.4"], "需实测"),
     ("android.bluetooth.BluetoothAdapter", "startDiscovery", "扫描蓝牙设备", "周边蓝牙设备", ["5.7.7.1", "5.2.1.4"], "需实测"),
+    # --- 传感器 / 摇一摇广告（国内监管重点）---
+    ("android.hardware.SensorManager", "getDefaultSensor", "获取设备传感器", "加速度计/陀螺仪（摇一摇广告）", ["5.7.10.1"], "需实测"),
+    ("android.hardware.SensorManager", "registerListener", "注册传感器监听", "加速度计/陀螺仪实时数据", ["5.7.10.1"], "需实测"),
+    # --- 国内主流地图/定位 SDK 封装入口 ---
+    ("com.amap.api.location.AMapLocationClient", "startLocation", "高德定位启动", "位置信息（GPS/基站/WiFi）", ["5.7.7.1", "5.5.2.3"], "需实测"),
+    ("com.amap.api.location.AMapLocationClient", "<init>", "高德定位初始化", "位置信息（高德定位 SDK）", ["5.7.7.1", "5.5.2.3"], "需实测"),
+    ("com.baidu.location.LocationClient", "start", "百度定位启动", "位置信息（GPS/基站/WiFi）", ["5.7.7.1", "5.5.2.3"], "需实测"),
+    ("com.baidu.location.LocationClient", "requestLocation", "百度单次定位请求", "位置信息", ["5.7.7.1", "5.5.2.3"], "需实测"),
+    ("com.tencent.map.geolocation.TencentLocationManager", "requestLocationUpdates", "腾讯连续定位请求", "位置信息", ["5.7.7.1", "5.5.2.3"], "需实测"),
+    ("com.tencent.map.geolocation.TencentLocationManager", "requestSingleFreshLocation", "腾讯单次定位请求", "位置信息", ["5.7.7.1", "5.5.2.3"], "需实测"),
+    ("com.huawei.hms.location.FusedLocationProviderClient", "requestLocationUpdates", "华为 HMS 融合定位", "位置信息", ["5.7.7.1"], "需实测"),
+    # --- OAID / 国内设备指纹与风控 SDK ---
+    ("com.bun.miitmdid.core.MdidSdkHelper", "InitSdk", "MSA 移动安全联盟 OAID 初始化", "OAID/VAID/AAID 设备标识", ["5.7.3.1", "5.8.7.1"], "需实测"),
+    ("com.bun.miitmdid.interfaces.IdSupplier", "getOAID", "读取 MSA OAID", "OAID 设备标识", ["5.7.3.1", "5.8.7.1"], "需实测"),
+    ("com.huawei.hms.ads.identifier.AdvertisingIdClient", "getAdvertisingIdInfo", "读取华为 HMS OAID", "OAID 广告标识", ["5.7.3.1", "5.8.7.1"], "需实测"),
+    ("com.vivo.identifier.IdentifierManager", "getOAID", "读取 vivo OAID", "OAID 设备标识", ["5.7.3.1", "5.8.7.1"], "需实测"),
+    ("com.ta.utdid2.device.UTDevice", "getUtdid", "读取阿里 UTDID", "设备标识", ["5.7.3.1", "5.8.7.1"], "需实测"),
+    ("com.ut.device.UTDevice", "getUtdid", "读取阿里 UTDID", "设备标识", ["5.7.3.1", "5.8.7.1"], "需实测"),
+    ("com.ishumei.smantifraud.SmAntiFraud", "create", "数美反欺诈初始化", "设备指纹与风控特征", ["5.7.3.1", "5.8.7.1"], "需实测"),
+    ("com.ishumei.smantifraud.SmAntiFraud", "getDeviceId", "读取数美设备指纹", "设备指纹", ["5.7.3.1", "5.8.7.1"], "需实测"),
+    ("cn.tongdun.android.shell.FMAgent", "init", "同盾风控初始化", "设备指纹与风控特征", ["5.7.3.1", "5.8.7.1"], "需实测"),
+    ("com.tongdun.android.shell.FMAgent", "init", "同盾风控初始化", "设备指纹与风控特征", ["5.7.3.1", "5.8.7.1"], "需实测"),
+    ("com.dingxiang.mob.risk.DXRisk", "getToken", "顶象风控获取 Token", "设备指纹与风控特征", ["5.7.3.1", "5.8.7.1"], "需实测"),
+    # --- 国内统计/崩溃/推送/广告 SDK ---
+    ("com.umeng.commonsdk.UMConfigure", "init", "友盟 SDK 初始化", "设备标识/埋点统计", ["5.2.1.4", "5.7.3.1"], "需实测"),
+    ("com.sensorsdata.analytics.android.sdk.SensorsDataAPI", "sharedInstance", "神策统计获取实例", "设备标识/行为埋点", ["5.2.1.4", "5.7.3.1"], "需实测"),
+    ("com.sensorsdata.analytics.android.sdk.SensorsDataAPI", "startWithConfigOptions", "神策统计初始化", "设备标识/行为埋点", ["5.2.1.4", "5.7.3.1"], "需实测"),
+    ("com.bytedance.applog.AppLog", "init", "火山引擎 AppLog 初始化", "设备标识/行为埋点", ["5.2.1.4", "5.7.3.1"], "需实测"),
+    ("com.tencent.beacon.event.UserAction", "initUserAction", "腾讯灯塔初始化", "设备标识/行为埋点", ["5.2.1.4", "5.7.3.1"], "需实测"),
+    ("com.baidu.mobstat.StatService", "start", "百度移动统计启动", "设备标识/行为埋点", ["5.2.1.4", "5.7.3.1"], "需实测"),
+    ("cn.jpush.android.api.JPushInterface", "init", "极光推送初始化", "推送 token/设备标识", ["5.2.4.3", "5.4.6.1"], "需实测"),
+    ("com.igexin.sdk.PushManager", "initialize", "个推初始化", "推送 token/设备标识", ["5.2.4.3", "5.4.6.1"], "需实测"),
+    ("com.umeng.message.PushAgent", "register", "友盟推送注册", "推送 token/设备标识", ["5.2.4.3", "5.4.6.1"], "需实测"),
+    ("com.tencent.android.tpush.XGPushManager", "registerPush", "腾讯信鸽推送注册", "推送 token/设备标识", ["5.2.4.3", "5.4.6.1"], "需实测"),
+    ("com.xiaomi.mipush.sdk.MiPushClient", "registerPush", "小米推送注册", "推送 token/设备标识", ["5.2.4.3"], "需实测"),
+    ("com.heytap.msp.push.HeytapPushManager", "init", "OPPO 推送初始化", "推送 token/设备标识", ["5.2.4.3"], "需实测"),
+    ("com.vivo.push.PushClient", "initialize", "vivo 推送初始化", "推送 token/设备标识", ["5.2.4.3"], "需实测"),
+    ("com.tencent.bugly.crashreport.CrashReport", "initCrashReport", "腾讯 Bugly 初始化", "设备信息与崩溃日志", ["5.2.1.4", "5.7.3.1"], "需实测"),
+    ("com.tencent.bugly.Bugly", "init", "腾讯 Bugly 初始化", "设备信息与崩溃日志", ["5.2.1.4", "5.7.3.1"], "需实测"),
+    ("com.bytedance.sdk.openadsdk.TTAdSdk", "init", "穿山甲广告初始化", "广告归因/设备标识/定向推荐", ["5.2.4.1", "5.8.7.1"], "需实测"),
+    ("com.bytedance.sdk.openadsdk.TTAdSdk", "start", "穿山甲广告启动", "广告归因/设备标识/定向推荐", ["5.2.4.1", "5.8.7.1"], "需实测"),
+    ("com.qq.e.comm.managers.GDTAdSdk", "init", "优量汇广告初始化", "广告归因/设备标识/定向推荐", ["5.2.4.1", "5.8.7.1"], "需实测"),
+    ("com.kwad.sdk.api.KsAdSDK", "init", "快手广告初始化", "广告归因/设备标识/定向推荐", ["5.2.4.1", "5.8.7.1"], "需实测"),
+    ("com.kwad.sdk.api.KsAdSDK", "start", "快手广告启动", "广告归因/设备标识/定向推荐", ["5.2.4.1", "5.8.7.1"], "需实测"),
+    ("com.anythink.core.api.ATSDK", "init", "TopOn 聚合广告初始化", "广告归因/设备标识/定向推荐", ["5.2.4.1", "5.8.7.1"], "需实测"),
+    # --- 运营商及聚合「本机号码一键登录」---
+    ("com.cmic.sso.sdk.auth.AuthnHelper", "loginAuth", "中国移动一键登录取号", "手机号与运营商网络信息", ["5.7.3.1", "5.1.3.1"], "需实测"),
+    ("com.cmic.sso.sdk.auth.AuthnHelper", "getPhoneInfo", "中国移动一键登录预取号", "手机号掩码与运营商信息", ["5.7.3.1", "5.1.3.1"], "需实测"),
+    ("com.unicom.xiaowo.account.shield.UniAccountHelper", "login", "中国联通一键登录", "手机号与运营商网络信息", ["5.7.3.1", "5.1.3.1"], "需实测"),
+    ("cn.com.chinatelecom.account.api.CtAuth", "requestPreLogin", "中国电信一键登录预取号", "手机号掩码与运营商信息", ["5.7.3.1", "5.1.3.1"], "需实测"),
+    ("com.mobile.auth.gatewayauth.PhoneNumberAuthHelper", "getLoginToken", "阿里云号码认证一键登录", "手机号与运营商网络信息", ["5.7.3.1", "5.1.3.1"], "需实测"),
+    ("cn.jiguang.verifysdk.api.JVerificationInterface", "loginAuth", "极光认证一键登录", "手机号与运营商网络信息", ["5.7.3.1", "5.1.3.1"], "需实测"),
+    ("com.g.gysdk.GYManager", "eAccountLogin", "个验一键登录", "手机号与运营商网络信息", ["5.7.3.1", "5.1.3.1"], "需实测"),
+    ("com.chuanglan.shanyan_sdk.OneKeyLoginManager", "openLoginAuth", "创蓝闪验一键登录", "手机号与运营商网络信息", ["5.7.3.1", "5.1.3.1"], "需实测"),
+    ("com.mob.secverify.SecVerify", "verify", "Mob 秒验一键登录", "手机号与运营商网络信息", ["5.7.3.1", "5.1.3.1"], "需实测"),
+    # --- 微信/支付宝/人脸实人核身 ---
+    ("com.tencent.mm.opensdk.openapi.IWXAPI", "sendReq", "微信开放平台调起", "登录/分享/支付", ["5.1.3.3", "5.5.3.1"], "需实测"),
+    ("com.tencent.mm.opensdk.openapi.IWXAPI", "isWXAppInstalled", "探测微信是否安装", "应用安装状态探测", ["5.7.2.1"], "需实测"),
+    ("com.alipay.sdk.app.PayTask", "payV2", "支付宝支付调起", "支付交易信息", ["5.7.13.1"], "需实测"),
+    ("com.alipay.sdk.app.AuthTask", "authV2", "支付宝授权登录", "账号授权信息", ["5.1.3.3", "5.7.13.1"], "需实测"),
+    ("com.tencent.cloud.huiyansdkface.facelight.api.WbCloudFaceVerifySdk", "initSdk", "腾讯云慧眼人脸核身", "人脸生物特征与活体视频", ["5.7.8.1", "5.2.2.1"], "需实测"),
+    ("com.alipay.mobile.security.zim.api.ZIMFacade", "verify", "阿里云实人认证", "人脸生物特征与活体视频", ["5.7.8.1", "5.2.2.1"], "需实测"),
 ]
+
+_APP_SUPERCLASSES = frozenset({
+    "android.app.Application",
+    "androidx.multidex.MultiDexApplication",
+    "android.support.multidex.MultiDexApplication",
+})
+
+_EARLY_INIT_METHODS = frozenset({"onCreate", "attachBaseContext", "<init>"})
+_SAFE_PREINIT_TOKENS = ("preInit", "initWithoutStart", "updatePrivacyShow", "updatePrivacyAgree", "setAgreePrivacy", "setUserAgreePrivacy")
+
+_SDK_GATES_ANDROID: List[Tuple[str, str, Set[Tuple[str, str]], List[Tuple[str, str]], List[str], str]] = [
+    (
+        "com.amap.api", "高德地图/定位 SDK",
+        {("com.amap.api.location.AMapLocationClient", "startLocation"), ("com.amap.api.location.AMapLocationClient", "<init>")},
+        [("com.amap.api.location.AMapLocationClient", "updatePrivacyShow"), ("com.amap.api.location.AMapLocationClient", "updatePrivacyAgree")],
+        ["5.2.1.7", "5.5.2.3"], "倾向不符合",
+    ),
+    (
+        "com.baidu.map", "百度地图/定位 SDK",
+        {("com.baidu.location.LocationClient", "start"), ("com.baidu.location.LocationClient", "<init>")},
+        [("com.baidu.location.LocationClient", "setAgreePrivacy")],
+        ["5.2.1.7", "5.5.2.3"], "倾向不符合",
+    ),
+    (
+        "com.tencent.map", "腾讯地图/定位 SDK",
+        {("com.tencent.map.geolocation.TencentLocationManager", "requestLocationUpdates"), ("com.tencent.map.geolocation.TencentLocationManager", "requestSingleFreshLocation")},
+        [("com.tencent.map.geolocation.TencentLocationManager", "setUserAgreePrivacy")],
+        ["5.2.1.7", "5.5.2.3"], "倾向不符合",
+    ),
+    (
+        "com.umeng", "友盟统计 SDK",
+        {("com.umeng.commonsdk.UMConfigure", "init")},
+        [("com.umeng.commonsdk.UMConfigure", "preInit")],
+        ["5.2.1.7"], "需实测",
+    ),
+]
+
+_FLUTTER_CHANNEL_TOKENS = (
+    "flutter.baseflow.com/geolocator",
+    "amap_flutter_location",
+    "dev.fluttercommunity.plus/device_info",
+    "jpush_flutter",
+    "fluwx",
+    "tobias",
+    "sensors_analytics_flutter_plugin",
+)
 
 _SENSITIVE_INDEX: Dict[Tuple[str, str], Tuple[str, str, List[str], str]] = {
     (cls, m): (label, info, rules, sug)
@@ -356,11 +464,15 @@ def _walk_code_item(reader: _DexReader, code_off: int, budget_left: int) -> Tupl
 
 
 def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
-                      max_code_units: int = _MAX_CODE_UNITS_PER_DEX) -> Dict[str, Any]:
-    """解析单个 DEX 字节块，提取敏感 API 调用链、自启动调度点与网络端点。"""
+                      max_code_units: int = _MAX_CODE_UNITS_PER_DEX,
+                      app_class: str = "") -> Dict[str, Any]:
+    """解析单个 DEX 字节块，提取敏感 API 调用链、合规前置门禁、启动期风险、自启动调度点与网络端点。"""
     empty: Dict[str, Any] = {
         "callChains": [],
         "schedulingCalls": [],
+        "sdkComplianceGates": [],
+        "earlyInitRisks": [],
+        "flutterChannels": [],
         "methodsScanned": 0,
         "truncated": False,
         "endpoints": {"urls": [], "httpsUrls": [], "httpUrls": [], "domains": []},
@@ -372,13 +484,17 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
         empty["error"] = str(exc)
         return empty
 
-    # 1) 扫描字符串池提取端点（有上限，防止超大 dex 耗时）
+    # 1) 扫描字符串池提取端点与跨端 Flutter 通道（有上限，防止超大 dex 耗时）
     ep_strings: List[str] = []
+    flutter_channels: Set[str] = set()
     str_cap = min(reader.string_ids_size, _MAX_STRING_SCAN)
     for idx in range(str_cap):
         s = reader.get_string(idx)
         if "http://" in s or "https://" in s:
             ep_strings.append(s)
+        for tok in _FLUTTER_CHANNEL_TOKENS:
+            if tok in s:
+                flutter_channels.add(tok)
     eps = endpoints_mod.extract_endpoints(ep_strings)
 
     # 2) 遍历 class_defs -> class_data_item -> methods -> code_item
@@ -388,6 +504,8 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
     sensitive_callees: List[Tuple[int, Tuple[str, str, List[str], str], str]] = []
     scheduling_hits: List[Dict[str, str]] = []
     seen_sched: Set[Tuple[str, str]] = set()
+    app_classes: Set[str] = {app_class} if app_class else set()
+    all_called_pairs: Set[Tuple[str, str]] = set()
     budget = max(0, int(max_code_units))
     methods_scanned = 0
     truncated = False
@@ -403,6 +521,14 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
             truncated = True
             break
         cls_off = reader.class_defs_off + ci * 32
+        cls_type_idx = struct.unpack_from("<I", reader.buf, cls_off)[0]
+        super_type_idx = struct.unpack_from("<I", reader.buf, cls_off + 8)[0]
+        if super_type_idx != 0xFFFFFFFF:
+            sup_name = reader.get_type(super_type_idx)
+            if sup_name in _APP_SUPERCLASSES:
+                cname = reader.get_type(cls_type_idx)
+                if cname:
+                    app_classes.add(cname)
         class_data_off = struct.unpack_from("<I", reader.buf, cls_off + 24)[0]
         if class_data_off == 0 or class_data_off >= reader.size:
             continue
@@ -458,6 +584,7 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
         cls_name, m_name = reader.get_method(callee_idx)
         if not cls_name or not m_name:
             continue
+        all_called_pairs.add((cls_name, m_name))
         sched_api = _SCHEDULING_METHODS.get((cls_name, m_name))
         if sched_api:
             for caller_idx in callers[:4]:
@@ -571,9 +698,78 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
                 "dex": dex_name,
             })
 
+    # 记录本 dex 命中的合规前置方法，供 multi-dex 合并核查避免跨 dex 误报
+    gate_methods_seen: List[str] = []
+    for _sid, _sname, _trigs, req_pairs, _rules, _sug in _SDK_GATES_ANDROID:
+        for req_cls, req_m in req_pairs:
+            if (req_cls, req_m) in all_called_pairs or any(
+                m == req_m and c.startswith(req_cls.rsplit(".", 2)[0]) for c, m in all_called_pairs
+            ):
+                gate_methods_seen.append(f"{req_cls}.{req_m}")
+
+    # 5) 国内 SDK 合规前置门禁检查（高德/百度/腾讯定位隐私接口、友盟 preInit）
+    sdk_gates: List[Dict[str, Any]] = []
+    for sdk_id, sdk_name, triggers, req_pairs, rules, miss_sug in _SDK_GATES_ANDROID:
+        if not (all_called_pairs & triggers):
+            continue
+        present = []
+        missing = []
+        for req_cls, req_m in req_pairs:
+            found = (req_cls, req_m) in all_called_pairs or any(
+                m == req_m and c.startswith(req_cls.rsplit(".", 2)[0]) for c, m in all_called_pairs
+            )
+            if found:
+                present.append(req_m)
+            else:
+                missing.append(req_m)
+        status = "missing" if missing else "present"
+        sdk_gates.append({
+            "sdkId": sdk_id,
+            "sdkName": sdk_name,
+            "required": [m for _, m in req_pairs],
+            "present": present,
+            "missing": missing,
+            "status": status,
+            "suggested": miss_sug if status == "missing" else "需实测",
+            "rules": list(rules),
+            "detail": (
+                f"调用了 {sdk_name} 核心接口，但未检出合规前置方法：{'、'.join(missing)}"
+                if missing else
+                f"调用了 {sdk_name} 并检出前置方法：{'、'.join(present)}（需动态核实调用时机先于初始化）"
+            ),
+        })
+
+    # 6) Application.onCreate / attachBaseContext 启动期敏感初始化风险
+    early_init_risks: List[Dict[str, Any]] = []
+    seen_early: Set[str] = set()
+    for ch in chains:
+        c_str = str(ch.get("chain") or "")
+        if any(tok in c_str for tok in _SAFE_PREINIT_TOKENS):
+            continue
+        head = c_str.split(" → ", 1)[0]
+        if "." not in head:
+            continue
+        h_cls, h_m = head.rsplit(".", 1)
+        if h_cls in app_classes and h_m in _EARLY_INIT_METHODS and c_str not in seen_early:
+            seen_early.add(c_str)
+            early_init_risks.append({
+                "entry": head,
+                "chain": c_str,
+                "api": ch.get("api") or "",
+                "label": ch.get("label") or "",
+                "owner": ch.get("owner") or "app",
+                "rules": ["5.2.1.7", "5.2.1.4"],
+                "suggested": "需实测",
+                "detail": f"自定义 Application 启动期（{head}）可达敏感/SDK 初始化：{ch.get('label') or ch.get('api')}",
+            })
+
     return {
         "callChains": chains,
         "schedulingCalls": scheduling_hits,
+        "sdkComplianceGates": sdk_gates,
+        "gateMethodsSeen": sorted(set(gate_methods_seen)),
+        "earlyInitRisks": early_init_risks[:20],
+        "flutterChannels": sorted(flutter_channels),
         "methodsScanned": methods_scanned,
         "truncated": truncated,
         "endpoints": eps,
@@ -582,12 +778,18 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
 
 
 def analyze_apk_dex_graph(zf: zipfile.ZipFile, *, max_dex_bytes: int = 80 * 1024 * 1024,
-                          max_total_bytes: int = 160 * 1024 * 1024) -> Dict[str, Any]:
-    """扫描 APK 内全部 DEX 文件并聚合调用链、自启动调度点与网络端点。"""
+                          max_total_bytes: int = 160 * 1024 * 1024,
+                          app_class: str = "") -> Dict[str, Any]:
+    """扫描 APK 内全部 DEX 文件并聚合调用链、合规门禁、启动期风险、自启动调度点与网络端点。"""
     all_chains: List[Dict[str, Any]] = []
     seen_chains: Set[str] = set()
     all_sched: List[Dict[str, str]] = []
     seen_sched: Set[Tuple[str, str]] = set()
+    all_gates: Dict[str, Dict[str, Any]] = {}
+    all_gate_methods: Set[str] = set()
+    all_early: List[Dict[str, Any]] = []
+    seen_early: Set[str] = set()
+    all_flutter: Set[str] = set()
     ep_parts: List[Dict[str, Any]] = []
     scanned_dex: List[str] = []
     methods_scanned = 0
@@ -612,7 +814,7 @@ def analyze_apk_dex_graph(zf: zipfile.ZipFile, *, max_dex_bytes: int = 80 * 1024
             truncated = True
             continue
         total_read += len(raw)
-        res = analyze_dex_bytes(raw, dex_name=info.filename)
+        res = analyze_dex_bytes(raw, dex_name=info.filename, app_class=app_class)
         if res.get("error"):
             continue
         scanned_dex.append(info.filename)
@@ -629,12 +831,49 @@ def analyze_apk_dex_graph(zf: zipfile.ZipFile, *, max_dex_bytes: int = 80 * 1024
             if key not in seen_sched and len(all_sched) < _MAX_SCHEDULING:
                 seen_sched.add(key)
                 all_sched.append(sc)
+        all_gate_methods.update(res.get("gateMethodsSeen") or [])
+        for g in res.get("sdkComplianceGates") or []:
+            sid = g.get("sdkId") or ""
+            if sid not in all_gates:
+                all_gates[sid] = dict(g)
+        for er in res.get("earlyInitRisks") or []:
+            ec = er.get("chain") or ""
+            if ec and ec not in seen_early and len(all_early) < 20:
+                seen_early.add(ec)
+                all_early.append(er)
+        all_flutter.update(res.get("flutterChannels") or [])
         if res.get("endpoints"):
             ep_parts.append(res["endpoints"])
+
+    # 按跨 dex 汇总的 gateMethodsSeen 重新收敛门禁状态，杜绝 split-dex 误报
+    for sdk_id, sdk_name, _trigs, req_pairs, _rules, miss_sug in _SDK_GATES_ANDROID:
+        g = all_gates.get(sdk_id)
+        if not g:
+            continue
+        present = []
+        missing = []
+        for req_cls, req_m in req_pairs:
+            full = f"{req_cls}.{req_m}"
+            if full in all_gate_methods:
+                present.append(req_m)
+            else:
+                missing.append(req_m)
+        g["present"] = present
+        g["missing"] = missing
+        g["status"] = "missing" if missing else "present"
+        g["suggested"] = miss_sug if missing else "需实测"
+        g["detail"] = (
+            f"调用了 {sdk_name} 核心接口，但未检出合规前置方法：{'、'.join(missing)}"
+            if missing else
+            f"调用了 {sdk_name} 并检出前置方法：{'、'.join(present)}（需动态核实调用时机先于初始化）"
+        )
 
     return {
         "callChains": all_chains,
         "schedulingCalls": all_sched,
+        "sdkComplianceGates": list(all_gates.values()),
+        "earlyInitRisks": all_early,
+        "flutterChannels": sorted(all_flutter),
         "scannedDex": scanned_dex,
         "methodsScanned": methods_scanned,
         "truncated": truncated,

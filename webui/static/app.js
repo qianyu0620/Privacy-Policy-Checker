@@ -912,14 +912,15 @@ const state = {
         out.textContent = JSON.stringify(res, null, 1);
         return;
       }
+      // 解析结果留着给「开始检测」用：政策侧研判要拿包内事实做交叉核对，
+      // 并把逐项证据挂到结果行上（只作证据，不改结论）。
+      res.aiCrossChecked = Boolean(res.crossChecked && res.ai && res.ai.used);
+      state.artifact = res;
       hint.className = "mini ok";
       const st = res.judgeStats || {};
       const appx = $("pkgAppendixWrap");
-    if (appx && appx.classList) {
-      if (state.artifact) appx.classList.remove("hidden");
-      else appx.classList.add("hidden");
-    }
-    const ai = res.ai || {};
+      if (appx && appx.classList) appx.classList.remove("hidden");
+      const ai = res.ai || {};
       let tail = "";
       if (useAi) {
         tail = ai.used
@@ -947,10 +948,6 @@ const state = {
           " 项与安装包不一致，已保留你填的值";
       }
       paintBetaResult(res);
-      // 解析结果留着给「开始检测」用：政策侧研判要拿包内事实做交叉核对，
-      // 并把逐项证据挂到结果行上（只作证据，不改结论）。
-      res.aiCrossChecked = Boolean(res.crossChecked && res.ai && res.ai.used);
-      state.artifact = res;
       if (res.policyError) {
         hint.textContent += " · 政策文件解析失败（" + res.policyError + "），未做政策交叉核对";
       } else if (res.crossChecked) {
@@ -989,6 +986,8 @@ const state = {
     "call-chain": "敏感调用链", autostart: "自启动/关联启动",
     endpoint: "网络端点", "macho-symbol": "Mach-O 符号",
     "miniapp-privacy": "小程序隐私配置",
+    packer: "加固/跨端架构", "sdk-gate": "SDK合规门禁",
+    feature: "业务功能提取",
   };
   const BETA_SUGGEST_CLS = {
     "倾向不符合": "bad", "需实测": "warn", "倾向符合": "ok",
@@ -1099,6 +1098,21 @@ const state = {
         (st.suspectedNonconform ? " ｜ 倾向不符合 " + st.suspectedNonconform + " 项" : "") +
         " ｜ 全部为待核实，需抓包确认";
       sum.appendChild(line2);
+    }
+    const feats = Array.isArray(res.features) ? res.features : [];
+    if (feats.length) {
+      const fLine = document.createElement("div");
+      fLine.className = "mini";
+      fLine.textContent = "识别业务功能 " + feats.length + " 项：" +
+        feats.slice(0, 8).map((x) => (x && x.name ? x.name : "") + (x && x.hasShakeSignal ? "[疑似摇一摇]" : "")).filter(Boolean).join("、") +
+        (feats.length > 8 ? " 等" : "");
+      sum.appendChild(fLine);
+    }
+    if (res.packer && res.packer.packed) {
+      const pLine = document.createElement("div");
+      pLine.className = "mini bad";
+      pLine.textContent = res.packer.warning || ("检出加固壳：" + ((res.packer.packers || []).join("、")));
+      sum.appendChild(pLine);
     }
     const appx = $("pkgAppendixWrap");
     if (appx && appx.classList) {

@@ -473,6 +473,7 @@ def parse_ipa(data: bytes, name: str = "artifact") -> Dict[str, Any]:
         "missingUsage": [],
         "frameworks": [],
         "thirdPartyFrameworks": [],
+        "bundles": [],
         "plugins": [],
         "trackingEnabled": None,
         "atsAllowsArbitraryLoads": None,
@@ -581,6 +582,19 @@ def parse_ipa(data: bytes, name: str = "artifact") -> Dict[str, Any]:
         out["frameworks"] = sorted(fw)
         out["thirdPartyFrameworks"] = sorted(x for x in fw if not _is_system(x))
 
+        # .bundle 资源包（识别 CocoaPods 静态库 SDK 的重要依据）
+        bundles = set()
+        for n in names:
+            if not n.startswith(root):
+                continue
+            rest = n[len(root):]
+            parts = rest.split("/")
+            for seg in parts:
+                if seg.endswith(".bundle") and len(seg) > len(".bundle"):
+                    bundles.add(seg)
+                    break
+        out["bundles"] = sorted(bundles)[:200]
+
         # 扩展（通知服务、小组件等）也算潜在收集点（不依赖显式 .appex/ 目录项）
         plugins = set()
         for n in names:
@@ -631,7 +645,7 @@ def parse_ipa(data: bytes, name: str = "artifact") -> Dict[str, Any]:
                 "error": "%s: %s" % (type(exc).__name__, exc),
             }
 
-        # v2.1 深度分析：Mach-O 符号表、ObjC 选择器与 __cstring 网络端点扫描
+        # v2.1/v2.2 深度分析：Mach-O 符号表、ObjC 类/选择器、合规门禁与 __cstring 网络端点扫描
         try:
             from .macho import scan_ipa_macho
             m_res = scan_ipa_macho(zf, root, executable=out.get("executable") or "")
@@ -641,6 +655,18 @@ def parse_ipa(data: bytes, name: str = "artifact") -> Dict[str, Any]:
                 out["endpoints"] = eps
         except Exception as exc:
             out["machoError"] = "%s: %s" % (type(exc).__name__, exc)
+
+        # v2.2：跨端容器识别与业务功能画像提取
+        try:
+            from . import judge as _judge_mod
+            from .features import detect_packer_and_frameworks, extract_business_features
+            detected_sdks = _judge_mod._detect_sdks(out, "ios")  # noqa: SLF001
+            out["packer"] = detect_packer_and_frameworks(out, "ios", detected_sdks=detected_sdks)
+            out["features"] = extract_business_features(out, "ios", detected_sdks=detected_sdks)
+        except Exception as exc:
+            out.setdefault("packer", {"packed": False, "packers": [], "frameworks": [], "crossPlatformApis": [], "warning": ""})
+            out.setdefault("features", [])
+            out["featuresError"] = "%s: %s" % (type(exc).__name__, exc)
 
     return out
 
