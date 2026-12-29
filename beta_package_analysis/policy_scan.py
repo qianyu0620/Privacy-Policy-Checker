@@ -263,6 +263,16 @@ def scan_zip(zf: zipfile.ZipFile, max_bytes: int = 64 * 1024 * 1024) -> Dict[str
         except ZIP_ERRORS:
             pass
         acc.flush()
+    if "resources.arsc" in names:
+        try:
+            arsc_info = zf.getinfo("resources.arsc")
+            if 0 < arsc_info.file_size <= 48 * 1024 * 1024:
+                from .pierce import parse_arsc_bytes
+                with zf.open(arsc_info) as fh:
+                    parse_arsc_bytes(fh.read(48 * 1024 * 1024 + 1), policy_acc=acc)
+                actual_scanned.append("resources.arsc")
+        except ZIP_ERRORS:
+            pass
     acc.flush()
     return finalize_policy_acc(acc, scanned=actual_scanned, skipped="")
 

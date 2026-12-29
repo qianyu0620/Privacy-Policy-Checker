@@ -145,11 +145,21 @@ def _sdk_index() -> List[tuple]:
     """
     if "sdk" not in _cache:
         rows: List[tuple] = []
-        for sdk in _load_json("sdk_fingerprints.json").get("sdks") or []:
+        sdks_list = _load_json("sdk_fingerprints.json").get("sdks") or []
+        sdks_by_id: Dict[str, Dict[str, Any]] = {}
+        max_k_segs = 1
+        for sdk in sdks_list:
+            sid = sdk.get("id")
+            if isinstance(sid, str) and sid:
+                sdks_by_id[sid] = sdk
             for pkg in sdk.get("packages") or []:
-                rows.append((pkg.lower(), sdk, "pkg"))
+                pl = pkg.lower()
+                rows.append((pl, sdk, "pkg"))
+                max_k_segs = max(max_k_segs, pl.replace("/", ".").count(".") + 1)
             for cls in sdk.get("classes") or []:
-                rows.append((cls.lower(), sdk, "pkg"))
+                cl = cls.lower()
+                rows.append((cl, sdk, "pkg"))
+                max_k_segs = max(max_k_segs, cl.replace("/", ".").count(".") + 1)
             for a in sdk.get("assets") or []:
                 rows.append((a.lower(), sdk, "asset"))
             for so in sdk.get("so") or []:
@@ -163,6 +173,8 @@ def _sdk_index() -> List[tuple]:
             for op in sdk.get("ohpmPackages") or []:
                 rows.append((op.lower(), sdk, "ohpm"))
         _cache["sdk"] = rows
+        _cache["sdk_by_id"] = sdks_by_id
+        _cache["sdk_max_pkg_segs"] = max_k_segs
     return _cache["sdk"]
 
 
@@ -532,11 +544,13 @@ def _android_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
     is_packed = bool(_as_dict(pkg.get("packer")).get("packed"))
     if not is_packed:
         risky_provs = []
-        sdk_pkgs = [
-            (str(pk).lower(), str(s.get("name") or s.get("id") or ""))
+        _sdk_index()
+        max_k_segs = _cache.get("sdk_max_pkg_segs", 8)
+        sdk_pkg_set = {
+            str(pk).lower().replace("/", ".")
             for _, s, kind in _sdk_index() if kind == "pkg" and _is_collecting_sdk(s)
             for pk in (s.get("packages") or []) if pk
-        ]
+        }
         for c in _as_list(pkg.get("components")):
             if not isinstance(c, dict) or c.get("kind") != "provider":
                 continue
@@ -545,7 +559,8 @@ def _android_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
             if "androidx.startup.initializationprovider" in clow:
                 risky_provs.append(cname)
                 continue
-            if any(_seg_match(clow, pk) for pk, _ in sdk_pkgs):
+            c_segs = _build_pkg_seg_set([clow], max_k_segs)
+            if c_segs & sdk_pkg_set:
                 risky_provs.append(cname)
         if risky_provs:
             out.append(_ev(
@@ -910,15 +925,44 @@ _VENDOR_SDK_PERM_PREFIXES = (
 )
 
 
+def _build_pkg_seg_set(pkg_names: List[str], max_k_segs: int) -> set:
+    """将包名/类名列表展开为点分段子路径集合，与 _seg_match(hay, key) 完全等价且支持 O(1) 查表。"""
+    seg_set = set()
+    limit = max(1, int(max_k_segs))
+    for raw_n in set(pkg_names):
+        if not raw_n:
+            continue
+        toks = raw_n.replace("/", ".").split(".")
+        n_toks = len(toks)
+        for a in range(n_toks):
+            acc = ""
+            for b in range(a, min(n_toks, a + limit)):
+                tb = toks[b]
+                cut = tb
+                if ":" in cut:
+                    cut = cut.split(":", 1)[0]
+                if "$" in cut:
+                    cut = cut.split("$", 1)[0]
+                acc = cut if b == a else (acc + "." + cut)
+                if acc:
+                    seg_set.add(acc)
+                if cut != tb:
+                    break
+    return seg_set
+
+
 def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
-    """按包名/类名/asset/so/framework/Manifest组件与厂商推送权限命中的 SDK。"""
+    """按包名/类名/asset/so/framework/Manifest组件/厂商推送权限与破壳线索命中的 SDK。"""
     pkg = _as_dict(pkg)
     m_facts = _facts(pkg)
     rows = _sdk_index()
+    max_k_segs = _cache.get("sdk_max_pkg_segs", 8)
+    sdks_by_id = _cache.get("sdk_by_id", {})
     found: Dict[str, Dict[str, Any]] = {}
 
     pkg_names: List[str] = []
     pkg_names += [str(p).lower() for p in _as_list(pkg.get("packages")) if isinstance(p, str)]
+    pkg_names += [str(p).lower() for p in _as_list(_as_dict(pkg.get("pierce")).get("jniPackages")) if isinstance(p, str)]
     pkg_names += [str(e).lower() for e in _as_list(pkg.get("entries")) if isinstance(e, str)]
     pkg_names += [str(fw).lower() for fw in _as_list(pkg.get("thirdPartyFrameworks")) if isinstance(fw, str)]
     for comp in _as_list(m_facts.get("components")):
@@ -937,6 +981,8 @@ def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
             if pl.startswith(_VENDOR_SDK_PERM_PREFIXES):
                 pkg_names.append(pl)
 
+    pkg_seg_set = _build_pkg_seg_set(pkg_names, max_k_segs)
+
     def _norm_asset_rel(s: str) -> str:
         rel = s.replace("\\", "/").strip("/").lower()
         return rel[len("assets/"):] if rel.startswith("assets/") else rel
@@ -947,7 +993,9 @@ def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
     for fobj in _as_list(pkg.get("files")):
         fn = str(fobj.get("name") if isinstance(fobj, dict) else (fobj if isinstance(fobj, str) else "")).strip()
         if fn:
-            pkg_names.append(fn.lower())
+            fn_low = fn.lower()
+            pkg_names.append(fn_low)
+            pkg_seg_set.update(_build_pkg_seg_set([fn_low], max_k_segs))
             asset_rels.append(_norm_asset_rel(fn))
             asset_names.append(fn.rsplit("/", 1)[-1].lower())
     so_names = [str(s).rsplit("/", 1)[-1].lower() for s in _as_list(pkg.get("nativeLibs")) if isinstance(s, str)]
@@ -955,14 +1003,15 @@ def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
         al = a.lower()
         if al.endswith(".so"):
             so_names.append(al.rsplit("/", 1)[-1])
-    fw_stems = []
+    so_name_set = set(so_names)
+    fw_stems = set()
     for f in _as_list(pkg.get("thirdPartyFrameworks")):
         if not isinstance(f, str) or not f:
             continue
         stem = f.replace("\\", "/").rsplit("/", 1)[-1].lower()
         if stem.endswith(".framework"):
             stem = stem[:-len(".framework")]
-        fw_stems.append(stem)
+        fw_stems.add(stem)
     for lfw in _as_list(_as_dict(pkg.get("macho")).get("linkedFrameworks")):
         if not isinstance(lfw, str) or not lfw:
             continue
@@ -970,7 +1019,7 @@ def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
         for seg in parts:
             sl = seg.lower()
             if sl.endswith(".framework") and len(sl) > len(".framework"):
-                fw_stems.append(sl[:-len(".framework")])
+                fw_stems.add(sl[:-len(".framework")])
     objc_classes = {
         str(c).lower() for c in _as_list(_as_dict(pkg.get("macho")).get("objcClasses"))
         if isinstance(c, str) and c
@@ -990,12 +1039,18 @@ def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
         "miniapp" if (platform == "harmony" and str(pkg.get("format") or "").lower() == "wxapkg") else platform
     )
     for key, sdk, kind in rows:
+        sid = sdk.get("id") or key
+        if sid in found:
+            continue
         plats = sdk.get("platforms") or []
         if plats and eff_plat not in plats:
             continue
         hit = False
         if kind == "pkg":
-            hit = any(_seg_match(n, key) for n in pkg_names)
+            if ":" not in key and "$" not in key:
+                hit = key.replace("/", ".") in pkg_seg_set
+            else:
+                hit = any(_seg_match(n, key) for n in pkg_names)
         elif kind == "asset":
             if "/" in key:
                 k_rel = _norm_asset_rel(key)
@@ -1004,17 +1059,32 @@ def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
                 hit = any(n == key or n.startswith(key) for n in asset_names)
         elif kind == "fw":
             k_fw = key[:-len(".framework")] if key.endswith(".framework") else key
-            hit = any(stem == k_fw for stem in fw_stems)
+            hit = k_fw in fw_stems
         elif kind == "objc":
-            hit = (key in objc_classes)
+            hit = key in objc_classes
         elif kind == "bundle":
-            hit = (key in bundle_names)
+            hit = key in bundle_names
         elif kind == "ohpm":
-            hit = (key in ohpm_names)
+            hit = key in ohpm_names
         else:  # so
-            hit = any(_so_match(n, key) for n in so_names)
+            if "*" not in key and key in so_name_set:
+                hit = True
+            else:
+                hit = any(_so_match(n, key) for n in so_names)
         if hit:
-            found[sdk.get("id") or key] = sdk
+            found[sid] = sdk
+
+    # 合并静态破壳通道（resources.arsc 资源键前缀 + AndroidManifest <meta-data>）直接还原的 SDK
+    for psid in _as_list(_as_dict(pkg.get("pierce")).get("sdkIds")):
+        if not isinstance(psid, str) or not psid or psid in found:
+            continue
+        sdk = sdks_by_id.get(psid)
+        if not sdk:
+            continue
+        plats = sdk.get("platforms") or []
+        if plats and eff_plat not in plats:
+            continue
+        found[psid] = sdk
     return list(found.values())
 
 

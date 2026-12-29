@@ -1640,6 +1640,186 @@
         "5.8.7.1"
       ],
       "note": ""
+    },
+    {
+      "permission": "miui.permission.READ_STEPS",
+      "label": "小米运动步数读取",
+      "group": "NONE",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "运动步数与健康传感器数据"
+      ],
+      "personalInfoCategory": "传感器",
+      "ruleNos": [
+        "5.7.10.1"
+      ],
+      "note": "MIUI/HyperOS 厂商计步权限"
+    },
+    {
+      "permission": "com.huawei.health.permission.BASE_STEP_SERVICE",
+      "label": "华为运动健康计步服务",
+      "group": "NONE",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "运动步数与健康传感器数据"
+      ],
+      "personalInfoCategory": "传感器",
+      "ruleNos": [
+        "5.7.10.1"
+      ],
+      "note": "华为运动健康厂商计步权限"
+    },
+    {
+      "permission": "com.hihonor.health.permission.BASE_STEP_SERVICE",
+      "label": "荣耀运动健康计步服务",
+      "group": "NONE",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "运动步数与健康传感器数据"
+      ],
+      "personalInfoCategory": "传感器",
+      "ruleNos": [
+        "5.7.10.1"
+      ],
+      "note": "荣耀运动健康厂商计步权限"
+    },
+    {
+      "permission": "com.vivo.healthservice.permission.DATA_ACCESS",
+      "label": "vivo 运动健康数据访问",
+      "group": "NONE",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "运动步数与健康传感器数据"
+      ],
+      "personalInfoCategory": "传感器",
+      "ruleNos": [
+        "5.7.10.1"
+      ],
+      "note": "vivo 运动健康数据权限"
+    },
+    {
+      "permission": "android.permission.READ_PROFILE",
+      "label": "读取本机个人资料卡片",
+      "group": "CONTACTS",
+      "dangerous": true,
+      "special": false,
+      "infoTypes": [
+        "本机机主姓名、电话与邮箱资料"
+      ],
+      "personalInfoCategory": "通讯录",
+      "ruleNos": [
+        "5.7.6.1"
+      ],
+      "note": "高版本 Android 已废弃，旧版目标 SDK 仍可能触发读取"
+    },
+    {
+      "permission": "android.permission.READ_BASIC_PHONE_STATE",
+      "label": "读取基础电话状态",
+      "group": "PHONE",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "蜂窝网络类型与基础电话状态"
+      ],
+      "personalInfoCategory": "设备信息",
+      "ruleNos": [
+        "5.7.3.1"
+      ],
+      "note": "Android 13+ 引入的细粒度网络/电话状态权限"
+    },
+    {
+      "permission": "android.permission.CAPTURE_AUDIO_OUTPUT",
+      "label": "捕获音频输出",
+      "group": "NONE",
+      "dangerous": false,
+      "special": true,
+      "infoTypes": [
+        "系统音频输出流"
+      ],
+      "personalInfoCategory": "录音",
+      "ruleNos": [
+        "5.7.9.1"
+      ],
+      "note": "系统/特权级音频捕获权限"
+    },
+    {
+      "permission": "android.permission.READ_SYNC_SETTINGS",
+      "label": "读取账号同步设置",
+      "group": "NONE",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "系统账号同步开关状态"
+      ],
+      "personalInfoCategory": "设备信息",
+      "ruleNos": [
+        "5.7.3.1"
+      ],
+      "note": "可用于判断设备账号同步状态"
+    },
+    {
+      "permission": "android.permission.WRITE_SYNC_SETTINGS",
+      "label": "修改账号同步设置",
+      "group": "NONE",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "系统账号同步开关状态"
+      ],
+      "personalInfoCategory": "设备信息",
+      "ruleNos": [
+        "5.7.3.1"
+      ],
+      "note": "常与账号保活或同步机制关联"
+    },
+    {
+      "permission": "android.permission.USE_CREDENTIALS",
+      "label": "使用设备账号凭据",
+      "group": "NONE",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "设备已登录账号认证凭据"
+      ],
+      "personalInfoCategory": "设备信息",
+      "ruleNos": [
+        "5.7.3.1"
+      ],
+      "note": "旧版 AccountManager 凭据权限"
+    },
+    {
+      "permission": "com.vivo.identifier.permission.OAID_STATE_DIALOG",
+      "label": "vivo OAID 状态与弹窗访问",
+      "group": "NONE",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "OAID 匿名设备标识符访问状态"
+      ],
+      "personalInfoCategory": "设备信息",
+      "ruleNos": [
+        "5.8.7.1"
+      ],
+      "note": "vivo 厂商 OAID 权限"
+    },
+    {
+      "permission": "freemme.permission.msa.SECURITY_ACCESS",
+      "label": "卓易/Freeme OS MSA OAID 访问",
+      "group": "NONE",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "OAID 匿名设备标识符"
+      ],
+      "personalInfoCategory": "设备信息",
+      "ruleNos": [
+        "5.8.7.1"
+      ],
+      "note": "MSA OAID 厂商安全通道权限"
     }
   ]
 }

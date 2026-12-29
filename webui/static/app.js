@@ -785,7 +785,7 @@ const state = {
    * 开关状态存在服务端磁盘上（两个宿主共享），所以这里每次都是现读现写，
    * 不在前端做缓存——否则面板切了、别处看到旧值。
    */
-  const BETA_MAX = 200 * 1024 * 1024;
+  const BETA_MAX = 600 * 1024 * 1024;
 
   function paintBeta(state) {
     const badge = $("betaBadge");
@@ -848,7 +848,7 @@ const state = {
     if (!file) { hint.className = "mini bad"; hint.textContent = "请先选择 .apk / .ipa / .wxapkg 文件"; return; }
     if (file.size > BETA_MAX) {
       hint.className = "mini bad";
-      hint.textContent = "文件超过 200MiB 上限，已拒绝解析";
+      hint.textContent = "文件超过 600MiB 上限，已拒绝解析";
       return;
     }
     const runToken = {};

@@ -29,13 +29,21 @@ _PACKER_SIGNS: List[Tuple[str, Tuple[str, ...], Tuple[str, ...], Tuple[str, ...]
     ("网易易盾加固", ("com.netease.nis.wrapper",), ("libnesec.so",), (), ()),
     ("阿里聚安全", ("com.ali.mobisecenhance",), ("libmobisec.so", "libzumain.so"), (), ()),
     ("顶象加固", ("com.dx.mobile",), ("libdxbase.so",), (), ()),
+    ("DEX-VMP 虚拟化壳", (), ("libdexvmp.so", "libnmvmp.so"), (), ()),
+    ("娜迦加固", ("com.nagain",), ("libddog.so", "libfdog.so"), (), ()),
+    ("通付盾加固", ("com.payegis",), ("libegis.so", "libNSaferOnly.so", "libegisboot.so"), (), ()),
+    ("几维安全加固", ("com.kiwisec",), ("libkwscmm.so", "libkwslinker.so"), (), ()),
+    ("深思数盾 Virbox", (), ("libvirbox32.so", "libvirbox64.so"), (), ()),
+    ("海云安加固", (), ("libitsec.so",), (), ()),
+    ("网秦安全加固", (), ("libnqshield.so",), (), ()),
 ]
 
 # 跨端容器特征：(显示名称, package/entry 关键字, .so 特征, asset 特征, framework/sdk_id)
 _FRAMEWORK_SIGNS: List[Tuple[str, Tuple[str, ...], Tuple[str, ...], Tuple[str, ...], Tuple[str, ...]]] = [
     ("Flutter", ("io.flutter",), ("libflutter.so", "libapp.so"), ("flutter_assets",), ("Flutter", "io.flutter")),
     ("React Native", ("com.facebook.react", "com.facebook.hermes"), ("libreactnativejni.so", "libhermes.so"), ("index.android.bundle",), ("React", "hermes", "com.facebook.react")),
-    ("DCloud uni-app / 5+", ("io.dcloud",), ("libweexcore.so",), ("dcloud_control.xml", "dcloud_properties.xml"), ("DCUniMP", "io.dcloud")),
+    ("DCloud uni-app / 5+", ("io.dcloud",), (), ("dcloud_control.xml", "dcloud_properties.xml"), ("DCUniMP", "io.dcloud")),
+    ("Apache Weex", ("com.taobao.weex", "org.apache.weex"), ("libweexcore.so",), (), ("com.taobao.weex",)),
     ("Apache Cordova", ("org.apache.cordova",), (), ("www/cordova.js",), ("Cordova", "org.apache.cordova")),
     ("Capacitor", ("com.getcapacitor",), (), ("capacitor.config.json",), ("Capacitor", "com.getcapacitor")),
     ("腾讯 X5 WebView", ("com.tencent.smtt",), ("libmttwebview.so",), (), ("com.tencent.smtt",)),
@@ -142,7 +150,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
     {
         "id": "analytics_crash",
         "name": "统计埋点、归因与崩溃监控",
-        "sdkIds": ("com.umeng", "com.tencent.mta", "com.tencent.beacon", "com.baidu.mobstat", "com.growingio", "com.sensorsdata", "cn.thinkingdata", "com.analysys", "com.tendcloud", "com.reyun", "volc.applog", "com.tencent.bugly", "com.umeng.crash", "com.pgyer", "com.bugtags", "com.kscrash", "com.aladdin.miniapp", "com.sensorsdata.miniapp", "com.umeng.miniapp", "com.bonree.sdk", "com.uc.crashsdk"),
+        "sdkIds": ("com.umeng", "com.tencent.mta", "com.tencent.beacon", "com.baidu.mobstat", "com.growingio", "com.sensorsdata", "cn.thinkingdata", "com.analysys", "com.tendcloud", "com.reyun", "volc.applog", "com.tencent.bugly", "com.umeng.crash", "com.pgyer", "com.bugtags", "com.kscrash", "com.aladdin.miniapp", "com.sensorsdata.miniapp", "com.umeng.miniapp", "com.bonree.sdk", "com.uc.crashsdk", "com.alibaba.analytics", "com.networkbench"),
         "sdkCats": ("统计分析", "崩溃监控"),
         "perms": (),
         "apis": ("UMConfigure", "SensorsDataAPI", "SensorsAnalyticsSDK", "AppLog", "UserAction", "CrashReport", "wx.uma", "sensors_analytics_flutter_plugin"),
@@ -155,7 +163,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
     {
         "id": "device_id_antifraud",
         "name": "设备标识（OAID/指纹）与反欺诈风控",
-        "sdkIds": ("com.bun.miitmdid", "com.gzuliyujiang.oaid", "com.alibaba.utdid", "com.tongdun", "com.geetest", "com.ishumei", "com.dingxiang", "com.tencent.captcha", "com.netease.nis", "com.shuzilm", "com.zx.sdk", "com.alibaba.wireless.security", "com.bangcle.everisk", "com.tencent.turingcam"),
+        "sdkIds": ("com.bun.miitmdid", "com.gzuliyujiang.oaid", "com.alibaba.utdid", "com.tongdun", "com.geetest", "com.ishumei", "com.dingxiang", "com.tencent.captcha", "com.netease.nis", "com.shuzilm", "com.zx.sdk", "com.alibaba.wireless.security", "com.bangcle.everisk", "com.tencent.turingcam", "com.tencent.qimei"),
         "sdkCats": ("风控安全",),
         "perms": ("READ_PHONE_STATE", "APP_TRACKING_CONSENT"),
         "apis": ("getDeviceId", "getImei", "getMeid", "getSubscriberId", "getMacAddress", "getSerial", "getOAID", "ANDROID_ID", "MdidSdkHelper", "AdvertisingIdClient", "IdentifierManager", "UTDevice", "SmAntiFraud", "FMAgent", "FMDeviceManager", "DXRisk", "MediaDrm", "SystemProperties", "ZXManager", "/sys/class/net/wlan0/address", "identifierForVendor", "advertisingIdentifier", "ASIdentifierManager", "SecItemCopyMatching", "plus.device", "dev.fluttercommunity.plus/device_info", "@ohos.identifier.oaid", "deviceInfo.ODID"),
@@ -246,7 +254,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
     {
         "id": "cross_platform_hotfix",
         "name": "跨端容器与动态热更新",
-        "sdkIds": ("com.taobao.sophix", "com.tencent.tinker", "com.meituan.robust", "io.dcloud", "io.flutter", "com.facebook.react", "org.apache.cordova", "com.getcapacitor", "com.tencent.smtt", "com.uc.webview", "org.xwalk", "com.pichillilorenzo.flutter_inappwebview", "com.just.agentweb"),
+        "sdkIds": ("com.taobao.sophix", "com.tencent.tinker", "com.meituan.robust", "io.dcloud", "io.flutter", "com.facebook.react", "org.apache.cordova", "com.getcapacitor", "com.tencent.smtt", "com.uc.webview", "org.xwalk", "com.pichillilorenzo.flutter_inappwebview", "com.just.agentweb", "com.taobao.weex", "com.taobao.windvane", "com.tencent.xweb"),
         "sdkCats": ("热更新", "WebView内核"),
         "perms": ("REQUEST_INSTALL_PACKAGES",),
         "apis": ("DexClassLoader", "InMemoryDexClassLoader", "addJavascriptInterface", "dlopen", "WKUserContentController", "addUserScript"),
@@ -492,7 +500,11 @@ def extract_business_features(pkg: Dict[str, Any], platform: str = "android",
             "crossCheck": bool(fdef["crossCheck"]),
         }
         if fdef["id"] == "ads_shake":
-            has_sensor = bool(api_tokens & _SHAKE_SENSOR_TOKENS) or ("NSMotionUsageDescription" in hit_usage)
+            has_sensor = (
+                bool(api_tokens & _SHAKE_SENSOR_TOKENS)
+                or ("NSMotionUsageDescription" in hit_usage)
+                or bool(_as_dict(pkg.get("pierce")).get("arscShakeHints"))
+            )
             item["hasShakeSignal"] = bool(has_ad_signal and has_sensor)
         parts = []
         if hit_sdks:

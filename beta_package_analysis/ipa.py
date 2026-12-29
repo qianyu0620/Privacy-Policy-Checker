@@ -453,10 +453,10 @@ def _human_size(n: int) -> str:
     return "%.1fGB" % val
 
 
-def parse_ipa(data: bytes, name: str = "artifact") -> Dict[str, Any]:
+def parse_ipa_zf(zf: zipfile.ZipFile, total_size: int, name: str = "artifact") -> Dict[str, Any]:
     out: Dict[str, Any] = {
         "format": "ipa",
-        "size": len(data),
+        "size": total_size,
         "name": name,
         "bundleId": "",
         "versionName": "",
@@ -464,7 +464,7 @@ def parse_ipa(data: bytes, name: str = "artifact") -> Dict[str, Any]:
         # 报告 2.1 表 iOS 那格写「3.2.0（10）」：短版本 + 全角括号包构建号
         "versionFull": "",
         # 报告 2.1 表要的三格，Android 侧同名字段在 api.py 里也有
-        "appSize": _human_size(len(data)),
+        "appSize": _human_size(total_size),
         "signature": None,
         "minOS": "",
         "executable": "",
@@ -485,14 +485,46 @@ def parse_ipa(data: bytes, name: str = "artifact") -> Dict[str, Any]:
         "trackingDomains": [],
         "error": "",
     }
+    return _parse_ipa_zf_dict(out, zf)
+
+
+def parse_ipa(data: bytes, name: str = "artifact") -> Dict[str, Any]:
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
             zf = zipfile.ZipFile(io.BytesIO(data))
     except ZIP_ERRORS as exc:
-        out["error"] = "not a valid zip: %s" % exc
-        return out
+        return {
+            "format": "ipa",
+            "size": len(data),
+            "name": name,
+            "bundleId": "",
+            "versionName": "",
+            "versionCode": "",
+            "versionFull": "",
+            "appSize": _human_size(len(data)),
+            "signature": None,
+            "minOS": "",
+            "executable": "",
+            "entries": [],
+            "usage": [],
+            "missingUsage": [],
+            "frameworks": [],
+            "thirdPartyFrameworks": [],
+            "bundles": [],
+            "plugins": [],
+            "trackingEnabled": None,
+            "atsAllowsArbitraryLoads": None,
+            "privacyManifests": [],
+            "privacyManifestMissing": False,
+            "requiredReasonAPIs": [],
+            "privacyCollected": [],
+            "trackingDomains": [],
+            "error": "not a valid zip: %s" % exc,
+        }
+    return parse_ipa_zf(zf, len(data), name)
 
+def _parse_ipa_zf_dict(out: Dict[str, Any], zf: zipfile.ZipFile) -> Dict[str, Any]:
     with zf:
         infos = zf.infolist()
         try:
@@ -789,4 +821,4 @@ def parse_ipa_file(path) -> Dict[str, Any]:
     return parse_ipa(p.read_bytes(), p.name)
 
 
-__all__ = ["parse_ipa", "parse_ipa_file", "USAGE_KEYS"]
+__all__ = ["parse_ipa", "parse_ipa_zf", "parse_ipa_file", "USAGE_KEYS"]

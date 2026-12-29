@@ -114,7 +114,7 @@ const BODY_LIMIT = 64 * 1024 * 1024; // 政策 docx 转 base64 后可能上 M，
 // 而超限后掐断 socket，浏览器只能看到 "Failed to fetch"，用户完全不知道原因。
 // /artifact/parse-stream 让浏览器直接发原始字节，Node 只做管道转发，
 // 内存占用与包大小无关，也不落盘（安装包可能含未公开的业务包名）。
-const ARTIFACT_MAX_BYTES = 200 * 1024 * 1024; // 原文件上限，与前端 BETA_MAX 一致
+const ARTIFACT_MAX_BYTES = 600 * 1024 * 1024; // 原文件上限，与前端 BETA_MAX 一致
 const ARTIFACT_JSON_LIMIT = 300 * 1024 * 1024; // 旧版 JSON+base64 通路上限，与本地 Web 版对齐
 const ARTIFACT_OPTIONS_MAX = 8 * 1024 * 1024; // 流式通路里选项 JSON 的上限
 
@@ -873,7 +873,7 @@ function readFramedPrefix(req, maxOptionsBytes, declared = 0) {
 const BETA_STREAM_SCRIPT = `import json,os,struct,sys
 sys.path.insert(0, os.getcwd())
 from scripts.privacy_cli import cmd_artifact_parse, _emit_stderr_progress
-MAX_RAW=200*1024*1024
+MAX_RAW=600*1024*1024
 buf=sys.stdin.buffer
 head=buf.read(4)
 if len(head)<4:
@@ -894,7 +894,7 @@ sp=bool(req.pop('_streamProgress', False)) or os.environ.get('PRIVACY_STREAM_PRO
 req={k:v for k,v in req.items() if k not in ('projectRoot','python','outDir')}
 raw=buf.read(MAX_RAW+1)
 if len(raw)>MAX_RAW:
-  print(json.dumps({'ok':False,'code':'too-large','error':'安装包超过 200MB 上限，已拒绝解析'},ensure_ascii=False)); sys.exit(0)
+  print(json.dumps({'ok':False,'code':'too-large','error':'安装包超过 600MB 上限，已拒绝解析'},ensure_ascii=False)); sys.exit(0)
 try:
   print(json.dumps(cmd_artifact_parse(req,raw=raw,progress_cb=_emit_stderr_progress if sp else None),ensure_ascii=False))
 except Exception as e:

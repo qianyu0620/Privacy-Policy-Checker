@@ -60,7 +60,7 @@ MAX_BODY = 64 * 1024 * 1024
 # 留到 300MB，超过仍拒（不静默截断）。
 ARTIFACT_MAX_BODY = 300 * 1024 * 1024
 # 流式通路（/api/artifact/parse-stream）按原文件字节计上限，不 base64，与前端 BETA_MAX 一致。
-ARTIFACT_MAX_BYTES = 200 * 1024 * 1024
+ARTIFACT_MAX_BYTES = 600 * 1024 * 1024
 ARTIFACT_OPTIONS_MAX = 8 * 1024 * 1024
 ALLOWED_UPLOAD_EXT = (".docx", ".pdf", ".txt", ".md")
 

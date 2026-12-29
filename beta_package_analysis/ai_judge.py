@@ -327,6 +327,19 @@ def _facts_block(pkg: Dict[str, Any], platform: str) -> str:
             pparts.append("跨端敏感通道:" + "、".join(str(x) for x in _as_list(packer.get("crossPlatformApis"))[:6]))
         if pparts:
             lines.append("架构与加固：" + "；".join(pparts))
+    pierce = _as_dict(pkg.get("pierce"))
+    if pierce:
+        p_info = []
+        if pierce.get("realApplication"):
+            p_info.append("还原原始Application:%s" % pierce["realApplication"])
+        if _as_list(pierce.get("sdkIds")):
+            p_info.append("破壳还原SDK:%s" % "、".join(str(x) for x in _as_list(pierce["sdkIds"])[:8]))
+        if _as_list(pierce.get("hiddenDex")):
+            p_info.append("伪装/嵌套DEX:%d个" % len(_as_list(pierce["hiddenDex"])))
+        if int(pierce.get("nativeDomainsCount") or 0) > 0:
+            p_info.append("原生SO域名:%d个" % int(pierce["nativeDomainsCount"]))
+        if p_info:
+            lines.append("静态破壳线索：" + "；".join(p_info))
     feats = [f for f in _as_list(pkg.get("features")) if isinstance(f, dict)]
     if feats:
         lines.append("提取的业务功能画像 %d 项：" % len(feats))

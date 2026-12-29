@@ -502,11 +502,16 @@ def scan_chunks(chunks: Iterable[bytes]) -> List[Dict[str, object]]:
 _DEX_SUFFIX = (".dex",)
 
 
-def scan_zip(zf: zipfile.ZipFile, max_bytes: int = 80 * 1024 * 1024) -> Dict[str, object]:
+def scan_zip(zf: zipfile.ZipFile, max_bytes: int = 128 * 1024 * 1024) -> Dict[str, object]:
     """扫 APK 内所有 dex 的 API 引用痕迹。"""
+    from .dex import dex_sort_key
+
     try:
-        infos = [i for i in zf.infolist()
-                 if safe_name(i.filename) and i.filename.lower().endswith(_DEX_SUFFIX)]
+        infos = sorted(
+            (i for i in zf.infolist()
+             if safe_name(i.filename) and i.filename.lower().endswith(_DEX_SUFFIX)),
+            key=lambda i: dex_sort_key(i.filename),
+        )
     except ZIP_ERRORS as exc:
         return {"hits": [], "scanned": [], "error": str(exc)[:120]}
 

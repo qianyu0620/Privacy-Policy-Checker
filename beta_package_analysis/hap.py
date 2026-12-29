@@ -205,13 +205,13 @@ def _scan_hap_bytecode(zf: zipfile.ZipFile, infos: List[zipfile.ZipInfo]) -> Tup
     return api_refs, ohpm_pkgs, eps
 
 
-def parse_hap(data: bytes, name: str = "app.hap") -> Dict[str, Any]:
-    """解析 HarmonyOS NEXT `.hap` / `.hsp` 安装包。"""
+def parse_hap_zf(zf: zipfile.ZipFile, total_size: int, name: str = "app.hap") -> Dict[str, Any]:
+    """从已打开的 ZipFile 解析 HarmonyOS NEXT `.hap` / `.hsp` 安装包。"""
     out: Dict[str, Any] = {
         "format": "hap",
         "name": name,
-        "size": len(data),
-        "appSize": _human_size(len(data)),
+        "size": total_size,
+        "appSize": _human_size(total_size),
         "bundleId": "",
         "versionName": "",
         "versionCode": "",
@@ -228,14 +228,6 @@ def parse_hap(data: bytes, name: str = "app.hap") -> Dict[str, Any]:
         "endpoints": {"urls": [], "httpsUrls": [], "httpUrls": [], "domains": []},
         "error": "",
     }
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            zf = zipfile.ZipFile(io.BytesIO(data))
-    except ZIP_ERRORS as exc:
-        out["error"] = "not a valid zip: %s" % exc
-        return out
-
     with zf:
         infos = zf.infolist()
         try:
@@ -360,4 +352,35 @@ def parse_hap(data: bytes, name: str = "app.hap") -> Dict[str, Any]:
     return out
 
 
-__all__ = ["looks_like_hap", "parse_hap", "HARMONY_PERMISSIONS", "HARMONY_MARKERS"]
+def parse_hap(data: bytes, name: str = "app.hap") -> Dict[str, Any]:
+    """解析 HarmonyOS NEXT `.hap` / `.hsp` 安装包。"""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            zf = zipfile.ZipFile(io.BytesIO(data))
+    except ZIP_ERRORS as exc:
+        return {
+            "format": "hap",
+            "name": name,
+            "size": len(data),
+            "appSize": _human_size(len(data)),
+            "bundleId": "",
+            "versionName": "",
+            "versionCode": "",
+            "vendor": "",
+            "moduleName": "",
+            "moduleType": "",
+            "entries": [],
+            "harmonyPermissions": [],
+            "permissions": [],
+            "missingPermissionReasons": [],
+            "components": [],
+            "ohpmPackages": [],
+            "apiRefs": {"hits": [], "scanned": [], "error": ""},
+            "endpoints": {"urls": [], "httpsUrls": [], "httpUrls": [], "domains": []},
+            "error": "not a valid zip: %s" % exc,
+        }
+    return parse_hap_zf(zf, len(data), name)
+
+
+__all__ = ["looks_like_hap", "parse_hap", "parse_hap_zf", "HARMONY_PERMISSIONS", "HARMONY_MARKERS"]

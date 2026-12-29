@@ -720,7 +720,7 @@ const opts = Buffer.from(JSON.stringify({ name: "big.apk" }), "utf8");
 const head = Buffer.alloc(4);
 head.writeUInt32BE(opts.length, 0);
 const prefix = Buffer.concat([head, opts]);
-const declared = prefix.length + 201 * 1024 * 1024;
+const declared = prefix.length + 601 * 1024 * 1024;
 
 const req = Readable.from([prefix]);
 req.method = "POST";

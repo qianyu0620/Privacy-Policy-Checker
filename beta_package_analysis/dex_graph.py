@@ -147,6 +147,8 @@ _SENSITIVE_METHODS: List[Tuple[str, str, str, str, List[str], str]] = [
     ("com.g.gysdk.GYManager", "eAccountLogin", "个验一键登录", "手机号与运营商网络信息", ["5.7.3.1", "5.1.3.1"], "需实测"),
     ("com.chuanglan.shanyan_sdk.OneKeyLoginManager", "openLoginAuth", "创蓝闪验一键登录", "手机号与运营商网络信息", ["5.7.3.1", "5.1.3.1"], "需实测"),
     ("com.mob.secverify.SecVerify", "verify", "Mob 秒验一键登录", "手机号与运营商网络信息", ["5.7.3.1", "5.1.3.1"], "需实测"),
+    ("cn.fly.verify.FlyVerify", "verify", "Mob 秒验一键登录（cn.fly）", "手机号与运营商网络信息", ["5.7.3.1", "5.1.3.1"], "需实测"),
+    ("cn.fly.verify.SecVerify", "verify", "Mob 秒验一键登录（cn.fly）", "手机号与运营商网络信息", ["5.7.3.1", "5.1.3.1"], "需实测"),
     # --- 微信/支付宝/人脸实人核身 ---
     ("com.tencent.mm.opensdk.openapi.IWXAPI", "sendReq", "微信开放平台调起", "登录/分享/支付", ["5.1.3.3", "5.5.3.1"], "需实测"),
     ("com.tencent.mm.opensdk.openapi.IWXAPI", "isWXAppInstalled", "探测微信是否安装", "应用安装状态探测", ["5.7.2.1"], "需实测"),
@@ -247,8 +249,16 @@ _SDK_GATES_ANDROID: List[Tuple[str, str, Set[Tuple[str, str]], List[Tuple[str, L
     ),
     (
         "com.mob", "MobTech（ShareSDK / 秒验）",
-        {("com.mob.secverify.SecVerify", "verify"), ("cn.sharesdk.framework.ShareSDK", "initSDK")},
-        [("MobSDK.submitPolicyGrantResult", [("com.mob.MobSDK", "submitPolicyGrantResult")])],
+        {
+            ("com.mob.secverify.SecVerify", "verify"),
+            ("cn.fly.verify.FlyVerify", "verify"),
+            ("cn.fly.verify.SecVerify", "verify"),
+            ("cn.sharesdk.framework.ShareSDK", "initSDK"),
+        },
+        [("MobSDK.submitPolicyGrantResult", [
+            ("com.mob.MobSDK", "submitPolicyGrantResult"),
+            ("cn.fly.MobSDK", "submitPolicyGrantResult"),
+        ])],
         ["5.2.1.7", "5.5.2.3"], "倾向不符合",
     ),
     (
@@ -371,6 +381,33 @@ _MAX_CODE_UNITS_PER_DEX = 6_000_000
 _MAX_CALL_CHAINS = 80
 _MAX_SCHEDULING = 40
 _MAX_STRING_SCAN = 200_000
+
+_RAW_GATE_SIGNATURES: List[Tuple[str, bytes, bytes]] = []
+for _sid, _sname, _trigs, _req_groups, _rules, _sug in _SDK_GATES_ANDROID:
+    for _req_label, _alts in _req_groups:
+        _tag = f"{_sid}:{_req_label}"
+        for _ac, _am in _alts:
+            if _am == "<subclass>":
+                continue
+            _pkg_pfx = _ac.rsplit(".", 2)[0]
+            _RAW_GATE_SIGNATURES.append((
+                _tag,
+                b"L" + _pkg_pfx.replace(".", "/").encode("ascii"),
+                _am.encode("ascii"),
+            ))
+
+
+def scan_raw_dex_gate_methods(data: bytes) -> List[str]:
+    """在字节码预算截断或超大 DEX 分包场景下，直接从原始 DEX 字节流探测合规前置方法签名。"""
+    if not data:
+        return []
+    hits: Set[str] = set()
+    for tag, cls_b, m_b in _RAW_GATE_SIGNATURES:
+        if tag in hits:
+            continue
+        if cls_b in data and m_b in data:
+            hits.add(tag)
+    return sorted(hits)
 
 _SDK_PREFIX_CACHE: Optional[List[Tuple[str, str]]] = None
 
@@ -874,11 +911,14 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
         )
 
     # 记录本 dex 命中的合规前置方法/控制器子类，供 multi-dex 合并核查避免跨 dex 误报
-    gate_methods_seen: List[str] = []
+    gate_methods_seen_set: Set[str] = set()
     for _sid, _sname, _trigs, req_groups, _rules, _sug in _SDK_GATES_ANDROID:
         for req_label, alts in req_groups:
             if any(_gate_alt_matched(ac, am) for ac, am in alts):
-                gate_methods_seen.append(f"{_sid}:{req_label}")
+                gate_methods_seen_set.add(f"{_sid}:{req_label}")
+    if truncated:
+        gate_methods_seen_set.update(scan_raw_dex_gate_methods(data))
+    gate_methods_seen: List[str] = sorted(gate_methods_seen_set)
 
     # 5) 国内 SDK 合规前置门禁检查（定位隐私接口、友盟 preInit、极光/Mob/穿山甲/优量汇/快手/百度统计）
     sdk_gates: List[Dict[str, Any]] = []
@@ -887,12 +927,19 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
             continue
         present = []
         missing = []
-        for req_label, alts in req_groups:
-            if any(_gate_alt_matched(ac, am) for ac, am in alts):
+        for req_label, _alts in req_groups:
+            if f"{sdk_id}:{req_label}" in gate_methods_seen_set:
                 present.append(req_label)
             else:
                 missing.append(req_label)
         status = "missing" if missing else "present"
+        eff_sug = ("需实测" if (status == "missing" and truncated) else (miss_sug if status == "missing" else "需实测"))
+        detail = (
+            f"调用了 {sdk_name} 核心接口，但未检出合规前置/控制接口：{'、'.join(missing)}"
+            + ("（注：超大规模多 DEX 触发扫描预算上限，未完整遍历的分包可能包含前置调用，需动态核实）" if truncated else "")
+            if missing else
+            f"调用了 {sdk_name} 并检出合规前置/控制接口：{'、'.join(present)}（需动态核实调用时机先于初始化）"
+        )
         sdk_gates.append({
             "sdkId": sdk_id,
             "sdkName": sdk_name,
@@ -900,13 +947,9 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
             "present": present,
             "missing": missing,
             "status": status,
-            "suggested": miss_sug if status == "missing" else "需实测",
+            "suggested": eff_sug,
             "rules": list(rules),
-            "detail": (
-                f"调用了 {sdk_name} 核心接口，但未检出合规前置/控制接口：{'、'.join(missing)}"
-                if missing else
-                f"调用了 {sdk_name} 并检出合规前置/控制接口：{'、'.join(present)}（需动态核实调用时机先于初始化）"
-            ),
+            "detail": detail,
         })
 
     # 6) Application.onCreate 与 ContentProvider.onCreate 启动期敏感初始化风险
@@ -961,14 +1004,14 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
     }
 
 
-def merge_dex_graph_results(results: List[Tuple[str, Dict[str, Any]]], *, truncated: bool = False) -> Dict[str, Any]:
+def merge_dex_graph_results(results: List[Tuple[str, Dict[str, Any]]], *, truncated: bool = False, extra_gate_methods: Optional[Set[str]] = None) -> Dict[str, Any]:
     """合并多个 DEX 的 analyze_dex_bytes 结果，并执行跨 DEX 门禁收敛。"""
     all_chains: List[Dict[str, Any]] = []
     seen_chains: Set[str] = set()
     all_sched: List[Dict[str, str]] = []
     seen_sched: Set[Tuple[str, str]] = set()
     all_gates: Dict[str, Dict[str, Any]] = {}
-    all_gate_methods: Set[str] = set()
+    all_gate_methods: Set[str] = set(extra_gate_methods or ())
     all_early: List[Dict[str, Any]] = []
     seen_early: Set[str] = set()
     all_flutter: Set[str] = set()
@@ -1023,9 +1066,10 @@ def merge_dex_graph_results(results: List[Tuple[str, Dict[str, Any]]], *, trunca
         g["present"] = present
         g["missing"] = missing
         g["status"] = "missing" if missing else "present"
-        g["suggested"] = miss_sug if missing else "需实测"
+        g["suggested"] = ("需实测" if (missing and is_trunc) else (miss_sug if missing else "需实测"))
         g["detail"] = (
             f"调用了 {sdk_name} 核心接口，但未检出合规前置/控制接口：{'、'.join(missing)}"
+            + ("（注：超大规模多 DEX 触发扫描预算上限，未完整遍历的分包可能包含前置调用，需动态核实）" if is_trunc else "")
             if missing else
             f"调用了 {sdk_name} 并检出合规前置/控制接口：{'、'.join(present)}（需动态核实调用时机先于初始化）"
         )
@@ -1043,23 +1087,35 @@ def merge_dex_graph_results(results: List[Tuple[str, Dict[str, Any]]], *, trunca
     }
 
 
-def analyze_apk_dex_graph(zf: zipfile.ZipFile, *, max_dex_bytes: int = 80 * 1024 * 1024,
-                          max_total_bytes: int = 160 * 1024 * 1024,
+def analyze_apk_dex_graph(zf: zipfile.ZipFile, *, max_dex_bytes: int = 128 * 1024 * 1024,
+                          max_total_bytes: int = 260 * 1024 * 1024,
                           app_class: str = "",
                           provider_classes: Optional[Set[str]] = None) -> Dict[str, Any]:
     """扫描 APK 内全部 DEX 文件并聚合调用链、合规门禁、启动期风险、自启动调度点与网络端点。"""
+    from .dex import dex_sort_key
+
     results: List[Tuple[str, Dict[str, Any]]] = []
+    extra_gate_methods: Set[str] = set()
     truncated = False
     total_read = 0
 
     try:
-        infos = [i for i in zf.infolist() if safe_name(i.filename) and i.filename.lower().endswith(".dex")]
+        infos = sorted(
+            (i for i in zf.infolist() if safe_name(i.filename) and i.filename.lower().endswith(".dex")),
+            key=lambda i: dex_sort_key(i.filename),
+        )
     except ZIP_ERRORS:
         infos = []
 
     for info in infos:
         if info.file_size > max_dex_bytes or total_read >= max_total_bytes:
             truncated = True
+            if 0 < info.file_size <= 24 * 1024 * 1024:
+                try:
+                    with zf.open(info) as fh:
+                        extra_gate_methods.update(scan_raw_dex_gate_methods(fh.read(24 * 1024 * 1024)))
+                except ZIP_ERRORS:
+                    pass
             continue
         try:
             with zf.open(info) as fh:
@@ -1068,12 +1124,13 @@ def analyze_apk_dex_graph(zf: zipfile.ZipFile, *, max_dex_bytes: int = 80 * 1024
             continue
         if len(raw) > max_dex_bytes or total_read + len(raw) > max_total_bytes:
             truncated = True
+            extra_gate_methods.update(scan_raw_dex_gate_methods(raw))
             continue
         total_read += len(raw)
         res = analyze_dex_bytes(raw, dex_name=info.filename, app_class=app_class, provider_classes=provider_classes)
         results.append((info.filename, res))
 
-    return merge_dex_graph_results(results, truncated=truncated)
+    return merge_dex_graph_results(results, truncated=truncated, extra_gate_methods=extra_gate_methods)
 
 
 def extract_autostart_signals(manifest_dict: Optional[Dict[str, Any]], scheduling_calls: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
@@ -1106,4 +1163,4 @@ def extract_autostart_signals(manifest_dict: Optional[Dict[str, Any]], schedulin
     }
 
 
-__all__ = ["analyze_dex_bytes", "analyze_apk_dex_graph", "merge_dex_graph_results", "extract_autostart_signals"]
+__all__ = ["analyze_dex_bytes", "analyze_apk_dex_graph", "merge_dex_graph_results", "extract_autostart_signals", "scan_raw_dex_gate_methods"]

@@ -97,19 +97,35 @@ def scan_dex_file(path: str, seg_len: int = 2, keep_noise: bool = False,
     return scan_dex_stream(_reader(), seg_len=seg_len, keep_noise=keep_noise, max_seg_len=max_seg_len)
 
 
-def scan_apk_dex(zf: zipfile.ZipFile, max_dex_bytes: int = 80 * 1024 * 1024,
+def dex_sort_key(filename: str) -> Tuple[int, int, str]:
+    """按自然数字顺序排列 Multi-DEX（classes.dex, classes2.dex, ..., classes10.dex, assets/*.dex）。"""
+    fn = (filename or "").strip()
+    if "/" not in fn:
+        low = fn.lower()
+        if low == "classes.dex":
+            return (0, 1, fn)
+        if low.startswith("classes") and low.endswith(".dex"):
+            mid = low[7:-4]
+            if mid.isdigit():
+                return (0, int(mid), fn)
+    return (1, 0, fn)
+
+
+def scan_apk_dex(zf: zipfile.ZipFile, max_dex_bytes: int = 128 * 1024 * 1024,
                  seg_len: int = 2, keep_noise: bool = False,
-                 max_total_bytes: int = 160 * 1024 * 1024,
+                 max_total_bytes: int = 260 * 1024 * 1024,
                  max_seg_len: int = 5) -> Tuple[Dict[str, int], List[str], int]:
     """扫描 APK 内所有 dex（含 split 的 classes2.dex、assets 下的动态 dex）。"""
     counts: Dict[str, int] = {}
     scanned: List[str] = []
     skipped = 0
     total_read = 0
-    for info in zf.infolist():
+    infos = sorted(
+        (i for i in zf.infolist() if safe_name(i.filename) and i.filename.lower().endswith(".dex")),
+        key=lambda i: dex_sort_key(i.filename),
+    )
+    for info in infos:
         name = info.filename
-        if not safe_name(name) or not name.endswith(".dex"):
-            continue
         if info.file_size > max_dex_bytes or total_read >= max_total_bytes:
             skipped += max(0, info.file_size)
             continue

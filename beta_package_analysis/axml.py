@@ -260,7 +260,7 @@ class _StringPool:
         idx_off = off + hsize
         if idx_off + self.count * 4 > self.end:
             raise AxmlError("string pool index overruns chunk")
-        self._offsets = [_u32(buf, idx_off + i * 4) for i in range(self.count)]
+        self._offsets = list(struct.unpack_from("<%dI" % self.count, buf, idx_off)) if self.count else []
         self._base = off + self.strings_start
         self._buf = buf
         self._cache: Dict[int, str] = {}
@@ -469,6 +469,8 @@ class Manifest:
     network_security_config: str = ""
     application_name: str = ""
     app_label: str = ""
+    app_label_ref: str = ""
+    meta_data: Dict[str, str] = field(default_factory=dict)
     permissions: List[UsesPermission] = field(default_factory=list)
     declared_permissions: List[str] = field(default_factory=list)  # <permission> 自定义
     components: List[Component] = field(default_factory=list)
@@ -493,6 +495,8 @@ class Manifest:
             "networkSecurityConfig": self.network_security_config,
             "applicationName": self.application_name,
             "label": self.app_label,
+            "labelRef": self.app_label_ref,
+            "metaData": dict(self.meta_data),
             "permissions": [p.name for p in self.permissions],
             "customPermissions": list(self.declared_permissions),
             "features": list(self.features),
@@ -551,6 +555,20 @@ def read_manifest(buf: bytes) -> Manifest:
             raw_app_name = m.package + raw_app_name
         m.application_name = raw_app_name
         m.app_label = _coerce_str(app.value("label"))
+        if not m.app_label:
+            m.app_label_ref = app.ref_or_value("label")
+
+        # <meta-data>：application 直属优先于组件子节点（用于破壳还原 SDK Key / realApplication）
+        direct_meta = [ch for ch in app.children if ch.tag == "meta-data"]
+        other_meta = [nd for nd in app.find_all("meta-data") if nd not in direct_meta]
+        for mnode in direct_meta + other_meta:
+            if len(m.meta_data) >= 400:
+                break
+            mk = _coerce_str(mnode.value("name")).strip()
+            if not mk or mk in m.meta_data:
+                continue
+            mv = mnode.ref_or_value("value") or mnode.ref_or_value("resource")
+            m.meta_data[mk] = _coerce_str(mv)
 
         # 组件：只看 application 的直接子节点（这层里可能还嵌 intent-filter）
         for child in app.children:

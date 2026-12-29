@@ -23,7 +23,8 @@ from .safety import safe_name
 WXAPKG_FIRST_BYTE = 0xBE
 
 # APK 里值得读的条目：Manifest / dex / so / 常见的 SDK 资产文件
-_MAX_DEX_ENTRY = 80 * 1024 * 1024
+_MAX_DEX_ENTRY = 128 * 1024 * 1024
+_MAX_ARSC_ENTRY = 48 * 1024 * 1024
 
 
 def _looks_like_wxapkg(data: bytes) -> bool:
@@ -76,11 +77,11 @@ def _human_size(n: int) -> str:
     return "%.1fGB" % val
 
 
-def _parse_apk(data: bytes) -> Dict[str, Any]:
-    """解析 APK：Manifest（权限/组件/包名）+ dex 包名前缀 + SDK 资产指纹。"""
+def _parse_apk_zf(zf: zipfile.ZipFile, total_size: int) -> Dict[str, Any]:
+    """从已打开的 ZipFile 解析 APK：Manifest + 静态破壳四通道 + 单次流式 DEX/SO/资产扫描。"""
     out: Dict[str, Any] = {
         "format": "apk",
-        "size": len(data),
+        "size": total_size,
         "entries": [],
         "manifest": None,
         "manifestError": "",
@@ -91,17 +92,9 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
         "nativeLibs": [],
         # 报告 2.1 表要的几格：包名在 manifest 里，签名/大小在这里补齐。
         # appSize 用人类可读串（真实报告写 "95.6M"），原始字节留在 size。
-        "appSize": _human_size(len(data)),
+        "appSize": _human_size(total_size),
         "signature": None,
     }
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            zf = zipfile.ZipFile(io.BytesIO(data))
-    except ZIP_ERRORS as exc:
-        out["error"] = "not a valid zip: %s" % exc
-        return out
-
     with zf:
         infos = zf.infolist()
         try:
@@ -113,6 +106,7 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
         # 条目名一律先过 safe_name：包内文件名可以含 ../ 或 NUL，
         # 原样透出会让下游把它当路径用（变异成路径穿越或写文件失败）。
         safe = [i for i in infos if safe_name(i.filename)]
+        safe_by_name = {i.filename: i for i in safe}
         out["entries"] = [i.filename for i in safe]
         for i in safe:
             name = i.filename
@@ -133,30 +127,6 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
                 except Exception as exc:  # 加密/损坏的 Manifest 很常见
                     out["manifestError"] = "%s: %s" % (type(exc).__name__, exc)
 
-        # network_security_config.xml 明文流量与用户证书信任解析
-        m_obj = out.get("manifest")
-        if isinstance(m_obj, dict) and (
-            m_obj.get("networkSecurityConfig")
-            or any(i.filename == "res/xml/network_security_config.xml" for i in safe)
-        ):
-            try:
-                from .axml import parse_network_security_config
-                xml_candidates = [
-                    i for i in safe
-                    if i.filename.startswith("res/xml/")
-                    and i.filename.endswith(".xml")
-                    and 0 < i.file_size <= 256 * 1024
-                ]
-                xml_candidates.sort(key=lambda info: (0 if info.filename == "res/xml/network_security_config.xml" else 1, info.filename))
-                for xi in xml_candidates:
-                    detail = parse_network_security_config(read_zip_member(zf, xi))
-                    if detail is not None:
-                        detail["entry"] = xi.filename
-                        m_obj["networkSecurityDetail"] = detail
-                        break
-            except Exception:
-                pass
-
         # 签名信息：报告 2.1 表「签名信息」一格要证书主题名。
         # 传已打开的 zf，省一次整包读取。
         try:
@@ -174,30 +144,138 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
         # 同步喂给 policy_scan / api_scan / dex 包名扫描 / dex_graph（逐个 DEX 驻留内存即释放） / uni-app JS / Flutter libapp.so
         from . import endpoints as endpoints_mod
         from .api_scan import Acc as ApiAcc
-        from .dex import _CHUNK as _DEX_CHUNK, _OVERLAP as _DEX_OVERLAP, _TYPE_DESC, _record_match, packages_from_counts
-        from .dex_graph import _FLUTTER_CHANNEL_BYTES, analyze_dex_bytes, extract_autostart_signals, merge_dex_graph_results
-        from .features import _UNIAPP_API_TOKENS
+        from .dex import (
+            _CHUNK as _DEX_CHUNK,
+            _OVERLAP as _DEX_OVERLAP,
+            _TYPE_DESC,
+            _record_match,
+            dex_sort_key,
+            packages_from_counts,
+        )
+        from .dex_graph import (
+            _FLUTTER_CHANNEL_BYTES,
+            analyze_dex_bytes,
+            extract_autostart_signals,
+            merge_dex_graph_results,
+            scan_raw_dex_gate_methods,
+        )
+        from .features import _UNIAPP_API_TOKENS, detect_packer_and_frameworks, extract_business_features
+        from .pierce import parse_arsc_bytes, pierce_disguised_dex_and_native, pierce_manifest_metadata
         from .policy_scan import (
             _Acc as PolicyAcc,
             _MAX_SO_POLICY_FILE,
             _MAX_SO_POLICY_TOTAL,
             _TEXTY,
-            _looks_binary_entry,
             finalize_policy_acc,
         )
 
         m_dict = out.get("manifest") if isinstance(out.get("manifest"), dict) else {}
+        policy_acc = PolicyAcc()
+        policy_budget = 64 * 1024 * 1024
+        so_policy_budget = _MAX_SO_POLICY_TOTAL
+        policy_scanned = []
+        extra_ep_parts = []
+
+        # 破壳通道 1：解析 resources.arsc（全局字符串池、@0x 资源引用、SDK 资源键前缀与摇一摇特征）
+        want_res_ids = set()
+        def _add_res_ref(val: Any) -> None:
+            if isinstance(val, str) and val.startswith("@0x"):
+                try:
+                    rid = int(val[1:], 16)
+                    if rid > 0:
+                        want_res_ids.add(rid)
+                except ValueError:
+                    pass
+
+        _add_res_ref(m_dict.get("networkSecurityConfig"))
+        _add_res_ref(m_dict.get("labelRef"))
+        meta_data = m_dict.get("metaData") if isinstance(m_dict.get("metaData"), dict) else {}
+        for mv in meta_data.values():
+            _add_res_ref(mv)
+
+        arsc_info_res: Dict[str, Any] = {
+            "stringCount": 0, "resolvedIds": {}, "arscSdkIds": [],
+            "arscShakeHints": False, "endpoints": {"urls": [], "httpsUrls": [], "httpUrls": [], "domains": []},
+        }
+        arsc_zi = safe_by_name.get("resources.arsc")
+        if arsc_zi is not None and 0 < arsc_zi.file_size <= _MAX_ARSC_ENTRY:
+            try:
+                with zf.open(arsc_zi) as fh:
+                    arsc_raw = fh.read(_MAX_ARSC_ENTRY + 1)
+                if len(arsc_raw) <= _MAX_ARSC_ENTRY:
+                    arsc_info_res = parse_arsc_bytes(arsc_raw, want_res_ids=want_res_ids, policy_acc=policy_acc)
+                    policy_scanned.append("resources.arsc")
+                    arsc_ep = arsc_info_res.get("endpoints")
+                    if isinstance(arsc_ep, dict) and (arsc_ep.get("urls") or arsc_ep.get("domains")):
+                        extra_ep_parts.append(arsc_ep)
+                del arsc_raw
+            except ZIP_ERRORS:
+                pass
+
+        resolved_ids = arsc_info_res.get("resolvedIds") if isinstance(arsc_info_res.get("resolvedIds"), dict) else {}
+        def _resolve_ref(val: Any) -> str:
+            if isinstance(val, str) and val.startswith("@0x"):
+                try:
+                    rid = int(val[1:], 16)
+                    if rid in resolved_ids:
+                        return str(resolved_ids[rid])
+                except ValueError:
+                    pass
+            return ""
+
+        resolved_nsc_path = _resolve_ref(m_dict.get("networkSecurityConfig"))
+        if not m_dict.get("label"):
+            lbl_val = _resolve_ref(m_dict.get("labelRef"))
+            if lbl_val:
+                m_dict["label"] = lbl_val
+        if meta_data and resolved_ids:
+            for mk, mv in list(meta_data.items()):
+                rv = _resolve_ref(mv)
+                if rv:
+                    meta_data[mk] = rv
+
+        # network_security_config.xml 明文流量与用户证书信任解析（优先精确命中 @0x 解析出的路径）
+        if m_dict and (
+            m_dict.get("networkSecurityConfig")
+            or resolved_nsc_path
+            or "res/xml/network_security_config.xml" in safe_by_name
+        ):
+            try:
+                from .axml import parse_network_security_config
+                exact_zi = safe_by_name.get(resolved_nsc_path) if resolved_nsc_path else None
+                if exact_zi is not None and 0 < exact_zi.file_size <= 256 * 1024:
+                    detail = parse_network_security_config(read_zip_member(zf, exact_zi))
+                    if detail is not None:
+                        detail["entry"] = exact_zi.filename
+                        m_dict["networkSecurityDetail"] = detail
+                if "networkSecurityDetail" not in m_dict and not resolved_nsc_path:
+                    xml_candidates = [
+                        i for i in safe
+                        if i.filename.startswith("res/xml/")
+                        and i.filename.endswith(".xml")
+                        and 0 < i.file_size <= 256 * 1024
+                    ]
+                    xml_candidates.sort(key=lambda info: (0 if info.filename == "res/xml/network_security_config.xml" else 1, info.filename))
+                    for xi in xml_candidates:
+                        detail = parse_network_security_config(read_zip_member(zf, xi))
+                        if detail is not None:
+                            detail["entry"] = xi.filename
+                            m_dict["networkSecurityDetail"] = detail
+                            break
+            except Exception:
+                pass
+
+        # 破壳通道 2：AndroidManifest <meta-data> SDK 还原与原始 Application 提取
+        meta_pierce = pierce_manifest_metadata(meta_data)
+        real_app_cls = str(meta_pierce.get("realApplication") or "")
+
         app_cls = str(m_dict.get("applicationName") or "")
+        eff_app_cls = real_app_cls or app_cls
         prov_cls = {
             str(c.get("name") or "")
             for c in (m_dict.get("components") or [])
             if isinstance(c, dict) and c.get("kind") == "provider" and c.get("name")
         }
-
-        policy_acc = PolicyAcc()
-        policy_budget = 64 * 1024 * 1024
-        so_policy_budget = _MAX_SO_POLICY_TOTAL
-        policy_scanned = []
 
         api_acc = ApiAcc()
         api_budget = _MAX_DEX_ENTRY
@@ -207,9 +285,10 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
         dex_scanned = []
         dex_skipped = 0
         dex_total_read = 0
-        dex_max_total = 160 * 1024 * 1024
+        dex_max_total = 260 * 1024 * 1024
 
         dg_results = []
+        extra_gate_methods = set()
         dg_truncated = False
 
         uni_hits = set()
@@ -227,7 +306,6 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
                 if not primary_libapp:
                     primary_libapp = fn
 
-        extra_ep_parts = []
         extra_flutter_channels = set()
         flutter_plugins = set()
         _FLUTTER_NOTICE_CHANNEL_MAP = {
@@ -247,11 +325,19 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
             "share_plus", "connectivity_plus", "workmanager",
         })
 
+        # 按自然数字顺序排好 Multi-DEX（classes.dex, classes2.dex, ..., classes10.dex, assets/*.dex），避免主包被挤出预算
+        dex_infos = sorted(
+            (i for i in safe if not i.filename.endswith("/") and i.filename.lower().endswith(".dex")),
+            key=lambda i: dex_sort_key(i.filename),
+        )
+        non_dex_infos = [
+            i for i in safe if not i.filename.endswith("/") and not i.filename.lower().endswith(".dex")
+        ]
+        ordered_safe = dex_infos + non_dex_infos
+
         chunk_sz = _DEX_CHUNK
-        for info in safe:
+        for info in ordered_safe:
             name = info.filename
-            if name.endswith("/"):
-                continue
             low = name.lower()
             is_dex = low.endswith(".dex")
             is_so = low.endswith(".so")
@@ -327,13 +413,30 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
             elif is_dex:
                 need_api = api_budget > 0
                 can_full_dex = info.file_size <= _MAX_DEX_ENTRY and dex_total_read < dex_max_total
-                if not (need_pol or need_api or can_full_dex):
-                    dex_skipped += max(0, info.file_size)
-                    dg_truncated = True
-                    continue
                 if not can_full_dex:
                     dex_skipped += max(0, info.file_size)
                     dg_truncated = True
+                    # 超限分包仍轻量探测前置合规门禁方法签名，减少多 DEX 误报
+                    if 0 < info.file_size <= 24 * 1024 * 1024:
+                        try:
+                            with zf.open(info) as fh:
+                                raw_skip = fh.read(24 * 1024 * 1024)
+                            extra_gate_methods.update(scan_raw_dex_gate_methods(raw_skip))
+                            if need_pol and policy_budget > 0:
+                                policy_scanned.append(name)
+                                ps = raw_skip if len(raw_skip) <= policy_budget else raw_skip[:policy_budget]
+                                policy_budget -= len(ps)
+                                policy_acc.feed(ps)
+                                policy_acc.flush()
+                            if need_api and api_budget > 0:
+                                api_scanned.append(name)
+                                as_ = raw_skip if len(raw_skip) <= api_budget else raw_skip[:api_budget]
+                                api_budget -= len(as_)
+                                api_acc.feed(as_)
+                                api_acc.flush()
+                        except ZIP_ERRORS:
+                            pass
+                    continue
                 try:
                     with zf.open(info) as fh:
                         if need_pol:
@@ -344,7 +447,6 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
                         dex_entry_read = 0
                         dex_carry = b""
                         dex_part_counts: Dict[str, int] = {}
-                        dex_hit_cap = False
                         while True:
                             rem_dex = min(_MAX_DEX_ENTRY - dex_entry_read, dex_max_total - dex_total_read) if can_full_dex else 0
                             rem_max = max(
@@ -363,7 +465,6 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
                                     dex_entry_read += len(dex_slice)
                                     dex_total_read += len(dex_slice)
                                     dex_parts.append(dex_slice)
-                                    # 流式包名扫描
                                     buf = dex_carry + dex_slice if dex_carry else dex_slice
                                     if len(buf) <= _DEX_OVERLAP:
                                         dex_carry = buf
@@ -377,8 +478,6 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
                                             if m.end() > cut:
                                                 cut = m.end()
                                         dex_carry = buf[cut:]
-                                elif not dex_hit_cap and rem_dex <= 0:
-                                    dex_hit_cap = True
                             if need_pol and policy_budget > 0:
                                 ps = b if len(b) <= policy_budget else b[:policy_budget]
                                 policy_budget -= len(ps)
@@ -403,7 +502,7 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
                                             name,
                                             analyze_dex_bytes(
                                                 raw_dex, dex_name=name,
-                                                app_class=app_cls, provider_classes=prov_cls,
+                                                app_class=eff_app_cls, provider_classes=prov_cls,
                                             ),
                                         ))
                                     except Exception as exc:
@@ -453,6 +552,39 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
                 if need_pol:
                     policy_acc.flush()
 
+        # 破壳通道 3：伪装/嵌套 DEX + 加固/VMP 包原生 JNI .so 切片破壳
+        pre_packed = bool(detect_packer_and_frameworks(out, "android").get("packed"))
+        native_pierce = pierce_disguised_dex_and_native(
+            zf, safe,
+            is_packed=pre_packed,
+            primary_libapp=primary_libapp,
+            api_acc=api_acc,
+            dex_counts=dex_counts,
+            analyze_dex_fn=analyze_dex_bytes,
+            dg_results=dg_results,
+            app_cls=eff_app_cls,
+            prov_cls=prov_cls,
+        )
+        np_ep = native_pierce.get("endpoints")
+        if isinstance(np_ep, dict) and (np_ep.get("urls") or np_ep.get("domains")):
+            extra_ep_parts.append(np_ep)
+
+        pierce_sdk_ids = sorted(
+            set(meta_pierce.get("sdkIds") or [])
+            | set(arsc_info_res.get("arscSdkIds") or [])
+        )
+        out["pierce"] = {
+            "arscStrings": int(arsc_info_res.get("stringCount") or 0),
+            "metaSdkIds": list(meta_pierce.get("sdkIds") or []),
+            "arscSdkIds": list(arsc_info_res.get("arscSdkIds") or []),
+            "sdkIds": pierce_sdk_ids,
+            "arscShakeHints": bool(arsc_info_res.get("arscShakeHints")),
+            "realApplication": real_app_cls,
+            "hiddenDex": list(native_pierce.get("hiddenDex") or []),
+            "jniPackages": list(native_pierce.get("jniPackages") or []),
+            "nativeDomainsCount": int(native_pierce.get("nativeDomainsCount") or 0),
+        }
+
         policy_acc.flush()
         api_acc.flush()
         out["policyEntry"] = finalize_policy_acc(policy_acc, scanned=policy_scanned, skipped="")
@@ -467,7 +599,9 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
         out["dexSkipped"] = dex_skipped
 
         try:
-            dg = merge_dex_graph_results(dg_results, truncated=dg_truncated)
+            dg = merge_dex_graph_results(
+                dg_results, truncated=dg_truncated, extra_gate_methods=extra_gate_methods,
+            )
             if extra_flutter_channels:
                 dg["flutterChannels"] = sorted(set(dg.get("flutterChannels") or []) | extra_flutter_channels)
             eps = dg.pop("endpoints", None)
@@ -485,7 +619,6 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
         # v2.2：加固壳/跨端容器识别与业务功能画像提取
         try:
             from . import judge as _judge_mod
-            from .features import detect_packer_and_frameworks, extract_business_features
             if uni_hits:
                 out["packer"] = {"crossPlatformApis": sorted(uni_hits)}
             detected_sdks = _judge_mod._detect_sdks(_judge_mod._facts(out), "android")  # noqa: SLF001
@@ -497,6 +630,31 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
             out["featuresError"] = "%s: %s" % (type(exc).__name__, exc)
 
     return out
+
+
+def _parse_apk(data: bytes) -> Dict[str, Any]:
+    """解析 APK bytes（兼容内存字节调用）。"""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            zf = zipfile.ZipFile(io.BytesIO(data))
+    except ZIP_ERRORS as exc:
+        return {
+            "format": "apk",
+            "size": len(data),
+            "entries": [],
+            "manifest": None,
+            "manifestError": "",
+            "packages": [],
+            "dexFiles": [],
+            "dexSkipped": 0,
+            "assets": [],
+            "nativeLibs": [],
+            "appSize": _human_size(len(data)),
+            "signature": None,
+            "error": "not a valid zip: %s" % exc,
+        }
+    return _parse_apk_zf(zf, len(data))
 
 
 def _parse_wxapkg(data: bytes, wxid: str = "") -> Dict[str, Any]:
@@ -554,14 +712,52 @@ def parse_bytes(data: bytes, name: str = "artifact", wxid: str = "") -> Dict[str
 
 
 def parse_file(path, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """流式文件解析入口：对 ZIP 类安装包（APK/IPA/HAP）直接从磁盘流式读取，避免整包读入内存。"""
     p = Path(path)
     if not p.is_file():
         raise ValueError("artifact path must be a regular file: %s" % path)
-    check_size(p.stat().st_size)
+    fsize = p.stat().st_size
+    check_size(fsize)
     wxid = ""
     if isinstance(options, dict) and isinstance(options.get("wxid"), str):
         wxid = options["wxid"].strip()
-    return parse_bytes(p.read_bytes(), p.name, wxid=wxid)
+
+    with p.open("rb") as fh:
+        head = fh.read(32)
+
+    if _looks_like_wxapkg(head):
+        return parse_bytes(p.read_bytes(), p.name, wxid=wxid)
+
+    if _looks_like_zip(head):
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                with zipfile.ZipFile(p) as zf:
+                    if _looks_like_ipa(zf):
+                        from .ipa import parse_ipa_zf
+                        return parse_ipa_zf(zf, fsize, p.name)
+                    from .hap import looks_like_hap, parse_hap_zf
+                    if looks_like_hap(zf):
+                        return parse_hap_zf(zf, fsize, p.name)
+                    if _looks_like_apk(zf):
+                        result = _parse_apk_zf(zf, fsize)
+                        result["name"] = p.name
+                        return result
+        except ZIP_ERRORS:
+            pass
+        return {
+            "format": "zip", "size": fsize, "name": p.name,
+            "error": "zip 里既没有 AndroidManifest.xml、Payload/*.app 也没有 module.json，"
+                     "无法按 APK / IPA / HAP 解析",
+        }
+
+    if head[:4] == b"dex\n":
+        return {"format": "dex", "size": fsize, "name": p.name,
+                "error": "单独 dex 不含 Manifest，请提供完整 APK"}
+
+    return {"format": "unknown", "size": fsize, "name": p.name,
+            "header": head[:8].hex(),
+            "error": "无法识别的文件格式（支持 .apk / .ipa / .hap / .wxapkg）"}
 
 
 # 兼容旧调用名
