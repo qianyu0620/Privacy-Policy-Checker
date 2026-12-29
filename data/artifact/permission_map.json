@@ -1474,6 +1474,172 @@
       "personalInfoCategory": "其他",
       "ruleNos": [],
       "note": "厂商桌面角标通知展示，不采集个人信息"
+    },
+    {
+      "permission": "cn.org.ifaa.permission.USE_IFAA_MANAGER",
+      "label": "IFAA 本地免密生物认证",
+      "group": "BIOMETRIC",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "生物特征验证结果（本地安全环境）"
+      ],
+      "personalInfoCategory": "生物识别",
+      "ruleNos": [
+        "5.7.8.1"
+      ],
+      "note": ""
+    },
+    {
+      "permission": "android.permission.USE_FACERECOGNITION",
+      "label": "使用面部识别",
+      "group": "BIOMETRIC",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "面部识别认证结果"
+      ],
+      "personalInfoCategory": "生物识别",
+      "ruleNos": [
+        "5.7.8.1"
+      ],
+      "note": ""
+    },
+    {
+      "permission": "oppo.permission.USE_FACE",
+      "label": "OPPO 面部识别认证",
+      "group": "BIOMETRIC",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "面部识别认证结果"
+      ],
+      "personalInfoCategory": "生物识别",
+      "ruleNos": [
+        "5.7.8.1"
+      ],
+      "note": ""
+    },
+    {
+      "permission": "android.permission.MANAGE_FINGERPRINT",
+      "label": "管理指纹识别",
+      "group": "BIOMETRIC",
+      "dangerous": false,
+      "special": true,
+      "infoTypes": [
+        "指纹识别硬件与录入管理"
+      ],
+      "personalInfoCategory": "生物识别",
+      "ruleNos": [
+        "5.7.8.1"
+      ],
+      "note": ""
+    },
+    {
+      "permission": "android.permission.READ_PRECISE_PHONE_STATE",
+      "label": "读取精确电话与网络状态",
+      "group": "PHONE",
+      "dangerous": false,
+      "special": true,
+      "infoTypes": [
+        "精确移动网络、运营商及通话状态"
+      ],
+      "personalInfoCategory": "设备信息",
+      "ruleNos": [
+        "5.7.3.1"
+      ],
+      "note": ""
+    },
+    {
+      "permission": "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
+      "label": "前台录屏/投屏服务",
+      "group": "SCREEN",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "屏幕画面实时捕获"
+      ],
+      "personalInfoCategory": "拍摄",
+      "ruleNos": [
+        "5.7.9.1",
+        "5.5.1.3"
+      ],
+      "note": ""
+    },
+    {
+      "permission": "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+      "label": "前台媒体播放服务",
+      "group": "NONE",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "后台持续媒体播放能力"
+      ],
+      "personalInfoCategory": "其他",
+      "ruleNos": [
+        "5.3.3.2"
+      ],
+      "note": ""
+    },
+    {
+      "permission": "android.permission.MANAGE_DOCUMENTS",
+      "label": "管理文档存储",
+      "group": "STORAGE",
+      "dangerous": false,
+      "special": true,
+      "infoTypes": [
+        "系统文档与外部存储文件访问"
+      ],
+      "personalInfoCategory": "存储文件",
+      "ruleNos": [
+        "5.7.12.1"
+      ],
+      "note": ""
+    },
+    {
+      "permission": "android.permission.MANAGE_ACCOUNTS",
+      "label": "管理设备账户列表",
+      "group": "CONTACTS",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "设备已登录账户管理"
+      ],
+      "personalInfoCategory": "账号信息",
+      "ruleNos": [
+        "5.7.3.1"
+      ],
+      "note": ""
+    },
+    {
+      "permission": "android.permission.AUTHENTICATE_ACCOUNTS",
+      "label": "认证设备账户",
+      "group": "CONTACTS",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "设备账户凭据与鉴权状态"
+      ],
+      "personalInfoCategory": "账号信息",
+      "ruleNos": [
+        "5.7.3.1"
+      ],
+      "note": ""
+    },
+    {
+      "permission": "freemme.permission.msa",
+      "label": "MSA 补充设备标识（OAID）",
+      "group": "MSA",
+      "dangerous": false,
+      "special": false,
+      "infoTypes": [
+        "OAID/VAID/AAID 设备标识"
+      ],
+      "personalInfoCategory": "设备标识",
+      "ruleNos": [
+        "5.8.7.1"
+      ],
+      "note": ""
     }
   ]
 }

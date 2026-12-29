@@ -375,13 +375,23 @@ def _policy_entry_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "抓包确认该页面是否真以明文 HTTP 加载，以及是否会被劫持替换",
                 "倾向不符合", "high", source="policyEntry.plaintext"))
     else:
-        out.append(_ev(
-            "policy", "5.1.1.1",
-            "包内未检出任何隐私政策入口痕迹（已扫描 %d 个文本类条目，"
-            "未命中「隐私政策」等字样，也未命中含 privacy 的链接）"
-            % len(_as_list(pe.get("scanned"))),
-            "在真机上逐个页面查找隐私政策入口；若确实没有，则该条成立",
-            "需实测", "medium", source="policyEntry.absent"))
+        is_packed = bool(_as_dict(pkg.get("packer")).get("packed"))
+        if is_packed:
+            out.append(_ev(
+                "policy", "5.1.1.1",
+                "包内明文区未检出任何隐私政策入口痕迹（已扫描 %d 个文本类条目；"
+                "注：该安装包已加壳保护，隐私政策入口字符串或链接可能位于加密 DEX 壳内，需真机运行核实）"
+                % len(_as_list(pe.get("scanned"))),
+                "在真机上启动应用查找首次隐私弹窗与设置页隐私政策入口；加壳包无法仅凭静态未检出判定无隐私政策",
+                "需实测", "low", source="policyEntry.absent"))
+        else:
+            out.append(_ev(
+                "policy", "5.1.1.1",
+                "包内未检出任何隐私政策入口痕迹（已扫描 %d 个文本类条目，"
+                "未命中「隐私政策」等字样，也未命中含 privacy 的链接）"
+                % len(_as_list(pe.get("scanned"))),
+                "在真机上逐个页面查找隐私政策入口；若确实没有，则该条成立",
+                "需实测", "medium", source="policyEntry.absent"))
     return out
 
 
@@ -891,9 +901,19 @@ def _seg_match(hay: str, key: str) -> bool:
         start = i + 1
 
 
+_VENDOR_SDK_PERM_PREFIXES = (
+    "com.coloros.mcs.",
+    "com.heytap.mcs.",
+    "com.hihonor.push.",
+    "com.meizu.flyme.push.",
+    "com.asus.msa.",
+)
+
+
 def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
-    """按包名/类名/asset/so/framework 命中的 SDK。"""
+    """按包名/类名/asset/so/framework/Manifest组件与厂商推送权限命中的 SDK。"""
     pkg = _as_dict(pkg)
+    m_facts = _facts(pkg)
     rows = _sdk_index()
     found: Dict[str, Dict[str, Any]] = {}
 
@@ -901,6 +921,21 @@ def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
     pkg_names += [str(p).lower() for p in _as_list(pkg.get("packages")) if isinstance(p, str)]
     pkg_names += [str(e).lower() for e in _as_list(pkg.get("entries")) if isinstance(e, str)]
     pkg_names += [str(fw).lower() for fw in _as_list(pkg.get("thirdPartyFrameworks")) if isinstance(fw, str)]
+    for comp in _as_list(m_facts.get("components")):
+        if not isinstance(comp, dict):
+            continue
+        for fld in ("name", "permission", "authorities"):
+            val = comp.get(fld)
+            if isinstance(val, str) and val:
+                pkg_names.append(val.lower())
+        for act in _as_list(comp.get("intentActions")):
+            if isinstance(act, str) and act:
+                pkg_names.append(act.lower())
+    for perm in _as_list(m_facts.get("permissions")):
+        if isinstance(perm, str) and perm:
+            pl = perm.lower()
+            if pl.startswith(_VENDOR_SDK_PERM_PREFIXES):
+                pkg_names.append(pl)
 
     def _norm_asset_rel(s: str) -> str:
         rel = s.replace("\\", "/").strip("/").lower()
@@ -916,6 +951,10 @@ def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
             asset_rels.append(_norm_asset_rel(fn))
             asset_names.append(fn.rsplit("/", 1)[-1].lower())
     so_names = [str(s).rsplit("/", 1)[-1].lower() for s in _as_list(pkg.get("nativeLibs")) if isinstance(s, str)]
+    for a in raw_assets:
+        al = a.lower()
+        if al.endswith(".so"):
+            so_names.append(al.rsplit("/", 1)[-1])
     fw_stems = []
     for f in _as_list(pkg.get("thirdPartyFrameworks")):
         if not isinstance(f, str) or not f:

@@ -769,7 +769,9 @@
       ],
       "packages": [
         "com.coloros.mcssdk",
-        "com.heytap.msp.push"
+        "com.heytap.msp.push",
+        "com.coloros.mcs",
+        "com.heytap.mcs"
       ],
       "classes": [
         "com.heytap.msp.push.HeytapPushManager",
@@ -915,7 +917,8 @@
         "android"
       ],
       "packages": [
-        "com.meizu.cloud.pushsdk"
+        "com.meizu.cloud.pushsdk",
+        "com.meizu.flyme.push"
       ],
       "classes": [
         "com.meizu.cloud.pushsdk.PushManager"
@@ -2437,7 +2440,9 @@
       ],
       "classes": [],
       "assets": [],
-      "so": [],
+      "so": [
+        "libCtaApiLib.so"
+      ],
       "collects": [
         "本机手机号码（网关取号）",
         "SIM 卡与运营商信息",
@@ -2960,7 +2965,8 @@
         "android"
       ],
       "packages": [
-        "com.tencent.smtt"
+        "com.tencent.smtt",
+        "com.tencent.tbs"
       ],
       "classes": [
         "com.tencent.smtt.sdk.WebView",
@@ -2969,7 +2975,10 @@
       "assets": [],
       "so": [
         "libmttwebview.so",
-        "libtbs_sdk_extension.so"
+        "libtbs_sdk_extension.so",
+        "libtbsqimei.so",
+        "libx5log.so",
+        "libmttpdfcore.so"
       ],
       "collects": [
         "设备信息（IMEI/Android ID/机型）",
@@ -3957,12 +3966,16 @@
         "com.qihoo.util.StubApp",
         "com.stub.StubApp"
       ],
-      "assets": [],
+      "assets": [
+        ".jgapp"
+      ],
       "so": [
         "libjiagu.so",
         "libjiagu_art.so",
         "libjiagu_a64.so",
-        "libjiagu_x86.so"
+        "libjiagu_x86.so",
+        "libjg*_a64.so",
+        "libprotectClass.so"
       ],
       "collects": [
         "应用自身代码与资源（壳保护）"
@@ -4693,7 +4706,9 @@
       ],
       "packages": [
         "com.bytedance.applog",
-        "com.volcengine.applog"
+        "com.volcengine.applog",
+        "com.bytedance.bdtracker",
+        "com.bytedance.dr"
       ],
       "classes": [
         "com.bytedance.applog.AppLog",
@@ -4735,7 +4750,10 @@
       ],
       "packages": [
         "com.alipay.mobile",
-        "com.mpaas"
+        "com.mpaas",
+        "com.alibaba.ariver",
+        "com.mpaas.mriver",
+        "com.alipay.alipaysecuritysdk"
       ],
       "classes": [
         "com.alipay.mobile.framework.LauncherApplicationAgent",
@@ -4749,7 +4767,8 @@
       "so": [
         "libmpaascpu.so",
         "libmpaas_crypto.so",
-        "libantssm.so"
+        "libantssm.so",
+        "libapse_*.so"
       ],
       "collects": [
         "设备信息",
@@ -5157,7 +5176,8 @@
         "android"
       ],
       "packages": [
-        "com.hihonor.push.sdk"
+        "com.hihonor.push.sdk",
+        "com.hihonor.push"
       ],
       "classes": [
         "com.hihonor.push.sdk.HonorPushClient"
@@ -5265,13 +5285,20 @@
         "ios"
       ],
       "packages": [
-        "com.tencent.cloud.huiyansdkface"
+        "com.tencent.cloud.huiyansdkface",
+        "com.tencent.could.huiyansdk"
       ],
       "classes": [
         "com.tencent.cloud.huiyansdkface.facelight.api.WbCloudFaceVerifySdk"
       ],
-      "assets": [],
-      "so": [],
+      "assets": [
+        "TxyHyYtSDKSettings.json",
+        "YTFaceSDK.license"
+      ],
+      "so": [
+        "libYTLiveness.so",
+        "libYTCommonLiveness.so"
+      ],
       "frameworks": [
         "YTFaceLiveValidate"
       ],
@@ -5929,7 +5956,8 @@
       ],
       "packages": [
         "com.bangcle.everisk",
-        "com.coralline.sea"
+        "com.coralline.sea",
+        "com.coralline.sea01"
       ],
       "classes": [
         "com.bangcle.everisk.Agent"
@@ -6022,17 +6050,22 @@
       "packages": [
         "exocr.exidcard",
         "exocr.bankcard",
-        "com.exocr"
+        "com.exocr",
+        "exocr.carddom",
+        "com.exidcard"
       ],
       "classes": [
         "exocr.exidcard.EXIDCardResult"
       ],
       "assets": [
-        "zocr0.lib"
+        "zocr0.lib",
+        "dom_exocr.lic"
       ],
       "so": [
         "libexidcard.so",
-        "libexbankcard.so"
+        "libexbankcard.so",
+        "libexbankcardrec.so",
+        "libexocrenginec.so"
       ],
       "frameworks": [
         "ExCardSDK"
@@ -6223,6 +6256,698 @@
       ],
       "sdkType": "第三方SDK",
       "notes": "需核查加载的第三方 H5 页面及 JS 交互通道是否收集个人信息。",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.beizi.ad",
+      "name": "倍孜移动广告 SDK（AdScope / BeiZi）",
+      "vendor": "上海倍孜网络技术有限公司",
+      "category": "广告营销",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.beizi.ad",
+        "com.beizi.fusion"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [],
+      "collects": [
+        "设备信息（OAID/Android ID/机型/系统版本）",
+        "传感器数据（加速度计/陀螺仪，用于摇一摇广告）",
+        "网络状态与运营商",
+        "位置信息（可选）",
+        "应用安装列表（可选）",
+        "广告曝光与点击行为"
+      ],
+      "permissions": [
+        "android.permission.ACCESS_NETWORK_STATE"
+      ],
+      "purposes": [
+        "开屏与信息流广告投放",
+        "聚合广告变现"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "国内常见开屏摇一摇广告与聚合 SDK，需核查传感器监听与关闭入口。",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.bonree.sdk",
+      "name": "博睿数据 APM 应用性能监控 SDK（Bonree）",
+      "vendor": "北京博睿宏远数据科技股份有限公司",
+      "category": "崩溃监控",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.bonree.sdk",
+        "com.bonree"
+      ],
+      "classes": [],
+      "assets": [
+        "dist_bonreeAgent.web.js"
+      ],
+      "so": [
+        "libbrcrash.so",
+        "libbronlinetracking.so"
+      ],
+      "frameworks": [],
+      "collects": [
+        "设备信息（设备型号/系统版本/设备标识）",
+        "网络状态与请求耗时",
+        "崩溃堆栈与页面操作轨迹"
+      ],
+      "permissions": [
+        "android.permission.ACCESS_NETWORK_STATE"
+      ],
+      "purposes": [
+        "应用性能监控（APM）",
+        "崩溃与网络诊断"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.uc.crashsdk",
+      "name": "阿里云岳鹰全景监控 / UC 崩溃分析 SDK",
+      "vendor": "阿里云 / 阿里巴巴",
+      "category": "崩溃监控",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.uc.crashsdk",
+        "com.efs"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [
+        "libcrashsdk.so"
+      ],
+      "frameworks": [],
+      "collects": [
+        "设备信息（机型/系统版本/设备标识）",
+        "崩溃与 ANR 堆栈日志",
+        "网络状态"
+      ],
+      "permissions": [
+        "android.permission.ACCESS_NETWORK_STATE"
+      ],
+      "purposes": [
+        "崩溃监控与稳定性分析"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.tencent.turingcam",
+      "name": "腾讯图灵盾移动威胁感知 / 设备指纹 SDK",
+      "vendor": "腾讯云计算",
+      "category": "风控安全",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.tencent.turingcam",
+        "com.tencent.turingfd"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [
+        "libturingmfa.so"
+      ],
+      "frameworks": [],
+      "collects": [
+        "设备指纹与硬件特征",
+        "运行环境风险特征（Root/Hook/模拟器）",
+        "传感器与防深伪核验特征"
+      ],
+      "permissions": [
+        "android.permission.ACCESS_NETWORK_STATE"
+      ],
+      "purposes": [
+        "设备指纹",
+        "防深伪与反欺诈风控"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.dtf.face",
+      "name": "蚂蚁数科金融级实人认证 SDK（ZOLOZ）",
+      "vendor": "蚂蚁数科",
+      "category": "风控安全",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.dtf.face"
+      ],
+      "classes": [],
+      "assets": [
+        "dtf_code_config.json"
+      ],
+      "so": [
+        "libtoyger.so"
+      ],
+      "frameworks": [],
+      "collects": [
+        "人脸生物识别信息",
+        "活体检测视频帧/图像",
+        "摄像头画面",
+        "设备与环境风控信息"
+      ],
+      "permissions": [
+        "android.permission.CAMERA"
+      ],
+      "purposes": [
+        "金融级实人认证",
+        "人脸活体核身"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "涉及敏感人脸生物特征，需取得单独同意并明示保存期限与删除机制。",
+      "confidence": 0.92
+    },
+    {
+      "id": "com.esandinfo",
+      "name": "一砂信息实人认证与生物核身 SDK",
+      "vendor": "深圳一砂信息技术有限公司",
+      "category": "风控安全",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.esandinfo.etas",
+        "com.esandinfo"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [],
+      "collects": [
+        "人脸或指纹认证结果/生物特征",
+        "摄像头画面",
+        "设备信息"
+      ],
+      "permissions": [
+        "android.permission.CAMERA"
+      ],
+      "purposes": [
+        "实人认证",
+        "生物识别身份核验"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.indoor.location",
+      "name": "大西科技室内地图与定位 SDK",
+      "vendor": "北京大西科技有限公司",
+      "category": "地图定位",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.indoor.location",
+        "com.indoor.map",
+        "com.indoor.navi"
+      ],
+      "classes": [],
+      "assets": [
+        "MapSDK.bundle/dxlocsdk.dat"
+      ],
+      "so": [
+        "libindoorLocation.so"
+      ],
+      "frameworks": [],
+      "collects": [
+        "位置信息（GPS/蓝牙信标/WiFi 室内定位）",
+        "蓝牙扫描与传感器步态信息",
+        "设备基础信息"
+      ],
+      "permissions": [
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.BLUETOOTH_SCAN"
+      ],
+      "purposes": [
+        "场站/商场室内地图导航与定位"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.jdpaysdk",
+      "name": "京东支付 SDK",
+      "vendor": "网银在线（北京）科技有限公司 / 京东科技",
+      "category": "支付",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.jdpaysdk"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [],
+      "collects": [
+        "订单与支付交易信息",
+        "设备信息与网络状态"
+      ],
+      "permissions": [],
+      "purposes": [
+        "京东支付与授权收银"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.cmbchina.pb",
+      "name": "招商银行一网通支付 SDK",
+      "vendor": "招商银行股份有限公司",
+      "category": "支付",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.cmbchina.pb"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [],
+      "collects": [
+        "支付订单信息",
+        "设备与网络环境信息"
+      ],
+      "permissions": [],
+      "purposes": [
+        "招商银行一网通移动支付"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.icbc.paysdk",
+      "name": "工商银行工银 e 支付 SDK",
+      "vendor": "中国工商银行股份有限公司",
+      "category": "支付",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.icbc.paysdk"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [],
+      "collects": [
+        "支付订单信息",
+        "设备与网络状态"
+      ],
+      "permissions": [],
+      "purposes": [
+        "工商银行移动支付"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.abchina.pbsdk",
+      "name": "农业银行掌银支付 SDK",
+      "vendor": "中国农业银行股份有限公司",
+      "category": "支付",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.abchina.pbSDK"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [],
+      "collects": [
+        "支付订单信息",
+        "设备与网络状态"
+      ],
+      "permissions": [],
+      "purposes": [
+        "农业银行掌银支付"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.ccb.pay",
+      "name": "建设银行龙支付 SDK",
+      "vendor": "中国建设银行股份有限公司",
+      "category": "支付",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.ccb.ccbrailwaypay",
+        "com.ccb.pay"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [],
+      "collects": [
+        "支付订单信息",
+        "设备与网络状态"
+      ],
+      "permissions": [],
+      "purposes": [
+        "建设银行龙支付"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.boc.epay",
+      "name": "中国银行手机支付 SDK",
+      "vendor": "中国银行股份有限公司",
+      "category": "支付",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.boc.epay"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [],
+      "collects": [
+        "支付订单信息",
+        "设备与网络状态"
+      ],
+      "permissions": [],
+      "purposes": [
+        "中国银行移动支付"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.bankcomm.bcmpay",
+      "name": "交通银行移动支付 SDK",
+      "vendor": "交通银行股份有限公司",
+      "category": "支付",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.bankcomm.bcmpay"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [],
+      "collects": [
+        "支付订单信息",
+        "设备与网络状态"
+      ],
+      "permissions": [],
+      "purposes": [
+        "交通银行移动支付"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.vivo.account",
+      "name": "vivo 帐号授权登录 SDK",
+      "vendor": "维沃移动通信有限公司",
+      "category": "登录分享",
+      "platforms": [
+        "android"
+      ],
+      "packages": [
+        "com.bbk.account"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [
+        "libvivo_account_wave.so"
+      ],
+      "frameworks": [],
+      "collects": [
+        "vivo 帐号授权标识（OpenID）",
+        "设备信息与网络状态"
+      ],
+      "permissions": [],
+      "purposes": [
+        "vivo 帐号一键授权登录"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.heytap.openid",
+      "name": "OPPO / 欢太帐号授权登录 SDK",
+      "vendor": "广东欢太科技有限公司 / OPPO",
+      "category": "登录分享",
+      "platforms": [
+        "android"
+      ],
+      "packages": [
+        "com.platform.usercenter",
+        "com.platform.account",
+        "com.heytap.openid"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [],
+      "collects": [
+        "欢太/OPPO 帐号授权标识",
+        "设备信息与网络状态"
+      ],
+      "permissions": [],
+      "purposes": [
+        "OPPO 帐号授权登录"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "org.webrtc",
+      "name": "WebRTC 实时音视频通信组件",
+      "vendor": "WebRTC（开源）",
+      "category": "音视频",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "org.webrtc"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [
+        "libjingle_peerconnection_so.so"
+      ],
+      "frameworks": [
+        "WebRTC"
+      ],
+      "collects": [
+        "摄像头视频流与麦克风音频流（通话期间）",
+        "网络候选地址（ICE/IP）"
+      ],
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO"
+      ],
+      "purposes": [
+        "实时音视频通话与会议"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "org.vosk",
+      "name": "Vosk 离线语音识别组件",
+      "vendor": "Alpha Cephei（开源）",
+      "category": "其他",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "org.vosk"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [
+        "libvosk.so"
+      ],
+      "frameworks": [],
+      "collects": [
+        "本身不采集（本地离线语音识别引擎，不主动外传）"
+      ],
+      "permissions": [],
+      "purposes": [
+        "本地离线语音转写"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.just.agentweb",
+      "name": "AgentWeb WebView 容器增强库",
+      "vendor": "开源组件（AgentWeb）",
+      "category": "WebView内核",
+      "platforms": [
+        "android"
+      ],
+      "packages": [
+        "com.just.agentweb",
+        "com.cn.agentweb"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [],
+      "collects": [
+        "本身不采集（Android WebView 封装容器）"
+      ],
+      "permissions": [],
+      "purposes": [
+        "内嵌网页加载与文件选择封装"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.tencent.mmkv",
+      "name": "腾讯 MMKV 键值存储组件",
+      "vendor": "腾讯（开源）",
+      "category": "其他",
+      "platforms": [
+        "android",
+        "ios",
+        "harmony"
+      ],
+      "packages": [
+        "com.tencent.mmkv"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [
+        "libmmkv.so"
+      ],
+      "frameworks": [
+        "MMKV"
+      ],
+      "ohpmPackages": [
+        "@tencent/mmkv"
+      ],
+      "collects": [
+        "本身不采集（本地高性能键值持久化存储库）"
+      ],
+      "permissions": [],
+      "purposes": [
+        "本地配置与状态存储"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "net.zetetic.sqlcipher",
+      "name": "SQLCipher 数据库加密组件",
+      "vendor": "Zetetic LLC（开源）",
+      "category": "风控安全",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "net.zetetic",
+        "net.sqlcipher"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [
+        "libsqlcipher.so",
+        "libdatabase_sqlcrypto.so"
+      ],
+      "frameworks": [
+        "SQLCipher"
+      ],
+      "collects": [
+        "本身不采集（本地 SQLite 数据库透明加密组件）"
+      ],
+      "permissions": [],
+      "purposes": [
+        "本地敏感数据加密存储"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
+      "confidence": 0.9
+    },
+    {
+      "id": "cn.com.infosec",
+      "name": "信安世纪移动电子签名 / 安全密码组件（InfoSec）",
+      "vendor": "北京信安世纪科技股份有限公司",
+      "category": "风控安全",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "cn.com.infosec"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [],
+      "collects": [
+        "本身不采集（移动证书签名与安全密码输入控件）"
+      ],
+      "permissions": [],
+      "purposes": [
+        "金融交易数字签名与密码保护"
+      ],
+      "sdkType": "第三方SDK",
+      "notes": "",
       "confidence": 0.9
     }
   ]

@@ -95,6 +95,8 @@ _KNOWN_SDK_VENDORS = (
     "商汤", "sensetime", "慧眼", "讯飞", "iflytek", "银联", "unionpay",
     "荣耀推送", "hihonor",
     "易道博识", "exocr", "梆梆", "everisk", "mpaas",
+    "倍孜", "beizi", "博睿", "bonree", "岳鹰", "effirst",
+    "图灵盾", "zoloz", "一砂", "esand", "信安世纪", "infosec",
 )
 _SDK_FUNC_WORDS = (
     "推送", "统计", "定位", "地图", "崩溃", "风控", "埋点", "广告",

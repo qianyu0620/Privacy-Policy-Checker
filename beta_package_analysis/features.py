@@ -21,7 +21,7 @@ from .safety import safe_name
 
 # 加固壳特征：(显示名称, applicationName 前缀/子串, .so 特征, asset 特征, sdk_id)
 _PACKER_SIGNS: List[Tuple[str, Tuple[str, ...], Tuple[str, ...], Tuple[str, ...], Tuple[str, ...]]] = [
-    ("360 加固保", ("com.stub.StubApp", "com.qihoo.util"), ("libjiagu.so", "libjiagu_a64.so", "libjiagu_x86.so", "libprotectClass.so"), (), ("com.qihoo.util",)),
+    ("360 加固保", ("com.stub.StubApp", "com.qihoo.util", ".StubApp"), ("libjiagu.so", "libjiagu_a64.so", "libjiagu_x86.so", "libprotectClass.so", "libjg*_a64.so"), (".jgapp",), ("com.qihoo.util",)),
     ("腾讯乐固", ("com.tencent.StubShell",), ("libshella.so", "libtup.so", "libtosprotection"), ("0OO00l111l1l",), ("com.tencent.legu",)),
     ("梆梆加固", ("com.secneo.apkwrapper", "com.secshell"), ("libDexHelper.so", "libsecexe.so", "libsecmain.so", "libchaosvmp.so"), (), ("com.secneo",)),
     ("爱加密", ("s.h.e.l.l.S", "com.ijiami", "com.shell.SuperApplication"), ("libexec.so", "libexecmain.so"), ("ijiami.dat", "ijiami.ajm"), ("com.ijiami",)),
@@ -64,7 +64,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
     {
         "id": "map_location",
         "name": "地图定位与位置服务",
-        "sdkIds": ("com.amap.api", "com.baidu.map", "com.tencent.map", "com.google.maps", "com.qq.map.wx"),
+        "sdkIds": ("com.amap.api", "com.baidu.map", "com.tencent.map", "com.google.maps", "com.qq.map.wx", "com.indoor.location"),
         "sdkCats": ("地图定位",),
         "perms": ("ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION", "ACCESS_BACKGROUND_LOCATION", "ACCESS_WIFI_STATE", "LOCATION", "APPROXIMATELY_LOCATION", "LOCATION_IN_BACKGROUND", "GET_WIFI_INFO"),
         "apis": ("getLastKnownLocation", "requestLocationUpdates", "getCellLocation", "getAllCellInfo", "AMapLocationClient", "AMapLocationManager", "BDAbstractLocationListener", "TencentLocationManager", "TencentLBSLocationManager", "BMKLocationManager", "FusedLocationProviderClient", "CLLocationManager", "startUpdatingLocation", "wx.getLocation", "wx.chooseLocation", "wx.getFuzzyLocation", "my.getLocation", "AMapWX", "QQMapWX", "BMapWX", "amap_flutter_location", "flutter.baseflow.com/geolocator", "uni.getLocation", "plus.geolocation", "@ohos.geoLocationManager"),
@@ -90,7 +90,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
     {
         "id": "social_login_share",
         "name": "第三方账号登录与社交分享",
-        "sdkIds": ("com.tencent.mm.opensdk", "com.tencent.tauth", "com.sina.weibo", "com.umeng.share", "cn.sharesdk", "com.bytedance.douyin", "com.meituan.opensdk", "com.bilibili", "com.xingin"),
+        "sdkIds": ("com.tencent.mm.opensdk", "com.tencent.tauth", "com.sina.weibo", "com.umeng.share", "cn.sharesdk", "com.bytedance.douyin", "com.meituan.opensdk", "com.bilibili", "com.xingin", "com.vivo.account", "com.heytap.openid"),
         "sdkCats": (),
         "perms": (),
         "apis": ("WXApi", "sendReq", "TencentOAuth", "WeiboSDK", "UMShareAPI", "UMSocialManager", "wx.login", "wx.getUserProfile", "my.getAuthCode", "fluwx"),
@@ -103,7 +103,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
     {
         "id": "payment",
         "name": "在线支付与金融交易",
-        "sdkIds": ("com.alipay", "com.unionpay", "com.tencent.mm.opensdk.pay"),
+        "sdkIds": ("com.alipay", "com.unionpay", "com.tencent.mm.opensdk.pay", "com.jdpaysdk", "com.cmbchina.pb", "com.icbc.paysdk", "com.abchina.pbsdk", "com.ccb.pay", "com.boc.epay", "com.bankcomm.bcmpay"),
         "sdkCats": ("支付",),
         "perms": (),
         "apis": ("PayTask", "UPPayAssistEx", "AlipaySDK", "wx.requestPayment", "wx.requestOrderPayment", "my.tradePay", "tobias", "uni.requestPayment", "io.dcloud.feature.payment"),
@@ -129,7 +129,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
     {
         "id": "ads_shake",
         "name": "广告变现与摇一摇传感器交互",
-        "sdkIds": ("com.bytedance.openadsdk", "com.qq.e", "com.kwad", "com.baidu.mobads", "com.mbridge", "com.applovin", "com.unity3d.ads", "com.vungle", "com.xiaomi.ad", "com.opos.mobad", "com.vivo.mobilead", "com.alimama", "topon", "tradplus", "inmobi", "com.sigmob", "com.jd.ad"),
+        "sdkIds": ("com.bytedance.openadsdk", "com.qq.e", "com.kwad", "com.baidu.mobads", "com.mbridge", "com.applovin", "com.unity3d.ads", "com.vungle", "com.xiaomi.ad", "com.opos.mobad", "com.vivo.mobilead", "com.alimama", "topon", "tradplus", "inmobi", "com.sigmob", "com.jd.ad", "com.beizi.ad"),
         "sdkCats": ("广告营销",),
         "perms": (),
         "apis": ("TTAdSdk", "GDTAdSdk", "KsAdSDK", "ATSDK", "BUAdSDKManager", "GDTSDKConfig", "KSAdSDKManager", "getDefaultSensor", "SensorEventListener", "CMMotionManager", "startAccelerometerUpdates", "startGyroUpdates", "startDeviceMotionUpdates", "wx.onAccelerometerChange", "wx.startAccelerometer", "wx.onGyroscopeChange", "uni.onAccelerometerChange"),
@@ -142,7 +142,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
     {
         "id": "analytics_crash",
         "name": "统计埋点、归因与崩溃监控",
-        "sdkIds": ("com.umeng", "com.tencent.mta", "com.tencent.beacon", "com.baidu.mobstat", "com.growingio", "com.sensorsdata", "cn.thinkingdata", "com.analysys", "com.tendcloud", "com.reyun", "volc.applog", "com.tencent.bugly", "com.umeng.crash", "com.pgyer", "com.bugtags", "com.kscrash", "com.aladdin.miniapp", "com.sensorsdata.miniapp", "com.umeng.miniapp"),
+        "sdkIds": ("com.umeng", "com.tencent.mta", "com.tencent.beacon", "com.baidu.mobstat", "com.growingio", "com.sensorsdata", "cn.thinkingdata", "com.analysys", "com.tendcloud", "com.reyun", "volc.applog", "com.tencent.bugly", "com.umeng.crash", "com.pgyer", "com.bugtags", "com.kscrash", "com.aladdin.miniapp", "com.sensorsdata.miniapp", "com.umeng.miniapp", "com.bonree.sdk", "com.uc.crashsdk"),
         "sdkCats": ("统计分析", "崩溃监控"),
         "perms": (),
         "apis": ("UMConfigure", "SensorsDataAPI", "SensorsAnalyticsSDK", "AppLog", "UserAction", "CrashReport", "wx.uma", "sensors_analytics_flutter_plugin"),
@@ -155,7 +155,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
     {
         "id": "device_id_antifraud",
         "name": "设备标识（OAID/指纹）与反欺诈风控",
-        "sdkIds": ("com.bun.miitmdid", "com.gzuliyujiang.oaid", "com.alibaba.utdid", "com.tongdun", "com.geetest", "com.ishumei", "com.dingxiang", "com.tencent.captcha", "com.netease.nis", "com.shuzilm", "com.zx.sdk", "com.alibaba.wireless.security", "com.bangcle.everisk"),
+        "sdkIds": ("com.bun.miitmdid", "com.gzuliyujiang.oaid", "com.alibaba.utdid", "com.tongdun", "com.geetest", "com.ishumei", "com.dingxiang", "com.tencent.captcha", "com.netease.nis", "com.shuzilm", "com.zx.sdk", "com.alibaba.wireless.security", "com.bangcle.everisk", "com.tencent.turingcam"),
         "sdkCats": ("风控安全",),
         "perms": ("READ_PHONE_STATE", "APP_TRACKING_CONSENT"),
         "apis": ("getDeviceId", "getImei", "getMeid", "getSubscriberId", "getMacAddress", "getSerial", "getOAID", "ANDROID_ID", "MdidSdkHelper", "AdvertisingIdClient", "IdentifierManager", "UTDevice", "SmAntiFraud", "FMAgent", "FMDeviceManager", "DXRisk", "MediaDrm", "SystemProperties", "ZXManager", "/sys/class/net/wlan0/address", "identifierForVendor", "advertisingIdentifier", "ASIdentifierManager", "SecItemCopyMatching", "plus.device", "dev.fluttercommunity.plus/device_info", "@ohos.identifier.oaid", "deviceInfo.ODID"),
@@ -168,7 +168,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
     {
         "id": "biometric_kyc",
         "name": "实人认证与生物识别核身",
-        "sdkIds": ("com.megvii", "com.sensetime", "com.tencent.youtu", "com.alibaba.security", "com.tencent.wbcloud", "com.baidu.idl.face"),
+        "sdkIds": ("com.megvii", "com.sensetime", "com.tencent.youtu", "com.alibaba.security", "com.tencent.wbcloud", "com.baidu.idl.face", "com.dtf.face", "com.esandinfo"),
         "sdkCats": (),
         "perms": ("USE_BIOMETRIC", "USE_FINGERPRINT", "BODY_SENSORS"),
         "apis": ("BiometricPrompt", "FaceID", "LAContext", "WbCloudFaceVerifySdk", "WBFaceVerifyCustomerService", "ZIMFacade", "wx.startFacialRecognitionVerify", "wx.startFacialRecognitionVerifyAndUploadVideo", "wx.startSoterAuthentication"),
@@ -181,7 +181,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
     {
         "id": "media_av_voice",
         "name": "扫码拍摄、音视频通话与语音识别",
-        "sdkIds": ("com.tencent.trtc", "io.agora", "im.zego", "com.aliyun.player", "com.ksyun", "com.alibaba.livecloud", "com.iflytek", "com.baidu.speech", "com.ezviz", "com.lechange", "tv.danmaku.ijk.media", "com.google.mlkit.barcode"),
+        "sdkIds": ("com.tencent.trtc", "io.agora", "im.zego", "com.aliyun.player", "com.ksyun", "com.alibaba.livecloud", "com.iflytek", "com.baidu.speech", "com.ezviz", "com.lechange", "tv.danmaku.ijk.media", "com.google.mlkit.barcode", "org.webrtc", "org.vosk"),
         "sdkCats": ("音视频", "直播"),
         "perms": ("CAMERA", "RECORD_AUDIO"),
         "apis": ("openCamera", "takePicture", "MediaRecorder", "AVCaptureDevice", "AVAudioRecorder", "wx.createCameraContext", "wx.scanCode", "wx.getRecorderManager", "uni.scanCode"),
@@ -246,7 +246,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
     {
         "id": "cross_platform_hotfix",
         "name": "跨端容器与动态热更新",
-        "sdkIds": ("com.taobao.sophix", "com.tencent.tinker", "com.meituan.robust", "io.dcloud", "io.flutter", "com.facebook.react", "org.apache.cordova", "com.getcapacitor", "com.tencent.smtt", "com.uc.webview", "org.xwalk", "com.pichillilorenzo.flutter_inappwebview"),
+        "sdkIds": ("com.taobao.sophix", "com.tencent.tinker", "com.meituan.robust", "io.dcloud", "io.flutter", "com.facebook.react", "org.apache.cordova", "com.getcapacitor", "com.tencent.smtt", "com.uc.webview", "org.xwalk", "com.pichillilorenzo.flutter_inappwebview", "com.just.agentweb"),
         "sdkCats": ("热更新", "WebView内核"),
         "perms": ("REQUEST_INSTALL_PACKAGES",),
         "apis": ("DexClassLoader", "InMemoryDexClassLoader", "addJavascriptInterface", "dlopen", "WKUserContentController", "addUserScript"),
@@ -343,6 +343,7 @@ def detect_packer_and_frameworks(pkg: Dict[str, Any], platform: str = "android",
     app_name = str(manifest.get("applicationName") or pkg.get("applicationName") or "")
     so_names = [str(s).rsplit("/", 1)[-1].lower() for s in _as_list(pkg.get("nativeLibs")) if isinstance(s, str)]
     assets = [str(a).lower() for a in _as_list(pkg.get("assets")) if isinstance(a, str)]
+    so_names += [a.rsplit("/", 1)[-1] for a in assets if a.endswith(".so")]
     entries = [str(e).lower() for e in _as_list(pkg.get("entries")) if isinstance(e, str)]
     pkgs = [str(p).lower() for p in _as_list(pkg.get("packages")) if isinstance(p, str)]
     fws = [str(f).lower() for f in _as_list(pkg.get("thirdPartyFrameworks")) if isinstance(f, str)]

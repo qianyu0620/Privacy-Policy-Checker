@@ -260,7 +260,7 @@ def _parse_apk(data: bytes) -> Dict[str, Any]:
             need_pol = (
                 (0 < info.file_size <= _MAX_SO_POLICY_FILE and so_policy_budget > 0)
                 if (is_so and not is_primary_libapp)
-                else ((low.endswith(_TEXTY) or _looks_binary_entry(name)) and policy_budget > 0)
+                else (low.endswith(_TEXTY) and policy_budget > 0)
             )
             need_uni = (
                 name.startswith("assets/apps/")
