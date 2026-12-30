@@ -67,7 +67,9 @@ def decode_image(value: str) -> bytes:
                     dims = (w, h)
                     break
                 pos += seg_len
-            if dims is not None and (dims[0] <= 0 or dims[1] <= 0 or dims[0] * dims[1] > MAX_PIXELS):
+            if dims is None:
+                raise ValueError("图片内容无效")
+            if dims[0] <= 0 or dims[1] <= 0 or dims[0] * dims[1] > MAX_PIXELS:
                 raise ValueError("图片像素数量过大")
         else:
             raise ValueError("图片格式必须为 PNG/JPEG")

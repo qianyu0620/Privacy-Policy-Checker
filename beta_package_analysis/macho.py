@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import re
 import struct
 import zipfile
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -121,7 +122,13 @@ _IOS_SDK_GATES: List[Tuple[str, str, str, Tuple[str, ...], List[str]]] = [
     ("com.amap.api", "高德 iOS 定位 SDK", "AMapLocationManager", ("updatePrivacyShow", "updatePrivacyAgree"), ["5.2.1.7", "5.5.2.3"]),
     ("com.baidu.map", "百度 iOS 定位 SDK", "BMKLocationManager", ("setAgreePrivacy",), ["5.2.1.7", "5.5.2.3"]),
     ("com.tencent.map", "腾讯 iOS 定位 SDK", "TencentLBSLocationManager", ("setUserAgreePrivacy",), ["5.2.1.7", "5.5.2.3"]),
+    ("com.umeng", "友盟 iOS 统计 SDK", "UMConfigure", ("preInit", "initWithAppkey"), ["5.2.1.7", "5.2.1.4"]),
+    ("cn.jiguang.jpush", "极光推送 iOS SDK", "JPUSHService", ("setPrivacy", "registrationID"), ["5.2.1.7", "5.2.4.3"]),
+    ("com.mob", "MobTech iOS SDK", "MobSDK", ("uploadPrivacyPermissionStatus",), ["5.2.1.7"]),
+    ("com.sensorsdata", "神策 iOS 统计 SDK", "SensorsAnalyticsSDK", ("startWithConfigOptions",), ["5.2.1.7", "5.2.1.4"]),
 ]
+
+_OBJC_CLASS_SYM_RE = re.compile(rb"_?OBJC_(?:CLASS|METACLASS)_\$_([A-Za-z0-9_.$]{2,120})")
 
 
 def _is_third_party_objc_class(cls_name: str) -> bool:
@@ -132,7 +139,8 @@ def _is_third_party_objc_class(cls_name: str) -> bool:
     return True
 
 
-def _eval_ios_sdk_gates(all_classes: Set[str], all_selectors: Set[str], all_syms: Set[str]) -> List[Dict[str, Any]]:
+def _eval_ios_sdk_gates(all_classes: Set[str], all_selectors: Set[str], all_syms: Set[str],
+                        *, is_embedded_framework: bool = False) -> List[Dict[str, Any]]:
     gates: List[Dict[str, Any]] = []
     sel_bases = {s.split(":", 1)[0] for s in all_selectors}
     sym_norm = {s.lstrip("_") for s in all_syms}
@@ -147,11 +155,19 @@ def _eval_ios_sdk_gates(all_classes: Set[str], all_selectors: Set[str], all_syms
         present = []
         missing = []
         for m in req_methods:
-            if m in sel_bases or any(s.startswith(m) for s in sel_bases):
+            # 内嵌动态框架自身定义了 SDK 的合规方法名（__objc_methname），
+            # 不能当作宿主 App 已调用该前置方法的依据。
+            if (not is_embedded_framework) and (m in sel_bases or any(s.startswith(m) for s in sel_bases)):
                 present.append(m)
             else:
                 missing.append(m)
         status = "missing" if missing else "present"
+        if is_embedded_framework:
+            detail = f"内嵌框架检出 {trigger_cls}，需核实主二进制是否调用合规前置方法：{'、'.join(req_methods)}"
+        elif missing:
+            detail = f"检出 {trigger_cls}，但主二进制未见隐私合规前置方法：{'、'.join(missing)}"
+        else:
+            detail = f"检出 {trigger_cls} 及合规前置方法：{'、'.join(present)}（仍需动态确认调用时序先于初始化）"
         gates.append({
             "sdkId": sdk_id,
             "sdkName": sdk_name,
@@ -162,11 +178,8 @@ def _eval_ios_sdk_gates(all_classes: Set[str], all_selectors: Set[str], all_syms
             "status": status,
             "suggested": "倾向不符合" if status == "missing" else "需实测",
             "rules": list(rules),
-            "detail": (
-                f"检出 {trigger_cls}，但主二进制/框架未见隐私合规前置方法：{'、'.join(missing)}"
-                if missing else
-                f"检出 {trigger_cls} 及合规前置方法：{'、'.join(present)}（仍需动态确认调用时序先于初始化）"
-            ),
+            "fromEmbeddedFramework": bool(is_embedded_framework),
+            "detail": detail,
         })
     return gates
 
@@ -184,10 +197,15 @@ def _extract_cstrings(blob: bytes, limit: int = 200_000) -> List[str]:
     return out
 
 
-_IOS_SYM_PREFILTER_BYTES = tuple(
-    s.encode("ascii", "ignore") for s, *_ in _IOS_SYMBOL_RULES
-) + tuple(
-    s.encode("ascii", "ignore") for _sid, _sn, s, _rm, _rl in _IOS_SDK_GATES
+_IOS_SYM_PREFILTER_BYTES = tuple(dict.fromkeys(
+    tuple(s.encode("ascii", "ignore") for s, *_ in _IOS_SYMBOL_RULES)
+    + tuple(s.encode("ascii", "ignore") for _sid, _sn, s, _rm, _rl in _IOS_SDK_GATES)
+    + tuple(m.encode("ascii", "ignore") for _sid, _sn, _t, rms, _rl in _IOS_SDK_GATES for m in rms)
+))
+_IOS_SYM_TOKEN_RE = re.compile(
+    rb"(?<![A-Za-z0-9])(" + b"|".join(
+        re.escape(b) for b in sorted(_IOS_SYM_PREFILTER_BYTES, key=len, reverse=True) if b
+    ) + rb")(?![A-Za-z0-9])"
 )
 
 
@@ -231,7 +249,8 @@ def _select_macho_slices(data: bytes) -> List[Tuple[int, int]]:
     return []
 
 
-def _parse_macho_slice(buf: bytes, base: int, size: int, binary_name: str) -> Dict[str, Any]:
+def _parse_macho_slice(buf: bytes, base: int, size: int, binary_name: str,
+                       *, is_embedded_framework: bool = False) -> Dict[str, Any]:
     end = base + size
     if size < 28 or end > len(buf):
         return {}
@@ -285,22 +304,21 @@ def _parse_macho_slice(buf: bytes, base: int, size: int, binary_name: str) -> Di
             sym_abs = base + symoff
             str_abs = base + stroff
             ent_sz = 16 if is_64 else 12
-            if 0 < nsyms <= _MAX_SYMS and sym_abs + nsyms * ent_sz <= end and str_abs + strsize <= end:
+            if 0 < nsyms <= _MAX_SYMS and sym_abs + nsyms * ent_sz <= end and 0 < strsize <= _MAX_BINARY_BYTES and str_abs + strsize <= end:
                 str_end = str_abs + strsize
                 strtab = buf[str_abs:str_end]
-                if (b"OBJC_CLASS_$_" in strtab) or any(tok in strtab for tok in _IOS_SYM_PREFILTER_BYTES):
-                    unpack_u32 = struct.Struct(endian + "I").unpack_from
-                    for si in range(nsyms):
-                        n_strx = unpack_u32(buf, sym_abs + si * ent_sz)[0]
-                        if n_strx == 0 or str_abs + n_strx >= str_end:
-                            continue
-                        s_pos = str_abs + n_strx
-                        nul = buf.find(b"\x00", s_pos, min(str_end, s_pos + 256))
-                        if nul <= s_pos:
-                            continue
-                        sym = buf[s_pos:nul].decode("ascii", "ignore")
-                        if sym:
-                            symbols.add(sym)
+                # 直接在 strtab 上跑单次 C 正则提取 ObjC 类与目标符号，替代数十万次 Python struct.unpack_from
+                if b"OBJC_" in strtab:
+                    for m in _OBJC_CLASS_SYM_RE.finditer(strtab):
+                        full_s = m.group(0).decode("ascii", "ignore")
+                        if full_s:
+                            symbols.add(full_s)
+                        if len(symbols) >= 4000:
+                            break
+                for m in _IOS_SYM_TOKEN_RE.finditer(strtab):
+                    tok_s = m.group(1).decode("ascii", "ignore")
+                    if tok_s:
+                        symbols.add(tok_s)
 
         elif cmd == LC_SEGMENT_64 and cmdsize >= 72:
             nsects = struct.unpack_from(endian + "I", buf, cmd_off + 64)[0]
@@ -381,7 +399,10 @@ def _parse_macho_slice(buf: bytes, base: int, size: int, binary_name: str) -> Di
             if _is_third_party_objc_class(cn):
                 third_party_classes.add(cn)
     objc_classes_sorted = sorted(third_party_classes)[:600]
-    gates = _eval_ios_sdk_gates(third_party_classes | objc_classnames, objc_methnames, norm_syms)
+    gates = _eval_ios_sdk_gates(
+        third_party_classes | objc_classnames, objc_methnames, norm_syms,
+        is_embedded_framework=is_embedded_framework,
+    )
 
     eps = endpoints_mod.extract_endpoints(cstring_blobs)
     return {
@@ -394,7 +415,8 @@ def _parse_macho_slice(buf: bytes, base: int, size: int, binary_name: str) -> Di
     }
 
 
-def scan_macho_bytes(data: bytes, binary_name: str = "main") -> Dict[str, Any]:
+def scan_macho_bytes(data: bytes, binary_name: str = "main",
+                     *, is_embedded_framework: bool = False) -> Dict[str, Any]:
     """解析单个 Mach-O 二进制（Thin 或 Fat）。"""
     empty: Dict[str, Any] = {
         "linkedFrameworks": [],
@@ -411,7 +433,7 @@ def scan_macho_bytes(data: bytes, binary_name: str = "main") -> Dict[str, Any]:
     if not slices:
         return empty
     s_off, s_size = slices[0]
-    res = _parse_macho_slice(buf, s_off, s_size, binary_name)
+    res = _parse_macho_slice(buf, s_off, s_size, binary_name, is_embedded_framework=is_embedded_framework)
     return res or empty
 
 
@@ -472,7 +494,8 @@ def scan_ipa_macho(zf: zipfile.ZipFile, root: str, executable: str = "",
         if not slices:
             continue
         budget -= len(raw)
-        res = scan_macho_bytes(raw, binary_name=info.filename.rsplit("/", 1)[-1])
+        is_fw = "/Frameworks/" in info.filename.replace("\\", "/")
+        res = scan_macho_bytes(raw, binary_name=info.filename.rsplit("/", 1)[-1], is_embedded_framework=is_fw)
         scanned.append(info.filename)
         for fw in res.get("linkedFrameworks") or []:
             if fw not in seen_fw and len(linked_fws) < 200:
@@ -494,7 +517,10 @@ def scan_ipa_macho(zf: zipfile.ZipFile, root: str, executable: str = "",
         for g in res.get("sdkComplianceGates") or []:
             sid = g.get("sdkId") or ""
             prev = gates_by_id.get(sid)
-            if prev is None or (prev.get("status") == "missing" and g.get("status") == "present"):
+            # 内嵌动态框架的 gate 不能把主二进制的 missing 覆盖为 present
+            if prev is None:
+                gates_by_id[sid] = g
+            elif prev.get("status") == "missing" and g.get("status") == "present" and not g.get("fromEmbeddedFramework"):
                 gates_by_id[sid] = g
         if res.get("endpoints"):
             ep_parts.append(res["endpoints"])

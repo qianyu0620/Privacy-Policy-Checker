@@ -15,8 +15,12 @@ _H_NUM = re.compile(
     r"|第[一二三四五六七八九十百]+[章节条]"
     r"|\d{1,3}(?:\.\d{1,3}){1,3}\s*\S"
     r"|\d{1,3}[、.．]\s*\S"
-    r"|[（(]\d{1,3}[)）])"
+    r"|[（(]\d{1,3}[)）]"
+    r"|#{1,4}\s+\S"
+    r"|【[^】]{2,30}】$)"
 )
+_TOC_LINE_RE = re.compile(r"^(?:目录|本(?:隐私)?政策将帮助您了解|内容提要|导览)\s*[：:]?")
+_TOC_MULTI_NUM_RE = re.compile(r"(?:\d{1,2}[、.．]|[（(][一二三四五六七八九十]+[）)])")
 _HAS_HTTP_URL_RE = re.compile(r"https?://", re.I)
 _SENT_SPLIT = re.compile(r"[。；;\n]")
 
@@ -45,6 +49,9 @@ class Policy:
     _norm: str = field(default=None, repr=False, compare=False)
 
     _offsets: object = field(default=None, repr=False, compare=False)
+    _section_spans: object = field(default=None, repr=False, compare=False)
+    _norm_headings: object = field(default=None, repr=False, compare=False)
+    _headings_set: object = field(default=None, repr=False, compare=False)
 
     # -- 检索工具 -------------------------------------------------------
     @property
@@ -92,92 +99,133 @@ class Policy:
                     return hits
         return hits
 
+    def _get_section_spans(self):
+        if self._section_spans is not None:
+            return self._section_spans
+        text = self.full_text
+        spans = []
+        search_pos = 0
+        for sec in self.sections:
+            body = sec.text.strip()
+            hd = (sec.heading or "").strip()
+            first_line = body.splitlines()[0].strip() if body else ""
+            anchor = (hd + "\n" + first_line) if (hd and first_line) else (hd or first_line)
+            sec_start = text.find(anchor, search_pos) if anchor else -1
+            if sec_start < 0 and hd:
+                sec_start = text.find(hd, search_pos)
+            if sec_start < 0 and first_line:
+                sec_start = text.find(first_line, search_pos)
+            if sec_start >= 0:
+                spans.append((sec_start, sec))
+                step = max(len(anchor), len(body))
+                search_pos = sec_start + max(1, step)
+        self._section_spans = spans
+        self._headings_set = set(self.headings)
+        return spans
+
+    @staticmethod
+    def _is_toc_paragraph(paragraph: str) -> bool:
+        p = (paragraph or "").strip()
+        if not p or len(p) > 260:
+            return False
+        if _TOC_LINE_RE.match(p):
+            return True
+        if len(_TOC_MULTI_NUM_RE.findall(p)) >= 3 and p.count("；") + p.count(";") >= 2:
+            return True
+        return False
+
     def evidence(self, kws: List[str], max_items: int = 3,
                  max_chars: int = 1200, prefer_section: bool = True) -> List[str]:
         """Return complete paragraph/section evidence around keyword hits.
 
-        A hit is mapped back to its owning paragraph; when available, the whole
-        section (heading plus paragraphs) is returned, bounded by ``max_chars``.
-        This avoids the old ``find`` snippets that cut sentences mid-paragraph.
+        Iterates beyond the first hit so Table-of-Contents / summary lines never
+        shadow substantive clause bodies. Caches section spans for O(1) lookup.
         """
         text = self.full_text
         norm = self.norm_text
+        spans = self._get_section_spans() if prefer_section else []
+        headings_set = self._headings_set if self._headings_set is not None else set(self.headings)
         found = []
+        toc_fallback = []
         for kw in kws:
             needle = _norm(kw)
-            if not needle: continue
-            pos = norm.find(needle)
-            if pos < 0: continue  # Never present an unverified model phrase as a quote.
-            lo, hi = self._offsets[pos], self._offsets[pos + len(needle) - 1] + 1
-            lo = text.rfind("\n", 0, lo) + 1
-            hi = text.find("\n", hi)
-            paragraph = text[lo:hi if hi >= 0 else None].strip()
-            quote = paragraph
-            if prefer_section:
-                matched_sec = None
-                search_pos = 0
-                spans = []
-                for sec in self.sections:
-                    body = sec.text.strip()
-                    hd = (sec.heading or "").strip()
-                    first_line = body.splitlines()[0].strip() if body else ""
-                    anchor = (hd + "\n" + first_line) if (hd and first_line) else (hd or first_line)
-                    sec_start = text.find(anchor, search_pos) if anchor else -1
-                    if sec_start < 0 and hd:
-                        sec_start = text.find(hd, search_pos)
-                    if sec_start < 0 and first_line:
-                        sec_start = text.find(first_line, search_pos)
-                    if sec_start >= 0:
-                        spans.append((sec_start, sec))
-                        step = max(len(anchor), len(body))
-                        search_pos = sec_start + max(1, step)
-                for idx_s, (s_start, sec) in enumerate(spans):
-                    s_end = spans[idx_s + 1][0] if idx_s + 1 < len(spans) else len(text)
-                    if s_start <= lo < s_end:
-                        matched_sec = sec
-                        break
-                if matched_sec is not None:
-                    body = matched_sec.text.strip()
-                    if len(body) <= max_chars and matched_sec.heading in self.headings:
-                        cand = body if body.startswith(matched_sec.heading) else matched_sec.heading + "\n" + body
-                        if len(cand) <= max_chars and needle in _norm(cand):
-                            quote = cand
-                else:
-                    for sec in self.sections:
-                        body = sec.text.strip()
-                        if paragraph in body and len(body) <= max_chars and sec.heading in self.headings:
-                            cand = body if body.startswith(sec.heading) else sec.heading + "\n" + body
+            if not needle:
+                continue
+            search_from = 0
+            picked = None
+            for _occ in range(8):
+                pos = norm.find(needle, search_from)
+                if pos < 0:
+                    break
+                search_from = pos + len(needle)
+                lo, hi = self._offsets[pos], self._offsets[pos + len(needle) - 1] + 1
+                p_lo = text.rfind("\n", 0, lo) + 1
+                p_hi = text.find("\n", hi)
+                paragraph = text[p_lo:p_hi if p_hi >= 0 else None].strip()
+                is_toc = self._is_toc_paragraph(paragraph)
+                quote = paragraph
+                if prefer_section and not is_toc:
+                    matched_sec = None
+                    for idx_s, (s_start, sec) in enumerate(spans):
+                        s_end = spans[idx_s + 1][0] if idx_s + 1 < len(spans) else len(text)
+                        if s_start <= p_lo < s_end:
+                            matched_sec = sec
+                            break
+                    if matched_sec is not None:
+                        body = matched_sec.text.strip()
+                        if len(body) <= max_chars and matched_sec.heading in headings_set:
+                            cand = body if body.startswith(matched_sec.heading) else matched_sec.heading + "\n" + body
                             if len(cand) <= max_chars and needle in _norm(cand):
                                 quote = cand
-                                break
-            hard_cap = max(int(max_chars or 1200), 240)
-            if quote and len(quote) > hard_cap:
-                hit_lo, hit_hi = self._offsets[pos], self._offsets[pos + len(needle) - 1] + 1
-                win_budget = max(16, hard_cap - 2)
-                if len(paragraph) <= hard_cap:
-                    quote = paragraph
-                else:
-                    center = (hit_lo + hit_hi) // 2
-                    w_lo = max(lo, center - win_budget // 2)
-                    w_hi = min(hi if hi >= 0 else len(text), w_lo + win_budget)
-                    if w_hi - w_lo < win_budget:
-                        w_lo = max(lo, w_hi - win_budget)
-                    # 尽量吸附到句界
-                    if w_lo > lo:
-                        p_end = max((text.rfind(sep, w_lo, min(hit_lo, w_lo + 120)) for sep in ("。", "；", "！", "？")), default=-1)
-                        if p_end >= w_lo:
-                            w_lo = p_end + 1
-                    p_end_lim = hi if hi >= 0 else len(text)
-                    if w_hi < p_end_lim:
-                        s_end = max((text.rfind(sep, max(hit_hi, w_hi - 120), w_hi) for sep in ("。", "；", "！", "？")), default=-1)
-                        if s_end >= hit_hi:
-                            w_hi = s_end + 1
-                    body_win = text[w_lo:w_hi].strip()
-                    prefix = "…" if w_lo > lo else ""
-                    suffix = "…" if w_hi < p_end_lim else ""
-                    quote = (prefix + body_win + suffix)[:hard_cap]
-            if quote and quote not in found: found.append(quote)
-            if len(found) >= max_items: break
+                    else:
+                        for sec in self.sections:
+                            body = sec.text.strip()
+                            if paragraph in body and len(body) <= max_chars and sec.heading in headings_set:
+                                cand = body if body.startswith(sec.heading) else sec.heading + "\n" + body
+                                if len(cand) <= max_chars and needle in _norm(cand):
+                                    quote = cand
+                                    break
+                hard_cap = max(int(max_chars or 1200), 240)
+                if quote and len(quote) > hard_cap:
+                    hit_lo, hit_hi = lo, hi
+                    win_budget = max(16, hard_cap - 2)
+                    if len(paragraph) <= hard_cap:
+                        quote = paragraph
+                    else:
+                        center = (hit_lo + hit_hi) // 2
+                        w_lo = max(p_lo, center - win_budget // 2)
+                        w_hi = min(p_hi if p_hi >= 0 else len(text), w_lo + win_budget)
+                        if w_hi - w_lo < win_budget:
+                            w_lo = max(p_lo, w_hi - win_budget)
+                        if w_lo > p_lo:
+                            p_end = max((text.rfind(sep, w_lo, min(hit_lo, w_lo + 120)) for sep in ("。", "；", "！", "？")), default=-1)
+                            if p_end >= w_lo:
+                                w_lo = p_end + 1
+                        p_end_lim = p_hi if p_hi >= 0 else len(text)
+                        if w_hi < p_end_lim:
+                            s_end = max((text.rfind(sep, max(hit_hi, w_hi - 120), w_hi) for sep in ("。", "；", "！", "？")), default=-1)
+                            if s_end >= hit_hi:
+                                w_hi = s_end + 1
+                        body_win = text[w_lo:w_hi].strip()
+                        prefix = "…" if w_lo > p_lo else ""
+                        suffix = "…" if w_hi < p_end_lim else ""
+                        quote = (prefix + body_win + suffix)[:hard_cap]
+                if is_toc:
+                    if quote and quote not in toc_fallback:
+                        toc_fallback.append(quote)
+                    continue
+                picked = quote
+                break
+            if picked and picked not in found:
+                found.append(picked)
+            if len(found) >= max_items:
+                break
+        if len(found) < max_items:
+            for q in toc_fallback:
+                if q not in found:
+                    found.append(q)
+                if len(found) >= max_items:
+                    break
         return found
 
     def count(self, *kws: str) -> int:
@@ -188,8 +236,9 @@ class Policy:
         norm_kws = [nk for nk in (_norm(k) for k in kws) if nk]
         if not norm_kws:
             return False
-        for h in self.headings:
-            nh = _norm(h)
+        if self._norm_headings is None:
+            self._norm_headings = [_norm(h) for h in self.headings]
+        for nh in self._norm_headings:
             if any(nk in nh for nk in norm_kws):
                 return True
         return False
@@ -724,21 +773,25 @@ def _read_pdf(path: str) -> str:
 
 def _split_sections(paragraphs: List[str], has_styles: bool, style_headings: List[str],
                     style_heading_idxs: Optional[set] = None):
-    """把段落折成小节。有标题样式的优先按精确索引切分；无样式的按编号形态识别。"""
+    """把段落折成小节。有标题样式的优先按精确索引切分；标题样式过少（<3）时兼容编号形态识别。"""
     sections: List[Section] = []
     headings: List[str] = []
+    use_num_fallback = (not has_styles) or (
+        len(style_headings or ()) == 1 and not bool(_H_NUM.match(style_headings[0]))
+    )
     cur_h = ""
     buf: List[str] = []
     for idx, t in enumerate(paragraphs):
+        is_style_h = False
         if has_styles:
-            is_h = (idx in style_heading_idxs) if style_heading_idxs is not None else (t in style_headings)
-        else:
-            is_h = (
-                len(t) <= 60
-                and bool(_H_NUM.match(t))
-                and not t.endswith("。")
-                and not _HAS_HTTP_URL_RE.search(t)
-            )
+            is_style_h = (idx in style_heading_idxs) if style_heading_idxs is not None else (t in style_headings)
+        is_h = is_style_h or (
+            use_num_fallback
+            and len(t) <= 60
+            and bool(_H_NUM.match(t))
+            and not t.endswith("。")
+            and not _HAS_HTTP_URL_RE.search(t)
+        )
         # 长段也可能以 "三、" 开头但其实是正文，加长度与句号限制
         if is_h:
             if buf:

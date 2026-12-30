@@ -14,6 +14,49 @@ _GLUED_URL_SPLIT_RE = re.compile(r"[;,|]+(?=https?://)", re.I)
 
 _BOILERPLATE_DOMAINS = frozenset({
     "schemas.android.com",
+    "schemas.xmlsoap.org",
+    "xmlns.jcp.org",
+    "java.sun.com",
+    "openjdk.java.net",
+    "jaxb.dev.java.net",
+    "mybatis.org",
+    "www.mybatis.org",
+    "springframework.org",
+    "www.springframework.org",
+    "hibernate.org",
+    "www.hibernate.org",
+    "jboss.org",
+    "www.jboss.org",
+    "codehaus.org",
+    "www.codehaus.org",
+    "qos.ch",
+    "www.qos.ch",
+    "joda.org",
+    "www.joda.org",
+    "reactivex.io",
+    "developer.android.com",
+    "source.android.com",
+    "developers.google.com",
+    "connectivitycheck.gstatic.com",
+    "clients3.google.com",
+    "captive.apple.com",
+    "github.com",
+    "raw.githubusercontent.com",
+    "gitee.com",
+    "npmjs.org",
+    "www.npmjs.org",
+    "npmjs.com",
+    "reactjs.org",
+    "vuejs.org",
+    "angular.io",
+    "nodejs.org",
+    "python.org",
+    "www.python.org",
+    "iana.org",
+    "www.iana.org",
+    "unicode.org",
+    "www.unicode.org",
+    "mit.edu",
     "www.w3.org",
     "w3.org",
     "ns.adobe.com",
@@ -54,8 +97,24 @@ _BOILERPLATE_DOMAINS = frozenset({
     "example.net",
 })
 
+_NON_GLOBAL_NETS = (
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("198.18.0.0/15"),
+    ipaddress.ip_network("192.0.2.0/24"),
+    ipaddress.ip_network("198.51.100.0/24"),
+    ipaddress.ip_network("203.0.113.0/24"),
+)
+_TEMPLATE_URL_RE = re.compile(r"(?:%[sdifuxX]|%\{|\$\{|\{\{|\{0\}|\{\d+\})")
+_STATIC_ASSET_EXT_RE = re.compile(r"\.(?:png|jpe?g|gif|svg|webp|ico|woff2?|ttf|otf|eot|css|map)(?:$|\?)", re.I)
+
 _DOC_URL_SUBSTRINGS = (
     "lbs.amap.com/api/android-location-sdk/guide/",
+    "lbs.amap.com/api/",
+    "lbsyun.baidu.com/",
+    "lbs.qq.com/",
+    "developer.huawei.com/",
+    "developers.weixin.qq.com/",
+    "open.weixin.qq.com/cgi-bin/showdocument",
 )
 
 _TRAILING_TRIM = ".,;:!?)>]}'\"\\`"
@@ -77,18 +136,26 @@ def _valid_host(host: str) -> bool:
     h = (host or "").strip().lower().rstrip(".")
     if not h or len(h) > 253:
         return False
+    if any(ch in h for ch in ("%", "{", "}", "$", "*", "\\", "'", '"')):
+        return False
     if h in ("localhost", "localhost.localdomain", "0.0.0.0") or h.endswith(".local"):
         return False
     if h in _BOILERPLATE_DOMAINS:
         return False
     if any(h.endswith("." + b) for b in (
-        "schemas.android.com", "w3.org", "ns.adobe.com", "openxmlformats.org",
-        "schemas.microsoft.com", "apple.com", "apache.org", "gnu.org", "ietf.org",
+        "schemas.android.com", "schemas.xmlsoap.org", "w3.org", "ns.adobe.com",
+        "openxmlformats.org", "schemas.microsoft.com", "apple.com", "apache.org",
+        "gnu.org", "ietf.org", "springframework.org", "hibernate.org", "eclipse.org",
     )):
         return False
     try:
         ip = ipaddress.ip_address(h)
-        if ip.is_loopback or ip.is_unspecified or ip.is_link_local:
+        if not getattr(ip, "is_global", True):
+            return False
+        if (ip.is_private or ip.is_loopback or ip.is_unspecified
+                or ip.is_link_local or ip.is_multicast or ip.is_reserved):
+            return False
+        if isinstance(ip, ipaddress.IPv4Address) and any(ip in net for net in _NON_GLOBAL_NETS):
             return False
         return True
     except ValueError:
@@ -129,6 +196,8 @@ def extract_endpoints(items: Iterable[Any], *, max_urls: int = MAX_URLS, max_dom
                 u = _clean_url(cand)
                 if len(u) < 10:
                     continue
+                if _TEMPLATE_URL_RE.search(u):
+                    continue
                 if any(doc_s in u.lower() for doc_s in _DOC_URL_SUBSTRINGS):
                     continue
                 try:
@@ -147,7 +216,7 @@ def extract_endpoints(items: Iterable[Any], *, max_urls: int = MAX_URLS, max_dom
                     urls.append(u)
                     if scheme == "https":
                         https_urls.append(u)
-                    else:
+                    elif not _STATIC_ASSET_EXT_RE.search(sp.path or ""):
                         http_urls.append(u)
 
     domains = [d for d, _ in domain_counts.most_common(max_domains)]

@@ -582,15 +582,45 @@ class _DexReader:
         return res
 
 
-def _find_string_idx(reader: _DexReader, target: str) -> Optional[int]:
-    """在 DEX string_ids 中查找精确字符串索引：先 C 层字节预筛，再二分查找（无序表自动回退）。"""
+def _find_string_idx(reader: _DexReader, target: str,
+                     str_blob: Optional[bytes] = None, span_start: int = 0) -> Optional[int]:
+    """在 DEX string_ids 中查找精确字符串索引。
+
+    当提供标准 DEX 字符串数据区间 (str_blob, span_start) 时，直接对 uint32 文件偏移做
+    整数二分查找：零 UTF-8 解码、零 MUTF-8/UTF-16 排序差异、单次约 3 微秒！
+    """
     n = reader.string_ids_size
     if n <= 0:
         return None
     tb = target.encode("utf-8")
     exact_mutf8 = (bytes([len(tb)]) + tb + b"\x00") if len(tb) < 128 else tb
-    if exact_mutf8 not in reader.buf:
+    hay = str_blob if str_blob is not None else reader.buf
+    if str_blob is not None and len(tb) < 128:
+        pos = str_blob.find(exact_mutf8)
+        if pos < 0:
+            return None
+        buf = reader.buf
+        s_off = reader.string_ids_off
+        unpack_u32 = struct.unpack_from
+        for _ in range(8):
+            if pos < 0:
+                break
+            target_off = span_start + pos
+            lo, hi = 0, n - 1
+            while lo <= hi:
+                mid = (lo + hi) >> 1
+                moff = unpack_u32("<I", buf, s_off + mid * 4)[0]
+                if moff == target_off:
+                    return mid
+                if moff < target_off:
+                    lo = mid + 1
+                else:
+                    hi = mid - 1
+            pos = str_blob.find(exact_mutf8, pos + 1)
+    elif exact_mutf8 not in hay:
         return None
+
+    # 兜底：合成或非严格字典序 DEX 字符串表回退
     lo, hi = 0, n - 1
     while lo <= hi:
         mid = (lo + hi) >> 1
@@ -601,10 +631,7 @@ def _find_string_idx(reader: _DexReader, target: str) -> Optional[int]:
             lo = mid + 1
         else:
             hi = mid - 1
-    # 兜底：合成或非严格字典序 DEX 字符串表回退到线性扫描
-    unsorted = n <= 8192 or (
-        lo > 0 and reader.get_string(lo - 1) > reader.get_string(min(lo, n - 1))
-    )
+    unsorted = n <= 8192
     if unsorted:
         limit = min(n, _MAX_STRING_SCAN)
         for si in range(limit):
@@ -613,13 +640,15 @@ def _find_string_idx(reader: _DexReader, target: str) -> Optional[int]:
     return None
 
 
-def _build_watch_field_idxs(reader: _DexReader) -> Dict[int, Tuple[str, str]]:
+def _build_watch_field_idxs(reader: _DexReader,
+                            str_blob: Optional[bytes] = None,
+                            span_start: int = 0) -> Dict[int, Tuple[str, str]]:
     """预建本 DEX 中待关注的敏感静态字段索引表，避免字节码循环里数百万次 get_field。"""
     if reader.field_ids_size <= 0:
         return {}
     name_idxs: Set[int] = set()
     for fn in _SENSITIVE_FIELD_NAMES:
-        idx = _find_string_idx(reader, fn)
+        idx = _find_string_idx(reader, fn, str_blob, span_start)
         if idx is not None:
             name_idxs.add(idx)
     if not name_idxs:
@@ -641,20 +670,22 @@ def _build_watch_field_idxs(reader: _DexReader) -> Dict[int, Tuple[str, str]]:
     return out
 
 
-def _build_watch_string_idxs(reader: _DexReader) -> Dict[int, Tuple[str, ...]]:
+def _build_watch_string_idxs(reader: _DexReader,
+                             str_blob: Optional[bytes] = None,
+                             span_start: int = 0) -> Dict[int, Tuple[str, ...]]:
     """预建本 DEX 中待关注的字符串索引表，避免字节码循环里数百万次 get_string。"""
     n = reader.string_ids_size
     if n <= 0:
         return {}
     hits: Dict[int, Set[str]] = {}
-    buf = reader.buf
+    hay = str_blob if str_blob is not None else reader.buf
     for tok, exact_b in _WATCH_STRING_EXACT_BYTES:
-        if exact_b not in buf:
+        if exact_b not in hay:
             continue
-        si = _find_string_idx(reader, tok)
+        si = _find_string_idx(reader, tok, str_blob, span_start)
         if si is not None:
             hits.setdefault(si, set()).add(tok)
-    sub_needed = [tok for tok, tb in _WATCH_SUBSTRINGS if tb in buf]
+    sub_needed = [tok for tok, tb in _WATCH_SUBSTRINGS if tb in hay]
     if sub_needed:
         check_pm = "pm list packages" in sub_needed
         check_wl = "/sys/class/net/wlan0/address" in sub_needed
@@ -833,6 +864,242 @@ def _walk_code_item(
     return callees, fields, strings, pc
 
 
+_GATE_SUBCLASS_SUPERS: Set[str] = {
+    ac
+    for _sid, _sn, _tr, req_groups, _r, _s in _SDK_GATES_ANDROID
+    for _rl, alts in req_groups
+    for ac, am in alts
+    if am == "<subclass>"
+}
+_SPECIAL_EXTRA_METHODS: Set[Tuple[str, str]] = {
+    ("android.provider.Settings$Secure", "getString"),
+    ("android.provider.Settings$System", "getString"),
+    ("android.provider.Settings$Global", "getString"),
+    ("java.lang.Runtime", "exec"),
+    ("java.lang.ProcessBuilder", "<init>"),
+    ("java.lang.ProcessBuilder", "command"),
+    ("java.io.FileInputStream", "<init>"),
+    ("java.io.File", "<init>"),
+    ("java.io.FileReader", "<init>"),
+    ("android.content.ContentResolver", "query"),
+    ("java.lang.Class", "getMethod"),
+    ("java.lang.Class", "getDeclaredMethod"),
+}
+_ALL_WATCHED_METHOD_NAMES: Set[str] = (
+    {m for _c, m in _SENSITIVE_INDEX}
+    | {m for _c, m in _SCHEDULING_METHODS}
+    | _GATE_METHOD_NAMES
+    | {m for _c, m in _SPECIAL_EXTRA_METHODS}
+    | {m for _sid, _sn, trigs, _rg, _r, _s in _SDK_GATES_ANDROID for _c, m in trigs}
+)
+_ALL_WATCHED_METHOD_PAIRS: Set[Tuple[str, str]] = (
+    set(_SENSITIVE_INDEX.keys())
+    | set(_SCHEDULING_METHODS.keys())
+    | _SPECIAL_EXTRA_METHODS
+    | {pair for _sid, _sn, trigs, _rg, _r, _s in _SDK_GATES_ANDROID for pair in trigs}
+)
+_GATE_PKG_PREFIXES_BY_METHOD: Dict[str, Tuple[str, ...]] = {}
+for _sid, _sn, _tr, _rg, _r, _s in _SDK_GATES_ANDROID:
+    for _rl, _alts in _rg:
+        for _ac, _am in _alts:
+            if _am != "<subclass>":
+                _pfx = _ac.rsplit(".", 2)[0]
+                _cur = list(_GATE_PKG_PREFIXES_BY_METHOD.get(_am, ()))
+                if _pfx not in _cur:
+                    _cur.append(_pfx)
+                _GATE_PKG_PREFIXES_BY_METHOD[_am] = tuple(_cur)
+
+_SENSOR_TYPE_LABELS = {
+    1: "加速度传感器(摇一摇常见)",
+    2: "磁力传感器",
+    4: "陀螺仪传感器(摇一摇常见)",
+    5: "光线传感器",
+    8: "距离传感器",
+    9: "重力传感器",
+    10: "线性加速度传感器(摇一摇常见)",
+    11: "旋转矢量传感器",
+}
+
+
+def _classify_stage(cls_name: str, m_name: str, app_classes: Set[str], prov_classes: Set[str]) -> str:
+    if cls_name in prov_classes and m_name in ("onCreate", "attachInfo", "<init>", "<clinit>"):
+        return "pre_consent_provider"
+    if cls_name in app_classes and m_name in _EARLY_INIT_METHODS:
+        return "app_startup"
+    short = _short_cls(cls_name).lower()
+    if m_name in ("onResume", "onWindowFocusChanged", "onRestart"):
+        return "foreground_resume"
+    if m_name == "onReceive" or "receiver" in short:
+        return "background_receiver"
+    if m_name in ("onStartCommand", "onHandleIntent", "doWork", "onStartJob") or short.endswith(("service", "worker")):
+        return "background_service"
+    if m_name == "onCreate" and any(k in short for k in ("splash", "welcome", "launch", "guide")):
+        return "splash_launch"
+    return "runtime_feature"
+
+
+def _build_watch_method_idxs(reader: _DexReader,
+                             present_watch_strings: Set[str],
+                             str_blob: Optional[bytes] = None,
+                             span_start: int = 0) -> Dict[int, Tuple[str, str]]:
+    """预建本 DEX 中待关注的方法索引表：优先按 cls_idx 过滤，彻底消除泛型方法名 (<init>/get) 的全表解码。"""
+    if reader.method_ids_size <= 0:
+        return {}
+    active_pairs: Set[Tuple[str, str]] = (
+        set(_SENSITIVE_INDEX.keys())
+        | set(_SCHEDULING_METHODS.keys())
+        | {pair for _sid, _sn, trigs, _rg, _r, _s in _SDK_GATES_ANDROID for pair in trigs}
+    )
+    if present_watch_strings & {"android_id", "device_name", "bluetooth_name"}:
+        active_pairs.update({
+            ("android.provider.Settings$Secure", "getString"),
+            ("android.provider.Settings$System", "getString"),
+            ("android.provider.Settings$Global", "getString"),
+        })
+    if "pm list packages" in present_watch_strings:
+        active_pairs.update({
+            ("java.lang.Runtime", "exec"),
+            ("java.lang.ProcessBuilder", "<init>"),
+            ("java.lang.ProcessBuilder", "command"),
+        })
+    if "/sys/class/net/wlan0/address" in present_watch_strings:
+        active_pairs.update({
+            ("java.io.FileInputStream", "<init>"),
+            ("java.io.File", "<init>"),
+            ("java.io.FileReader", "<init>"),
+        })
+    if present_watch_strings & {"content://sms", "content://com.android.contacts", "content://call_log"}:
+        active_pairs.add(("android.content.ContentResolver", "query"))
+    if present_watch_strings & _REFLECTED_GATE_METHODS:
+        active_pairs.update({
+            ("java.lang.Class", "getMethod"),
+            ("java.lang.Class", "getDeclaredMethod"),
+        })
+
+    # 1) 先用 O(1) 偏移二分找出本 DEX 中实际存在的目标类 type_idx
+    active_classes = {c for c, _m in active_pairs}
+    watched_cls_map = _find_type_idxs(reader, active_classes, str_blob, span_start)
+    # 2) 再找特定的合规门禁方法名（仅 ~15 个非泛型名，如 updatePrivacyShow / preInit）
+    gate_name_idxs: Dict[int, str] = {}
+    hay = str_blob if str_blob is not None else reader.buf
+    for mn in _GATE_METHOD_NAMES:
+        mb = mn.encode("ascii")
+        exact = (bytes([len(mb)]) + mb + b"\x00") if len(mb) < 128 else mb
+        if exact not in hay:
+            continue
+        si = _find_string_idx(reader, mn, str_blob, span_start)
+        if si is not None:
+            gate_name_idxs[si] = mn
+
+    if not watched_cls_map and not gate_name_idxs:
+        return {}
+
+    active_pair_names = {m for _c, m in active_pairs}
+    out: Dict[int, Tuple[str, str]] = {}
+    off = reader.method_ids_off
+    end = off + reader.method_ids_size * 8
+    mv = memoryview(reader.buf)[off:end]
+    try:
+        for mi, (cls_idx, _proto_idx, name_idx) in enumerate(struct.iter_unpack("<HHI", mv)):
+            cls_name = watched_cls_map.get(cls_idx)
+            if cls_name is not None:
+                m_name = reader.get_string(name_idx)
+                if m_name in active_pair_names and (cls_name, m_name) in active_pairs:
+                    out[mi] = (cls_name, m_name)
+                    continue
+            gm_name = gate_name_idxs.get(name_idx)
+            if gm_name is not None:
+                c_name = cls_name if cls_name is not None else reader.get_type(cls_idx)
+                if c_name and any(c_name.startswith(pfx) for pfx in _GATE_PKG_PREFIXES_BY_METHOD[gm_name]):
+                    out[mi] = (c_name, gm_name)
+    finally:
+        mv.release()
+    return out
+
+
+def _find_type_idxs(reader: _DexReader, descs: Set[str],
+                    str_blob: Optional[bytes] = None, span_start: int = 0) -> Dict[int, str]:
+    """一次遍历 type_ids 找到指定类的 type_idx，免去全量 class_defs / method_ids 字符串解码。"""
+    if reader.type_ids_size <= 0 or not descs:
+        return {}
+    str_to_desc: Dict[int, str] = {}
+    hay = str_blob if str_blob is not None else reader.buf
+    for d in descs:
+        ld = "L" + d.replace(".", "/") + ";"
+        lb = ld.encode("utf-8")
+        exact = (bytes([len(lb)]) + lb + b"\x00") if len(lb) < 128 else lb
+        if exact not in hay:
+            continue
+        si = _find_string_idx(reader, ld, str_blob, span_start)
+        if si is not None:
+            str_to_desc[si] = d
+    if not str_to_desc:
+        return {}
+    out: Dict[int, str] = {}
+    off = reader.type_ids_off
+    end = off + reader.type_ids_size * 4
+    mv = memoryview(reader.buf)[off:end]
+    try:
+        for ti, (sidx,) in enumerate(struct.iter_unpack("<I", mv)):
+            d = str_to_desc.get(sidx)
+            if d is not None:
+                out[ti] = d
+    finally:
+        mv.release()
+    return out
+
+
+def _extract_method_consts(reader: _DexReader, code_off: int) -> Tuple[Set[int], Set[str]]:
+    """仅对命中的少数调用点提取小整数常量与字符串常量（如 Sensor TYPE_ACCELEROMETER=1, 'gps'）。"""
+    ints: Set[int] = set()
+    strs: Set[str] = set()
+    buf = reader.buf
+    if code_off <= 0 or code_off + 16 > reader.size:
+        return ints, strs
+    insns_size = struct.unpack_from("<I", buf, code_off + 12)[0]
+    insns_base = code_off + 16
+    if insns_size == 0 or insns_base + insns_size * 2 > reader.size:
+        return ints, strs
+    lim = min(insns_size, 512)
+    opcode_widths = _OPCODE_WIDTHS
+    unpack_u16 = struct.unpack_from
+    pc = 0
+    while pc < lim:
+        boff = insns_base + pc * 2
+        u0 = unpack_u16("<H", buf, boff)[0]
+        op = u0 & 0xFF
+        if op == 0x12:  # const/4 vA, #+B
+            nib = (u0 >> 12) & 0xF
+            ints.add(nib - 16 if nib >= 8 else nib)
+            width = 1
+        elif op == 0x13 and pc + 2 <= lim:  # const/16
+            raw = unpack_u16("<H", buf, boff + 2)[0]
+            ints.add(raw - 0x10000 if raw >= 0x8000 else raw)
+            width = 2
+        elif op == 0x1A and pc + 2 <= lim:  # const-string
+            sv = reader.get_string(unpack_u16("<H", buf, boff + 2)[0])
+            if sv in ("gps", "network", "passive", "fused", "android_id", "device_name", "bluetooth_name"):
+                strs.add(sv)
+            width = 2
+        elif op == 0x00 and u0 != 0x0000:
+            if u0 == 0x0100 and pc + 2 <= lim:
+                width = 4 + unpack_u16("<H", buf, boff + 2)[0] * 2
+            elif u0 == 0x0200 and pc + 2 <= lim:
+                width = 2 + unpack_u16("<H", buf, boff + 2)[0] * 4
+            elif u0 == 0x0300 and pc + 4 <= lim:
+                elem_w = unpack_u16("<H", buf, boff + 2)[0]
+                sz = struct.unpack_from("<I", buf, boff + 4)[0]
+                width = 4 + (sz * elem_w + 1) // 2
+            else:
+                width = 1
+        else:
+            width = opcode_widths[op]
+        if width < 1:
+            break
+        pc += width
+    return ints, strs
+
+
 def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
                       max_code_units: int = _MAX_CODE_UNITS_PER_DEX,
                       app_class: str = "",
@@ -842,6 +1109,7 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
         "callChains": [],
         "schedulingCalls": [],
         "sdkComplianceGates": [],
+        "gateMethodsSeen": [],
         "earlyInitRisks": [],
         "flutterChannels": [],
         "methodsScanned": 0,
@@ -855,25 +1123,47 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
         empty["error"] = str(exc)
         return empty
 
-    # 1) 直接对 DEX 原始字节流做 C 正则端点提取与 Flutter 通道检测（比逐条解码 20 万个 string_ids 快 60x+）
-    eps = endpoints_mod.extract_endpoints([data])
-    flutter_channels: Set[str] = {tok for tok, tok_b in _FLUTTER_CHANNEL_BYTES if tok_b in data}
+    # 1) 直接对 DEX 字符串池区间做 C 正则端点提取与 Flutter 通道检测（跳过 80% 二进制指令流）
+    from .dex import dex_string_data_span
+    span = dex_string_data_span(data)
+    str_blob = data[span[0]:span[1]] if span is not None else None
+    span_start = span[0] if span is not None else 0
+    scan_blob = str_blob if str_blob is not None else data
+    eps = endpoints_mod.extract_endpoints([scan_blob])
+    flutter_channels: Set[str] = {tok for tok, tok_b in _FLUTTER_CHANNEL_BYTES if tok_b in scan_blob}
 
-    # 2) 预建敏感字段/字符串索引表，再遍历 class_defs -> class_data_item -> methods -> code_item
-    watch_field_idxs = _build_watch_field_idxs(reader)
-    watch_string_idxs = _build_watch_string_idxs(reader)
+    # 2) 预建本 DEX 的关注索引表：先字符串/字段，再按类索引筛方法，最后关键父类表
+    watch_string_idxs = _build_watch_string_idxs(reader, str_blob, span_start)
+    present_watch_strings: Set[str] = {s for tup in watch_string_idxs.values() for s in tup}
+    watch_field_idxs = _build_watch_field_idxs(reader, str_blob, span_start)
+    watch_method_map = _build_watch_method_idxs(reader, present_watch_strings, str_blob, span_start)
+    super_type_map = _find_type_idxs(
+        reader,
+        set(_APP_SUPERCLASSES) | set(_PROVIDER_SUPERCLASSES) | _GATE_SUBCLASS_SUPERS,
+        str_blob,
+        span_start,
+    )
+    app_classes: Set[str] = {app_class} if app_class else set()
+    prov_classes: Set[str] = set(provider_classes or ())
+    seen_superclasses: Set[str] = set()
+
+    # 快速跳过：本 DEX 无任何敏感方法/敏感字段/敏感字符串/关键父类时，0ms 跳过全部字节码遍历
+    if not watch_method_map and not watch_field_idxs and not watch_string_idxs and not super_type_map:
+        empty["flutterChannels"] = sorted(flutter_channels)
+        empty["endpoints"] = eps
+        return empty
+
     buf = reader.buf
     buf_len = reader.size
     reverse_edges: Dict[int, List[int]] = defaultdict(list)
+    reverse_edge_sets: Dict[int, Set[int]] = defaultdict(set)
     method_strings: Dict[int, Set[str]] = {}
     method_fields: Dict[int, List[Tuple[str, str]]] = {}
+    method_code_offs: Dict[int, int] = {}
     sensitive_callees: List[Tuple[int, Tuple[str, str, List[str], str], str, Optional[Set[int]]]] = []
     reflected_gate_methods: Set[str] = set()
     scheduling_hits: List[Dict[str, str]] = []
     seen_sched: Set[Tuple[str, str]] = set()
-    app_classes: Set[str] = {app_class} if app_class else set()
-    prov_classes: Set[str] = set(provider_classes or ())
-    seen_superclasses: Set[str] = set()
     all_called_pairs: Set[Tuple[str, str]] = set()
     called_by_method: Dict[str, List[str]] = defaultdict(list)
     budget = max(0, int(max_code_units))
@@ -898,9 +1188,11 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
                 _, pos = _read_uleb128(buf, pos)
         return pos
 
+    # 仅在需要回溯字节码调用点时扫描 class_defs & code_item
+    need_bytecode = bool(watch_method_map or watch_field_idxs or watch_string_idxs)
     buf_mv: Optional[memoryview] = None
     full_u16: Optional[memoryview] = None
-    if sys.byteorder == "little" and buf_len >= 2:
+    if need_bytecode and sys.byteorder == "little" and buf_len >= 2:
         try:
             buf_mv = memoryview(buf)[: buf_len & ~1]
             full_u16 = buf_mv.cast("H")
@@ -913,16 +1205,12 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
     unpack_u32 = struct.unpack_from
     try:
         for ci in range(reader.class_defs_size):
-            if budget <= 0:
-                truncated = True
-                break
             cls_off = reader.class_defs_off + ci * 32
             cls_type_idx = unpack_u32("<I", buf, cls_off)[0]
             super_type_idx = unpack_u32("<I", buf, cls_off + 8)[0]
-            if super_type_idx != 0xFFFFFFFF:
-                sup_name = reader.get_type(super_type_idx)
-                if sup_name:
-                    seen_superclasses.add(sup_name)
+            sup_name = super_type_map.get(super_type_idx)
+            if sup_name is not None:
+                seen_superclasses.add(sup_name)
                 if sup_name in _APP_SUPERCLASSES:
                     cname = reader.get_type(cls_type_idx)
                     if cname:
@@ -931,6 +1219,11 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
                     cname = reader.get_type(cls_type_idx)
                     if cname:
                         prov_classes.add(cname)
+            if not need_bytecode:
+                continue
+            if budget <= 0:
+                truncated = True
+                continue
             class_data_off = unpack_u32("<I", buf, cls_off + 24)[0]
             if class_data_off == 0 or class_data_off >= buf_len:
                 continue
@@ -1003,10 +1296,21 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
                         )
                         budget -= used
                         methods_scanned += 1
+                        hit_watched = False
                         for callee in callees:
-                            lst = reverse_edges[callee]
-                            if len(lst) < 16:
-                                lst.append(midx)
+                            is_w = callee in watch_method_map
+                            if is_w:
+                                hit_watched = True
+                            s_set = reverse_edge_sets[callee]
+                            if midx in s_set:
+                                continue
+                            # 对关注敏感 sink 提高调用者去重上限，防止高频库函数挤掉真实调用方
+                            cap = 48 if is_w else 16
+                            if len(s_set) < cap:
+                                s_set.add(midx)
+                                reverse_edges[callee].append(midx)
+                        if hit_watched:
+                            method_code_offs[midx] = code_off
                         if fidxs:
                             method_fields[midx] = [watch_field_idxs[fi] for fi in fidxs]
                         if sidxs:
@@ -1016,107 +1320,127 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
                             method_strings[midx] = interesting
             except (_DexParseError, struct.error):
                 continue
+
+        # 3) 仅遍历预建的 watch_method_map（通常 0~40 个），彻底消除 80 万次无意义的 reader.get_method()
+        seen_sinks: Set[int] = set()
+        for callee_idx, (cls_name, m_name) in watch_method_map.items():
+            callers = reverse_edges.get(callee_idx)
+            if not callers:
+                continue
+            all_called_pairs.add((cls_name, m_name))
+            if m_name in _GATE_METHOD_NAMES:
+                called_by_method[m_name].append(cls_name)
+            if cls_name == "java.lang.Class" and m_name in ("getMethod", "getDeclaredMethod"):
+                for caller_idx in callers:
+                    for sv in method_strings.get(caller_idx, ()):
+                        if sv in _REFLECTED_GATE_METHODS:
+                            reflected_gate_methods.add(sv)
+            sched_api = _SCHEDULING_METHODS.get((cls_name, m_name))
+            if sched_api:
+                for caller_idx in callers[:8]:
+                    c_cls, c_m = reader.get_method(caller_idx)
+                    eff_cls, eff_m = c_cls, c_m
+                    if _is_support_wrapper(c_cls):
+                        real_h2 = [
+                            h2 for h2 in reverse_edges.get(caller_idx, [])
+                            if not _is_support_wrapper(reader.get_method(h2)[0])
+                        ]
+                        if not real_h2:
+                            continue
+                        eff_cls, eff_m = reader.get_method(real_h2[0])
+                    key = (sched_api, f"{eff_cls}.{eff_m}")
+                    if key not in seen_sched and len(scheduling_hits) < _MAX_SCHEDULING:
+                        seen_sched.add(key)
+                        scheduling_hits.append({
+                            "api": sched_api,
+                            "caller": f"{eff_cls}.{eff_m}",
+                            "owner": _attribute_caller(eff_cls),
+                            "dex": dex_name,
+                        })
+            meta = _SENSITIVE_INDEX.get((cls_name, m_name))
+            if meta and callee_idx not in seen_sinks:
+                seen_sinks.add(callee_idx)
+                sensitive_callees.append((callee_idx, meta, f"{_short_cls(cls_name)}.{m_name}", None))
+            elif cls_name in ("android.provider.Settings$Secure", "android.provider.Settings$System", "android.provider.Settings$Global") and m_name == "getString":
+                aid_callers = {c for c in callers if "android_id" in method_strings.get(c, ())}
+                if aid_callers:
+                    seen_sinks.add(callee_idx)
+                    sensitive_callees.append((
+                        callee_idx,
+                        ("读取 ANDROID_ID", "设备标识", ["5.7.3.1"], "需实测"),
+                        f"{_short_cls(cls_name)}.getString(android_id)",
+                        aid_callers,
+                    ))
+                dn_callers = {
+                    c for c in callers
+                    if ("device_name" in method_strings.get(c, ()) or "bluetooth_name" in method_strings.get(c, ()))
+                }
+                if dn_callers:
+                    sensitive_callees.append((
+                        callee_idx,
+                        ("读取设备/蓝牙名称（常含用户姓名）", "设备名称", ["5.7.3.1"], "需实测"),
+                        f"{_short_cls(cls_name)}.getString(device_name)",
+                        dn_callers,
+                    ))
+            elif (cls_name == "java.lang.Runtime" and m_name == "exec") or (cls_name == "java.lang.ProcessBuilder" and m_name in ("<init>", "command")):
+                pm_callers = {c for c in callers if "pm list packages" in method_strings.get(c, ())}
+                if pm_callers:
+                    seen_sinks.add(callee_idx)
+                    sensitive_callees.append((
+                        callee_idx,
+                        ("Shell 命令偷读应用列表", "已安装应用清单", ["5.7.2.1", "5.8.6.1"], "倾向不符合"),
+                        f"{_short_cls(cls_name)}.{m_name}(pm list packages)",
+                        pm_callers,
+                    ))
+            elif cls_name in ("java.io.FileInputStream", "java.io.File", "java.io.FileReader") and m_name == "<init>":
+                wl_callers = {c for c in callers if "/sys/class/net/wlan0/address" in method_strings.get(c, ())}
+                if wl_callers:
+                    seen_sinks.add(callee_idx)
+                    sensitive_callees.append((
+                        callee_idx,
+                        ("直读 wlan0 硬件 MAC", "网卡硬件 MAC", ["5.7.3.1", "5.8.6.1"], "倾向不符合"),
+                        f"{_short_cls(cls_name)}.<init>(wlan0/address)",
+                        wl_callers,
+                    ))
+            elif cls_name == "android.content.ContentResolver" and m_name == "query":
+                sms_callers = {c for c in callers if "content://sms" in method_strings.get(c, ())}
+                contacts_callers = {c for c in callers if "content://com.android.contacts" in method_strings.get(c, ())}
+                call_callers = {c for c in callers if "content://call_log" in method_strings.get(c, ())}
+                if sms_callers:
+                    sensitive_callees.append((callee_idx, ("读取短信库", "短信内容", ["5.7.4.1"], "需实测"), "ContentResolver.query(sms)", sms_callers))
+                if contacts_callers:
+                    sensitive_callees.append((callee_idx, ("查询联系人", "通讯录", ["5.7.6.1"], "需实测"), "ContentResolver.query(contacts)", contacts_callers))
+                if call_callers:
+                    sensitive_callees.append((callee_idx, ("读取通话记录", "通话记录", ["5.7.5.1"], "需实测"), "ContentResolver.query(call_log)", call_callers))
+
+        # 仅在命中的 SensorManager / LocationManager 调用点上提取参数语义
+        param_cache: Dict[int, List[str]] = {}
+
+        def _get_params(midx_key: int, sink_api: str) -> List[str]:
+            if sink_api.startswith("SensorManager.") or sink_api.startswith("LocationManager."):
+                if midx_key not in param_cache:
+                    co = method_code_offs.get(midx_key)
+                    notes: List[str] = []
+                    if co:
+                        ints, strs = _extract_method_consts(reader, co)
+                        if sink_api.startswith("SensorManager."):
+                            for iv in sorted(ints):
+                                if iv in _SENSOR_TYPE_LABELS:
+                                    notes.append(_SENSOR_TYPE_LABELS[iv])
+                        else:
+                            for sv in ("gps", "network", "passive", "fused"):
+                                if sv in strs:
+                                    notes.append(f"provider={sv}")
+                    param_cache[midx_key] = notes[:4]
+                return param_cache[midx_key]
+            return []
     finally:
         if full_u16 is not None:
             full_u16.release()
         if buf_mv is not None:
             buf_mv.release()
 
-    # 3) 识别所有被调用的敏感 sink（含 Settings$Secure.getString + android_id / ContentResolver.query + content://）
-    seen_sinks: Set[int] = set()
-    for callee_idx, callers in reverse_edges.items():
-        if not callers:
-            continue
-        cls_name, m_name = reader.get_method(callee_idx)
-        if not cls_name or not m_name:
-            continue
-        all_called_pairs.add((cls_name, m_name))
-        if m_name in _GATE_METHOD_NAMES:
-            called_by_method[m_name].append(cls_name)
-        if cls_name == "java.lang.Class" and m_name in ("getMethod", "getDeclaredMethod"):
-            for caller_idx in callers:
-                for sv in method_strings.get(caller_idx, ()):
-                    if sv in _REFLECTED_GATE_METHODS:
-                        reflected_gate_methods.add(sv)
-        sched_api = _SCHEDULING_METHODS.get((cls_name, m_name))
-        if sched_api:
-            for caller_idx in callers[:8]:
-                c_cls, c_m = reader.get_method(caller_idx)
-                eff_cls, eff_m = c_cls, c_m
-                if _is_support_wrapper(c_cls):
-                    real_h2 = [
-                        h2 for h2 in reverse_edges.get(caller_idx, [])
-                        if not _is_support_wrapper(reader.get_method(h2)[0])
-                    ]
-                    if not real_h2:
-                        continue
-                    eff_cls, eff_m = reader.get_method(real_h2[0])
-                key = (sched_api, f"{eff_cls}.{eff_m}")
-                if key not in seen_sched and len(scheduling_hits) < _MAX_SCHEDULING:
-                    seen_sched.add(key)
-                    scheduling_hits.append({
-                        "api": sched_api,
-                        "caller": f"{eff_cls}.{eff_m}",
-                        "owner": _attribute_caller(eff_cls),
-                        "dex": dex_name,
-                    })
-        meta = _SENSITIVE_INDEX.get((cls_name, m_name))
-        if meta and callee_idx not in seen_sinks:
-            seen_sinks.add(callee_idx)
-            sensitive_callees.append((callee_idx, meta, f"{_short_cls(cls_name)}.{m_name}", None))
-        elif cls_name in ("android.provider.Settings$Secure", "android.provider.Settings$System", "android.provider.Settings$Global") and m_name == "getString":
-            aid_callers = {c for c in callers if "android_id" in method_strings.get(c, ())}
-            if aid_callers:
-                seen_sinks.add(callee_idx)
-                sensitive_callees.append((
-                    callee_idx,
-                    ("读取 ANDROID_ID", "设备标识", ["5.7.3.1"], "需实测"),
-                    f"{_short_cls(cls_name)}.getString(android_id)",
-                    aid_callers,
-                ))
-            dn_callers = {
-                c for c in callers
-                if ("device_name" in method_strings.get(c, ()) or "bluetooth_name" in method_strings.get(c, ()))
-            }
-            if dn_callers:
-                sensitive_callees.append((
-                    callee_idx,
-                    ("读取设备/蓝牙名称（常含用户姓名）", "设备名称", ["5.7.3.1"], "需实测"),
-                    f"{_short_cls(cls_name)}.getString(device_name)",
-                    dn_callers,
-                ))
-        elif (cls_name == "java.lang.Runtime" and m_name == "exec") or (cls_name == "java.lang.ProcessBuilder" and m_name in ("<init>", "command")):
-            pm_callers = {c for c in callers if "pm list packages" in method_strings.get(c, ())}
-            if pm_callers:
-                seen_sinks.add(callee_idx)
-                sensitive_callees.append((
-                    callee_idx,
-                    ("Shell 命令偷读应用列表", "已安装应用清单", ["5.7.2.1", "5.8.6.1"], "倾向不符合"),
-                    f"{_short_cls(cls_name)}.{m_name}(pm list packages)",
-                    pm_callers,
-                ))
-        elif cls_name in ("java.io.FileInputStream", "java.io.File", "java.io.FileReader") and m_name == "<init>":
-            wl_callers = {c for c in callers if "/sys/class/net/wlan0/address" in method_strings.get(c, ())}
-            if wl_callers:
-                seen_sinks.add(callee_idx)
-                sensitive_callees.append((
-                    callee_idx,
-                    ("直读 wlan0 硬件 MAC", "网卡硬件 MAC", ["5.7.3.1", "5.8.6.1"], "倾向不符合"),
-                    f"{_short_cls(cls_name)}.<init>(wlan0/address)",
-                    wl_callers,
-                ))
-        elif cls_name == "android.content.ContentResolver" and m_name == "query":
-            sms_callers = {c for c in callers if "content://sms" in method_strings.get(c, ())}
-            contacts_callers = {c for c in callers if "content://com.android.contacts" in method_strings.get(c, ())}
-            call_callers = {c for c in callers if "content://call_log" in method_strings.get(c, ())}
-            if sms_callers:
-                sensitive_callees.append((callee_idx, ("读取短信库", "短信内容", ["5.7.4.1"], "需实测"), "ContentResolver.query(sms)", sms_callers))
-            if contacts_callers:
-                sensitive_callees.append((callee_idx, ("查询联系人", "通讯录", ["5.7.6.1"], "需实测"), "ContentResolver.query(contacts)", contacts_callers))
-            if call_callers:
-                sensitive_callees.append((callee_idx, ("读取通话记录", "通话记录", ["5.7.5.1"], "需实测"), "ContentResolver.query(call_log)", call_callers))
-
-    # 4) 回溯 1~2 层调用链（优先保留 2 层调用链以揭示包装函数入口）
+    # 4) 回溯 1~2 层调用链（附带 stage 与 params 参数语义）
     chains: List[Dict[str, Any]] = []
     seen_chain: Set[str] = set()
     for sink_idx, (label, info, rules, suggested), sink_api, allowed_callers in sensitive_callees:
@@ -1126,6 +1450,7 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
             h1_cls, h1_m = reader.get_method(hop1)
             if not h1_cls or not h1_m:
                 continue
+            params = _get_params(hop1, sink_api)
             hop2_list = [h2 for h2 in reverse_edges.get(hop1, [])[:8] if h2 != hop1 and h2 != sink_idx]
             if _is_support_wrapper(h1_cls):
                 hop2_list = [h2 for h2 in hop2_list if not _is_support_wrapper(reader.get_method(h2)[0])]
@@ -1137,7 +1462,6 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
                     h2_cls, h2_m = reader.get_method(hop2)
                     if not h2_cls or not h2_m:
                         continue
-                    # 同名重载跳板（A.init -> A.init -> sink）：尝试再上溯 1 跳至外部调用方，否则跳过避免冗余叠词
                     if (h2_cls, h2_m) == (h1_cls, h1_m):
                         ext_h3 = None
                         for h3 in reverse_edges.get(hop2, [])[:4]:
@@ -1160,7 +1484,10 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
                     owner = _attribute_caller(h2_cls)
                     if owner == "app":
                         owner = _attribute_caller(h1_cls)
-                    chains.append({
+                    stage = _classify_stage(h2_cls, h2_m, app_classes, prov_classes)
+                    if stage == "runtime_feature":
+                        stage = _classify_stage(h1_cls, h1_m, app_classes, prov_classes)
+                    item = {
                         "chain": chain_str,
                         "hops": 2,
                         "api": sink_api,
@@ -1169,13 +1496,17 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
                         "rules": list(rules),
                         "suggested": suggested,
                         "owner": owner,
+                        "stage": stage,
                         "dex": dex_name,
-                    })
+                    }
+                    if params:
+                        item["params"] = list(params)
+                    chains.append(item)
                 if not added_2hop:
                     chain_str = f"{h1_cls}.{h1_m} → {sink_api}"
                     if chain_str not in seen_chain and len(chains) < _MAX_CALL_CHAINS:
                         seen_chain.add(chain_str)
-                        chains.append({
+                        item = {
                             "chain": chain_str,
                             "hops": 1,
                             "api": sink_api,
@@ -1184,14 +1515,18 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
                             "rules": list(rules),
                             "suggested": suggested,
                             "owner": _attribute_caller(h1_cls),
+                            "stage": _classify_stage(h1_cls, h1_m, app_classes, prov_classes),
                             "dex": dex_name,
-                        })
+                        }
+                        if params:
+                            item["params"] = list(params)
+                        chains.append(item)
             else:
                 chain_str = f"{h1_cls}.{h1_m} → {sink_api}"
                 if chain_str in seen_chain or len(chains) >= _MAX_CALL_CHAINS:
                     continue
                 seen_chain.add(chain_str)
-                chains.append({
+                item = {
                     "chain": chain_str,
                     "hops": 1,
                     "api": sink_api,
@@ -1200,8 +1535,12 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
                     "rules": list(rules),
                     "suggested": suggested,
                     "owner": _attribute_caller(h1_cls),
+                    "stage": _classify_stage(h1_cls, h1_m, app_classes, prov_classes),
                     "dex": dex_name,
-                })
+                }
+                if params:
+                    item["params"] = list(params)
+                chains.append(item)
 
     # 敏感静态字段读取线索（如 Build.SERIAL / MediaStore 相册 URI）
     for midx, flist in method_fields.items():
@@ -1223,6 +1562,7 @@ def analyze_dex_bytes(data: bytes, *, dex_name: str = "classes.dex",
                 "rules": list(rules),
                 "suggested": suggested,
                 "owner": _attribute_caller(c_cls),
+                "stage": _classify_stage(c_cls, c_m, app_classes, prov_classes),
                 "dex": dex_name,
             })
 

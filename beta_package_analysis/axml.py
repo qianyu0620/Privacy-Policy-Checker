@@ -236,6 +236,9 @@ def _chunk_header(buf: bytes, off: int) -> Tuple[int, int, int]:
     return ctype, hsize, size
 
 
+_MAX_STRING_POOL_COUNT = 2_000_000
+
+
 class _StringPool:
     """ResStringPool：UTF-8 与 UTF-16 两种编码都要支持。
 
@@ -250,17 +253,19 @@ class _StringPool:
         if hsize < 28 or size < 28:
             raise AxmlError("string pool header too small: %d" % hsize)
         self.count = _u32(buf, off + 8)
+        if self.count > _MAX_STRING_POOL_COUNT:
+            raise AxmlError("string pool count exceeds limit: %d" % self.count)
         self.flags = _u32(buf, off + 16)
         self.strings_start = _u32(buf, off + 20)
         if self.strings_start < hsize:
             raise AxmlError("string pool strings_start before header end")
         self.utf8 = bool(self.flags & 0x100)
         self.end = off + size
-        # 索引表紧跟在 header 之后
+        # 索引表紧跟在 header 之后；按需解包偏移避免大 resources.arsc 预分配数十万 int 列表
         idx_off = off + hsize
         if idx_off + self.count * 4 > self.end:
             raise AxmlError("string pool index overruns chunk")
-        self._offsets = list(struct.unpack_from("<%dI" % self.count, buf, idx_off)) if self.count else []
+        self._idx_off = idx_off
         self._base = off + self.strings_start
         self._buf = buf
         self._cache: Dict[int, str] = {}
@@ -271,7 +276,8 @@ class _StringPool:
         cached = self._cache.get(index)
         if cached is not None:
             return cached
-        pos = self._base + self._offsets[index]
+        rel_off = _u32(self._buf, self._idx_off + index * 4)
+        pos = self._base + rel_off
         text = ""
         try:
             text = self._read_utf8(pos) if self.utf8 else self._read_utf16(pos)
@@ -451,6 +457,8 @@ class Component:
     name: str
     exported: Optional[bool] = None
     permission: str = ""
+    read_permission: str = ""
+    write_permission: str = ""
     authorities: str = ""
     intent_actions: List[str] = field(default_factory=list)
 
@@ -503,9 +511,13 @@ class Manifest:
             "queriesPackages": list(self.queries_packages),
             "queriesIntents": list(self.queries_intents),
             "components": [
-                {"kind": c.kind, "name": c.name, "exported": c.exported,
-                 "permission": c.permission, "authorities": c.authorities,
-                 "intentActions": c.intent_actions}
+                {
+                    "kind": c.kind, "name": c.name, "exported": c.exported,
+                    "permission": c.permission, "authorities": c.authorities,
+                    "intentActions": c.intent_actions,
+                    **({"readPermission": c.read_permission} if c.read_permission else {}),
+                    **({"writePermission": c.write_permission} if c.write_permission else {}),
+                }
                 for c in self.components
             ],
         }
@@ -583,6 +595,8 @@ def read_manifest(buf: bytes) -> Manifest:
                 name=child.value("name"),
                 exported=exported,
                 permission=child.value("permission"),
+                read_permission=child.value("readPermission") if kind == "provider" else "",
+                write_permission=child.value("writePermission") if kind == "provider" else "",
                 authorities=child.value("authorities"),
             )
             for flt in child.find_all("intent-filter"):

@@ -363,11 +363,51 @@ def _facts_block(pkg: Dict[str, Any], platform: str) -> str:
     pcfg = _as_dict(pkg.get("privacyConfig"))
     if pcfg:
         upc = pcfg.get("usePrivacyCheck")
-        lines.append("小程序隐私配置：__usePrivacyCheck__=%s，agreePrivacyAuthorization=%s，privacy.json=%s" % (
+        role = str(pkg.get("packageRole") or "miniapp")
+        parts_n = int(pkg.get("parts") or 1)
+        lines.append("小程序隐私配置（类型=%s，分包数=%d）：__usePrivacyCheck__=%s，agreePrivacyAuthorization=%s，privacy.json=%s" % (
+            role, parts_n,
             "未配置" if upc is None else ("true" if upc else "false"),
             "有" if pcfg.get("hasAgreeButton") else "无",
             "有" if pcfg.get("hasPrivacyJson") else "无",
         ))
+    pdetails = [d for d in _as_list(cfg.get("pluginsDetail")) if isinstance(d, dict)]
+    if pdetails:
+        lines.append("引用微信小程序插件 %d 个：%s" % (
+            len(pdetails),
+            "、".join("%s(%s)" % (d.get("name") or d.get("alias") or "-", d.get("provider") or "-") for d in pdetails[:10]),
+        ))
+    emb_list = [str(x) for x in _as_list(cfg.get("embeddedAppIdList")) if x]
+    if emb_list:
+        lines.append("半屏嵌入小程序 %d 个：%s" % (len(emb_list), "、".join(emb_list[:10])))
+    bg_modes = [str(x) for x in _as_list(cfg.get("requiredBackgroundModes")) if x]
+    if bg_modes:
+        lines.append("后台运行模式：%s" % "、".join(bg_modes))
+    wcomps = [str(x) for x in _as_list(pkg.get("wxmlComponents")) if x]
+    if wcomps:
+        lines.append("敏感 WXML 组件：%s" % "、".join(wcomps))
+    wx_chains = [c for c in _as_list(pkg.get("callChains")) if isinstance(c, dict)]
+    if wx_chains:
+        lines.append("小程序调用链线索（模块@时机 -> 接口(参数) -> 流向，共 %d 条）：" % len(wx_chains))
+        for wc in wx_chains[:15]:
+            lines.append("  · %s" % str(wc.get("chain") or "")[:160])
+    mrisks = _as_dict(pkg.get("miniappRisks"))
+    if mrisks:
+        eu = _as_list(mrisks.get("earlyUngatedCalls"))
+        pl = _as_list(mrisks.get("pollingCalls"))
+        fs = _as_list(mrisks.get("forcedOpenSetting"))
+        sk = _as_list(mrisks.get("sensitiveStorageKeys"))
+        jj = _as_list(mrisks.get("jsJumpTargets"))
+        vp = _as_list(mrisks.get("vagueAuthPrompts"))
+        rparts = []
+        if eu: rparts.append("启动/首屏未门禁调用 %d 处" % len(eu))
+        if pl: rparts.append("定时器轮询 %d 处" % len(pl))
+        if fs: rparts.append("拒绝后强制引导授权 %d 处" % len(fs))
+        if sk: rparts.append("敏感本地缓存 %d 项" % len(sk))
+        if jj: rparts.append("代码跳转小程序 %d 个" % len(jj))
+        if vp: rparts.append("模糊授权用途 %d 处" % len(vp))
+        if rparts:
+            lines.append("小程序调用行为风险：" + "｜".join(rparts))
     eps = _as_dict(pkg.get("endpoints"))
     http_urls = [str(u) for u in _as_list(eps.get("httpUrls")) if u]
     domains = [str(d) for d in _as_list(eps.get("domains")) if d]

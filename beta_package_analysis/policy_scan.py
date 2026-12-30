@@ -240,7 +240,7 @@ def scan_zip(zf: zipfile.ZipFile, max_bytes: int = 64 * 1024 * 1024) -> Dict[str
         return {"hasEntry": False, "phrases": {}, "urls": [],
                 "httpsUrls": [], "httpUrls": [], "plaintextEntry": False,
                 "scanned": [], "skipped": "读取条目失败"}
-    from .dex import dex_sort_key
+    from .dex import dex_sort_key, dex_string_data_span
 
     all_targets = [n for n in names
                    if (n.lower().endswith(_TEXTY) or _looks_binary_entry(n))
@@ -254,6 +254,7 @@ def scan_zip(zf: zipfile.ZipFile, max_bytes: int = 64 * 1024 * 1024) -> Dict[str
     so_budget = min(max_bytes, _MAX_SO_POLICY_TOTAL)
     for name in targets:
         is_so = name.lower().endswith(".so")
+        is_dex = name.lower().endswith(".dex")
         try:
             info = zf.getinfo(name)
         except KeyError:
@@ -266,16 +267,23 @@ def scan_zip(zf: zipfile.ZipFile, max_bytes: int = 64 * 1024 * 1024) -> Dict[str
         try:
             with zf.open(info) as f:
                 actual_scanned.append(name)
-                while (so_budget if is_so else budget) > 0:
-                    cur = so_budget if is_so else budget
-                    b = f.read(min(_CHUNK, cur))
-                    if not b:
-                        break
-                    if is_so:
-                        so_budget -= len(b)
-                    else:
-                        budget -= len(b)
-                    acc.feed(b)
+                if is_dex and 0 < info.file_size <= budget:
+                    raw_dex = f.read(budget)
+                    span = dex_string_data_span(raw_dex)
+                    blob = raw_dex[span[0]:span[1]] if span is not None else raw_dex
+                    budget -= len(blob)
+                    acc.feed(blob)
+                else:
+                    while (so_budget if is_so else budget) > 0:
+                        cur = so_budget if is_so else budget
+                        b = f.read(min(_CHUNK, cur))
+                        if not b:
+                            break
+                        if is_so:
+                            so_budget -= len(b)
+                        else:
+                            budget -= len(b)
+                        acc.feed(b)
         except ZIP_ERRORS:
             pass
         acc.flush()

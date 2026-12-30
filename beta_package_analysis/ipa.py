@@ -329,17 +329,28 @@ def _map_apple_purpose(raw: str) -> str:
 
 
 def _privacy_manifest_owner(path: str, root: str) -> str:
-    """清单归属：主 App / 某第三方 framework / 某扩展。"""
-    if path == root + "PrivacyInfo.xcprivacy":
+    """清单归属：主 App / 某第三方 framework / 某扩展 / 资源 bundle。"""
+    norm = (path or "").replace("\\", "/")
+    root_n = (root or "").replace("\\", "/")
+    if norm == root_n + "PrivacyInfo.xcprivacy":
         return "main"
-    rest = path[len(root):] if path.startswith(root) else path
+    rest = norm[len(root_n):] if norm.startswith(root_n) else norm
+    parts = [p for p in rest.split("/") if p and p != "PrivacyInfo.xcprivacy"]
+    # 从内往外取最近的 .framework / .appex / .bundle 容器名，避免多个子框架折叠成 "Frameworks"
+    for seg in reversed(parts):
+        if seg.endswith(".framework"):
+            return seg[:-len(".framework")]
+        if seg.endswith(".appex"):
+            return seg[:-len(".appex")]
+        if seg.endswith(".bundle"):
+            return seg
     if rest.startswith("Frameworks/"):
         seg = rest[len("Frameworks/"):].split("/", 1)[0]
         return seg.split(".framework")[0]
     if rest.startswith("PlugIns/"):
         seg = rest[len("PlugIns/"):].split("/", 1)[0]
         return seg.split(".appex")[0]
-    return rest.split("/", 1)[0]
+    return parts[0] if parts else "unknown"
 
 
 def _parse_privacy_manifest(blob: bytes, owner: str) -> Optional[Dict[str, Any]]:
@@ -721,7 +732,8 @@ def _parse_ipa_zf_dict(out: Dict[str, Any], zf: zipfile.ZipFile) -> Dict[str, An
                     if len(raw) <= macho_budget and len(raw) >= 28 and _select_macho_slices(raw):
                         macho_budget -= len(raw)
                         try:
-                            mres = scan_macho_bytes(raw, binary_name=fn.rsplit("/", 1)[-1])
+                            is_fw = "/Frameworks/" in fn.replace("\\", "/")
+                            mres = scan_macho_bytes(raw, binary_name=fn.rsplit("/", 1)[-1], is_embedded_framework=is_fw)
                             m_scanned.append(fn)
                             for fw_name in mres.get("linkedFrameworks") or []:
                                 if fw_name not in seen_fw and len(linked_fws) < 200:
@@ -743,7 +755,9 @@ def _parse_ipa_zf_dict(out: Dict[str, Any], zf: zipfile.ZipFile) -> Dict[str, An
                             for g in mres.get("sdkComplianceGates") or []:
                                 sid = g.get("sdkId") or ""
                                 prev = gates_by_id.get(sid)
-                                if prev is None or (prev.get("status") == "missing" and g.get("status") == "present"):
+                                if prev is None:
+                                    gates_by_id[sid] = g
+                                elif prev.get("status") == "missing" and g.get("status") == "present" and not g.get("fromEmbeddedFramework"):
                                     gates_by_id[sid] = g
                             if mres.get("endpoints"):
                                 ep_parts.append(mres["endpoints"])

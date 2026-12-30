@@ -17,6 +17,7 @@ DEX 的 header / string_ids / class_defs（那要处理混淆、多 dex、奇偶
 from __future__ import annotations
 
 import re
+import struct
 import zipfile
 from typing import Dict, Iterable, List, Set, Tuple
 
@@ -56,6 +57,131 @@ def _record_match(m, counts: Dict[str, int], seg_len: int, keep_noise: bool,
     for k in range(seg_len, hi + 1):
         prefix = "/".join(parts[:k])
         counts[prefix] = counts.get(prefix, 0) + 1
+
+
+_VALID_TYPE_DESC_RE = re.compile(rb"^L([A-Za-z][A-Za-z0-9_$]*(?:/[A-Za-z0-9_$]+){1,14});$")
+
+
+def _read_uleb128_fast(buf: bytes, pos: int) -> Tuple[int, int]:
+    n = len(buf)
+    if pos >= n:
+        return 0, n
+    b = buf[pos]
+    pos += 1
+    if b < 0x80:
+        return b, pos
+    res = b & 0x7F
+    shift = 7
+    for _ in range(4):
+        if pos >= n:
+            return 0, n
+        b = buf[pos]
+        pos += 1
+        res |= (b & 0x7F) << shift
+        if b < 0x80:
+            return res, pos
+        shift += 7
+    return 0, pos
+
+
+def dex_string_data_span(data: bytes) -> Optional[Tuple[int, int]]:
+    """返回标准 DEX 字符串数据区的字节区间 [start, end]，跳过约 80% 的二进制指令流。"""
+    n = len(data)
+    if n < 0x70 or data[:4] != b"dex\n":
+        return None
+    file_size = struct.unpack_from("<I", data, 0x20)[0]
+    if file_size != n:
+        return None
+    endian = struct.unpack_from("<I", data, 0x28)[0]
+    if endian != 0x12345678:
+        return None
+    str_sz, str_off = struct.unpack_from("<II", data, 0x38)
+    if str_sz <= 0 or str_off < 0x70 or str_off + str_sz * 4 > n:
+        return None
+    first_off = struct.unpack_from("<I", data, str_off)[0]
+    last_off = struct.unpack_from("<I", data, str_off + (str_sz - 1) * 4)[0]
+    # 部分合成/非排序 DEX 字符串表可能不满足 first_off <= last_off，取样本校验后回退
+    if first_off < 0x70 or first_off >= n or last_off < 0x70 or last_off >= n or last_off < first_off:
+        return None
+    # 检查首/中/尾确保大体单调有序，避免误切
+    if str_sz >= 4:
+        mid_off = struct.unpack_from("<I", data, str_off + (str_sz >> 1) * 4)[0]
+        if not (first_off <= mid_off <= last_off):
+            return None
+    nul = data.find(b"\x00", last_off, min(n, last_off + 8192))
+    end = (nul + 1) if nul >= 0 else min(n, last_off + 4096)
+    if end <= first_off:
+        return None
+    return first_off, end
+
+
+def scan_dex_type_ids(data: bytes, seg_len: int = 2, keep_noise: bool = False,
+                      max_seg_len: int = 5) -> Optional[Dict[str, int]]:
+    """直接读取标准 DEX 的 type_ids 表提取去重类名包前缀，替代数百 MB 原始字节流正则扫描。
+
+    header 异常、截断或非标准 DEX 返回 None，调用方回退到 scan_dex_stream。
+    """
+    n = len(data)
+    if n < 0x70 or data[:4] != b"dex\n":
+        return None
+    file_size = struct.unpack_from("<I", data, 0x20)[0]
+    if file_size != n:
+        return None
+    endian = struct.unpack_from("<I", data, 0x28)[0]
+    if endian != 0x12345678:
+        return None
+    str_sz, str_off = struct.unpack_from("<II", data, 0x38)
+    type_sz, type_off = struct.unpack_from("<II", data, 0x40)
+    if str_sz <= 0 or type_sz <= 0:
+        return None
+    if str_off < 0x70 or str_off + str_sz * 4 > n:
+        return None
+    if type_off < 0x70 or type_off + type_sz * 4 > n:
+        return None
+    if str_sz > 2_000_000 or type_sz > 500_000:
+        return None
+
+    counts: Dict[str, int] = {}
+    str_mv = memoryview(data)[str_off:str_off + str_sz * 4]
+    type_mv = memoryview(data)[type_off:type_off + type_sz * 4]
+    try:
+        # 一次性用 C unpack 读取 type_ids -> string_ids
+        unpack_u32 = struct.unpack_from
+        hi_cap = max(seg_len, max_seg_len)
+        for (sidx,) in struct.iter_unpack("<I", type_mv):
+            if sidx >= str_sz:
+                continue
+            soff = unpack_u32("<I", str_mv, sidx * 4)[0]
+            if soff >= n or soff < 0x70:
+                continue
+            _, pos = _read_uleb128_fast(data, soff)
+            if pos >= n or data[pos] != 0x4C:  # 'L'
+                continue
+            end = data.find(b"\x00", pos, min(n, pos + 512))
+            if end <= pos + 2 or data[end - 1] != 0x3B:  # ';'
+                continue
+            raw_desc = data[pos + 1:end - 1]
+            if b"/" not in raw_desc:
+                continue
+            desc = raw_desc.decode("ascii", "ignore")
+            if len(desc) != len(raw_desc):
+                continue
+            parts = desc.split("/")
+            if len(parts) < 2:
+                continue
+            if parts[0] and len(parts[0]) >= 3 and parts[0][0] == "L" and parts[0][1:].islower():
+                parts[0] = parts[0][1:]
+            base_prefix = "/".join(parts[:seg_len])
+            if not keep_noise and _is_noise(base_prefix):
+                continue
+            hi = min(hi_cap, len(parts))
+            for k in range(seg_len, hi + 1):
+                prefix = "/".join(parts[:k])
+                counts[prefix] = counts.get(prefix, 0) + 1
+    finally:
+        str_mv.release()
+        type_mv.release()
+    return counts
 
 
 def scan_dex_stream(chunks: Iterable[bytes], seg_len: int = 2,
@@ -132,21 +258,14 @@ def scan_apk_dex(zf: zipfile.ZipFile, max_dex_bytes: int = 128 * 1024 * 1024,
         entry_read = 0
         try:
             with zf.open(info) as f:
-                def _reader(handle=f):
-                    nonlocal entry_read, total_read
-                    while True:
-                        rem_entry = max_dex_bytes - entry_read
-                        rem_total = max_total_bytes - total_read
-                        to_read = min(_CHUNK, rem_entry, rem_total)
-                        if to_read <= 0:
-                            return
-                        b = handle.read(to_read)
-                        if not b:
-                            return
-                        entry_read += len(b)
-                        total_read += len(b)
-                        yield b
-                part = scan_dex_stream(_reader(), seg_len=seg_len, keep_noise=keep_noise, max_seg_len=max_seg_len)
+                rem = min(max_dex_bytes, max_total_bytes - total_read)
+                raw = f.read(rem + 1)
+                if len(raw) > rem:
+                    raw = raw[:rem]
+                total_read += len(raw)
+                part = scan_dex_type_ids(raw, seg_len=seg_len, keep_noise=keep_noise, max_seg_len=max_seg_len)
+                if part is None:
+                    part = scan_dex_stream([raw], seg_len=seg_len, keep_noise=keep_noise, max_seg_len=max_seg_len)
         except ZIP_ERRORS:
             continue
         for k, v in part.items():

@@ -396,7 +396,7 @@ def _compile_markers(markers):
 
 
 class Acc:
-    """跨块累加，保留尾部防 marker 被切在块边界；对大块采用 C 正则 ASCII 紧凑 + 零拷贝 count 加速。"""
+    """跨块累加，保留尾部防 marker 被切在块边界；对大块采用 C 正则 ASCII 紧凑 + 零拷贝 C bytes.count 加速。"""
 
     def __init__(self, max_hits: int = 200, markers=None):
         self.hits: Dict[str, int] = {}
@@ -504,7 +504,7 @@ _DEX_SUFFIX = (".dex",)
 
 def scan_zip(zf: zipfile.ZipFile, max_bytes: int = 128 * 1024 * 1024) -> Dict[str, object]:
     """扫 APK 内所有 dex 的 API 引用痕迹。"""
-    from .dex import dex_sort_key
+    from .dex import dex_sort_key, dex_string_data_span
 
     try:
         infos = sorted(
@@ -524,12 +524,19 @@ def scan_zip(zf: zipfile.ZipFile, max_bytes: int = 128 * 1024 * 1024) -> Dict[st
         try:
             with zf.open(info) as f:
                 scanned.append(info.filename)
-                while budget > 0:
-                    b = f.read(min(_CHUNK, budget))
-                    if not b:
-                        break
-                    budget -= len(b)
-                    acc.feed(b)
+                if 0 < info.file_size <= min(budget, max_bytes):
+                    raw_dex = f.read(budget)
+                    span = dex_string_data_span(raw_dex)
+                    blob = raw_dex[span[0]:span[1]] if span is not None else raw_dex
+                    budget -= len(blob)
+                    acc.feed(blob)
+                else:
+                    while budget > 0:
+                        b = f.read(min(_CHUNK, budget))
+                        if not b:
+                            break
+                        budget -= len(b)
+                        acc.feed(b)
         except ZIP_ERRORS:
             # 加固壳/加密 dex 读不出来，跳过并如实反映在 scanned 里
             pass

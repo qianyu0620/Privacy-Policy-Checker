@@ -53,18 +53,72 @@ HARMONY_PERMISSIONS: Dict[str, Tuple[str, str, List[str], bool]] = {
 # 鸿蒙 .abc 字节码 / rawfile 中的敏感 Kit 与设备标识引用
 HARMONY_MARKERS: List[Tuple[str, str, str, List[str], str]] = [
     ("@ohos.identifier.oaid", "鸿蒙 OAID 标识服务", "OAID 匿名设备标识", ["5.8.7.1", "5.7.3.1"], "需实测"),
+    ("@kit.AdsKit", "鸿蒙 AdsKit 广告/OAID 服务", "OAID 广告标识与定向推荐", ["5.8.7.1", "5.7.3.1"], "需实测"),
+    ("getAdvertisingId", "读取鸿蒙 OAID 广告标识", "OAID 广告标识", ["5.8.7.1", "5.7.3.1"], "需实测"),
     ("@ohos.pasteboard", "鸿蒙剪贴板服务", "剪贴板内容", ["5.5.1.8"], "需实测"),
+    ("getSystemPasteboard", "读取鸿蒙系统剪贴板", "剪贴板内容", ["5.5.1.8"], "需实测"),
     ("@ohos.geoLocationManager", "鸿蒙位置服务", "经纬度/位置轨迹", ["5.7.7.1"], "需实测"),
+    ("@kit.LocationKit", "鸿蒙 LocationKit 定位服务", "经纬度/位置轨迹", ["5.7.7.1"], "需实测"),
     ("@ohos.sensor", "鸿蒙传感器服务", "加速度计/陀螺仪（摇一摇广告）", ["5.7.10.1"], "需实测"),
+    ("@kit.SensorServiceKit", "鸿蒙 SensorServiceKit 传感器", "加速度计/陀螺仪（摇一摇广告）", ["5.7.10.1"], "需实测"),
     ("@ohos.multimedia.camera", "鸿蒙相机服务", "摄像头画面", ["5.7.9.1"], "需实测"),
+    ("@kit.CameraKit", "鸿蒙 CameraKit 相机服务", "摄像头画面", ["5.7.9.1"], "需实测"),
     ("@ohos.multimedia.audio", "鸿蒙音频服务", "麦克风音频", ["5.7.9.1"], "需实测"),
+    ("@kit.AudioKit", "鸿蒙 AudioKit 音频服务", "麦克风音频", ["5.7.9.1"], "需实测"),
     ("@ohos.contact", "鸿蒙通讯录服务", "联系人信息", ["5.7.6.1"], "需实测"),
+    ("@kit.ContactsKit", "鸿蒙 ContactsKit 通讯录", "联系人信息", ["5.7.6.1"], "需实测"),
     ("@ohos.calendarManager", "鸿蒙日历服务", "日程信息", ["5.7.1.1"], "需实测"),
+    ("@kit.CalendarKit", "鸿蒙 CalendarKit 日历服务", "日程信息", ["5.7.1.1"], "需实测"),
     ("@ohos.telephony", "鸿蒙电话/SIM 服务", "运营商/通话信息", ["5.7.3.1"], "需实测"),
     ("@ohos.bundle.bundleManager", "鸿蒙应用包管理", "应用安装/查询能力", ["5.7.2.1"], "需实测"),
+    ("getAllBundleInfo", "鸿蒙枚举已安装应用", "已安装应用列表", ["5.7.2.1"], "倾向不符合"),
     ("@ohos.privacyManager", "鸿蒙隐私管理接口", "隐私权限状态", ["5.1.3.6"], "需实测"),
     ("deviceInfo.ODID", "读取鸿蒙 ODID", "开发者匿名设备标识符（ODID）", ["5.7.3.1", "5.8.7.1"], "需实测"),
+    ("AAID", "读取鸿蒙 AAID", "应用匿名标识（AAID）", ["5.7.3.1", "5.8.7.1"], "需实测"),
+    ("updatePrivacyShow", "高德鸿蒙隐私弹窗告知前置", "SDK 合规前置门禁", ["5.2.1.7"], "需实测"),
+    ("updatePrivacyAgree", "高德鸿蒙隐私同意前置", "SDK 合规前置门禁", ["5.2.1.7"], "需实测"),
 ]
+
+_VAGUE_HARMONY_REASON_RE = re.compile(
+    r"^(?:用于)?(?:提供)?(?:更好的?)?(?:服务|体验|功能|业务|使用|正常运行|应用运行|app运行|系统功能|优化体验)[。!！.\s]*$",
+    re.I,
+)
+
+
+def _load_harmony_string_resources(zf: zipfile.ZipFile, by_name: Dict[str, zipfile.ZipInfo]) -> Dict[str, str]:
+    """解析 resources/base/element/string.json 与 resources/zh*/element/string.json，用于还原 $string: 权限说明。"""
+    strings: Dict[str, str] = {}
+    candidates = [
+        fn for fn in by_name
+        if fn.endswith("/element/string.json")
+        and (fn.startswith("resources/base/") or fn.startswith("resources/zh"))
+    ]
+    candidates.sort(key=lambda s: (0 if "/zh" in s else 1, s))
+    for fn in candidates[:8]:
+        info = by_name[fn]
+        if info.file_size <= 0 or info.file_size > 2 * 1024 * 1024:
+            continue
+        try:
+            data = json.loads(read_zip_member(zf, info).decode("utf-8", "replace"))
+            for item in (data.get("string") if isinstance(data, dict) else []) or []:
+                if not isinstance(item, dict):
+                    continue
+                k = str(item.get("name") or "").strip()
+                v = str(item.get("value") or "").strip()
+                if k and v and k not in strings:
+                    strings[k] = v
+        except Exception:
+            continue
+    return strings
+
+
+def _is_vague_harmony_reason(reason: str) -> bool:
+    r = (reason or "").strip()
+    if not r or r.startswith("$string:"):
+        return False
+    if len(r) < 6:
+        return True
+    return bool(_VAGUE_HARMONY_REASON_RE.match(r))
 
 _OHPM_RE = re.compile(rb"@[a-z][a-z0-9_-]{1,30}/[a-z][a-z0-9_.-]{1,50}")
 _EXTRA_OHPM_TOKENS = (b"jpush-harmony-sdk",)
@@ -274,13 +328,15 @@ def parse_hap_zf(zf: zipfile.ZipFile, total_size: int, name: str = "app.hap") ->
         out["moduleName"] = str(mod_sec.get("name") or mod_sec.get("package") or "")
         out["moduleType"] = str(mod_sec.get("type") or mod_sec.get("moduleType") or "")
 
-        # 2) 解析 requestPermissions
+        # 2) 解析 requestPermissions + 还原 $string: 权限申请理由 + 检测过于笼统的 reason
+        res_strings = _load_harmony_string_resources(zf, by_name)
         raw_perms = mod_sec.get("requestPermissions") if isinstance(mod_sec.get("requestPermissions"), list) else (
             mod_sec.get("reqPermissions") if isinstance(mod_sec.get("reqPermissions"), list) else []
         )
         h_perms: List[Dict[str, Any]] = []
         perm_names: List[str] = []
         missing_reasons: List[Dict[str, Any]] = []
+        vague_reasons: List[Dict[str, Any]] = []
         for rp in raw_perms:
             if not isinstance(rp, dict):
                 continue
@@ -288,27 +344,42 @@ def parse_hap_zf(zf: zipfile.ZipFile, total_size: int, name: str = "app.hap") ->
             if not pname:
                 continue
             reason = str(rp.get("reason") or "").strip()
+            reason_resolved = reason
+            if reason.startswith("$string:"):
+                rkey = reason[len("$string:"):].strip()
+                if rkey in res_strings:
+                    reason_resolved = res_strings[rkey]
             used_scene = rp.get("usedScene") if isinstance(rp.get("usedScene"), dict) else {}
             perm_names.append(pname)
             meta = HARMONY_PERMISSIONS.get(pname)
             h_perms.append({
                 "name": pname,
                 "reason": reason,
+                "reasonResolved": reason_resolved,
                 "when": str(used_scene.get("when") or ""),
                 "label": meta[0] if meta else pname.rsplit(".", 1)[-1],
                 "info": meta[1] if meta else "系统能力",
                 "rules": list(meta[2]) if meta else [],
             })
-            if meta and meta[3] and not reason:
-                missing_reasons.append({
-                    "name": pname,
-                    "label": meta[0],
-                    "info": meta[1],
-                    "rules": list(meta[2]),
-                })
+            if meta and meta[3]:
+                if not reason:
+                    missing_reasons.append({
+                        "name": pname,
+                        "label": meta[0],
+                        "info": meta[1],
+                        "rules": list(meta[2]),
+                    })
+                elif _is_vague_harmony_reason(reason_resolved):
+                    vague_reasons.append({
+                        "name": pname,
+                        "label": meta[0],
+                        "reason": reason_resolved,
+                        "rules": ["5.1.3.6"],
+                    })
         out["harmonyPermissions"] = h_perms
         out["permissions"] = perm_names
         out["missingPermissionReasons"] = missing_reasons
+        out["vaguePermissionReasons"] = vague_reasons
 
         # 3) 解析 abilities / extensionAbilities
         comps: List[Dict[str, Any]] = []

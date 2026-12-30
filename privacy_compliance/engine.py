@@ -98,6 +98,61 @@ def clear_rules_cache():
         _RULES_STAMP.clear()
 
 
+_NUMERAL_SYNONYMS = (
+    ("十五个工作日", "15个工作日"),
+    ("十五日", "15日"),
+    ("三十日", "30日"),
+    ("十四周岁", "14周岁"),
+    ("十八周岁", "18周岁"),
+    ("七日", "7日"),
+    ("七天", "7天"),
+    ("三天", "3天"),
+    ("三个工作日", "3个工作日"),
+    ("五个工作日", "5个工作日"),
+    ("十个工作日", "10个工作日"),
+    ("未满14周岁的儿童", "未满十四周岁的儿童"),
+)
+
+
+def _kw_variants(kw: str) -> List[str]:
+    """展开中文/阿拉伯数字同义写法，避免「15个工作日」误判缺失「十五个工作日」。"""
+    s = kw or ""
+    out = [s]
+    for a, b in _NUMERAL_SYNONYMS:
+        if a in s:
+            v = s.replace(a, b)
+            if v not in out:
+                out.append(v)
+        elif b in s:
+            v = s.replace(b, a)
+            if v not in out:
+                out.append(v)
+    return out
+
+
+def _compile_check(chk: Check) -> Check:
+    """预编译正则并预归一化关键词/数字同义词，消除每次 analyze 的重复计算。"""
+    if chk.regex:
+        try:
+            chk._compiled_re = re.compile(chk.regex)
+        except re.error:
+            chk._compiled_re = None
+    else:
+        chk._compiled_re = None
+    kws = chk.keywords or []
+    chk._kw_groups = [_kw_variants(k) for k in kws if k]
+    chk._flat_kws = []
+    seen = set()
+    for grp in chk._kw_groups:
+        for v in grp:
+            if v not in seen:
+                seen.add(v)
+                chk._flat_kws.append(v)
+    chk._norm_kw_groups = [[nk for nk in (_norm(v) for v in grp) if nk] for grp in chk._kw_groups]
+    chk._norm_flat_kws = [nk for nk in (_norm(v) for v in chk._flat_kws) if nk]
+    return chk
+
+
 def load_rules(platform: str) -> List[Rule]:
     """加载 97 项规则。**结果按平台缓存**。
 
@@ -119,11 +174,11 @@ def load_rules(platform: str) -> List[Rule]:
         ov = overlay.get(it["no"], {})
         checks = []
         for c in ov.get("checks", []):
-            checks.append(Check(type=c.get("type", "kw_any"),
-                                keywords=c.get("keywords", []),
-                                regex=c.get("regex", ""),
-                                weight=c.get("weight", 1.0),
-                                hint=c.get("hint", "")))
+            checks.append(_compile_check(Check(type=c.get("type", "kw_any"),
+                                               keywords=c.get("keywords", []),
+                                               regex=c.get("regex", ""),
+                                               weight=c.get("weight", 1.0),
+                                               hint=c.get("hint", ""))))
         r = Rule(
             no=it["no"], title=it["title"], section=it["section"], group=it["group"],
             requirement=it["requirement"], classification=it["classification"],
@@ -145,7 +200,7 @@ def load_rules(platform: str) -> List[Rule]:
         # 宽松档的替代判据。没配就沿用严格档的判据（多数项两档结论相同）。
         r.lenient = _parse_lenient(ov.get("lenient"))
         from .lenient_rules import alternatives
-        r.equivalents = [Check(**c) for c in alternatives(r.title)]
+        r.equivalents = [_compile_check(Check(**c)) for c in alternatives(r.title)]
         rules.append(r)
     with _CACHE_LOCK:
         _RULES_CACHE[platform] = rules
@@ -167,11 +222,11 @@ def _parse_lenient(block) -> Optional[Dict]:
         return None
     checks = []
     for c in raw:
-        checks.append(Check(type=c.get("type", "kw_any"),
-                            keywords=c.get("keywords", []),
-                            regex=c.get("regex", ""),
-                            weight=c.get("weight", 1.0),
-                            hint=c.get("hint", "")))
+        checks.append(_compile_check(Check(type=c.get("type", "kw_any"),
+                                           keywords=c.get("keywords", []),
+                                           regex=c.get("regex", ""),
+                                           weight=c.get("weight", 1.0),
+                                           hint=c.get("hint", ""))))
     return {
         "checks": checks,
         "pass_note": block.get("pass_note", ""),
@@ -194,36 +249,53 @@ def _default_category(it: Dict) -> str:
 # ---------------------------------------------------------------------------
 
 def eval_check(chk: Check, policy: Policy) -> Tuple[bool, List[str]]:
-    """返回 (是否满足, 证据句列表)。"""
+    """返回 (是否满足, 证据句列表)。使用预编译正则与预展开数字同义词。"""
     t = chk.type
+    norm_text = policy.norm_text
+    kw_groups = getattr(chk, "_kw_groups", None)
+    norm_groups = getattr(chk, "_norm_kw_groups", None)
+    flat_kws = getattr(chk, "_flat_kws", None)
+    norm_flat = getattr(chk, "_norm_flat_kws", None)
+    if kw_groups is None:
+        _compile_check(chk)
+        kw_groups = chk._kw_groups
+        norm_groups = chk._norm_kw_groups
+        flat_kws = chk._flat_kws
+        norm_flat = chk._norm_flat_kws
+
     if t == "kw_all":
         ev, ok = [], True
-        for kw in chk.keywords:
-            hit = policy.count(kw) > 0
-            if not hit:
+        for grp, ngrp in zip(kw_groups, norm_groups):
+            matched_kw = None
+            for v, nv in zip(grp, ngrp):
+                if nv in norm_text:
+                    matched_kw = v
+                    break
+            if matched_kw is None:
                 ok = False
                 break
-            ev.extend(policy.evidence([kw], max_items=1))
+            ev.extend(policy.evidence([matched_kw], max_items=1))
         return ok, ev
 
     if t == "kw_none":
-        hit = any(policy.count(kw) > 0 for kw in chk.keywords)
-        return (not hit), ([] if not hit else policy.evidence(chk.keywords, max_items=2))
+        hit = any(nv in norm_text for nv in norm_flat)
+        return (not hit), ([] if not hit else policy.evidence(flat_kws, max_items=2))
 
     if t == "section":
-        ok = policy.has_section_about(chk.keywords)
+        ok = policy.has_section_about(flat_kws)
         if ok:
-            return True, policy.evidence(chk.keywords, max_items=1, prefer_section=True)
+            return True, policy.evidence(flat_kws, max_items=1, prefer_section=True)
         return ok, []
 
     if t == "regex":
-        m = re.search(chk.regex, policy.full_text)
+        cre = getattr(chk, "_compiled_re", None)
+        m = cre.search(policy.full_text) if cre is not None else (re.search(chk.regex, policy.full_text) if chk.regex else None)
         if m:
             return True, policy.evidence([m.group(0)], max_items=1) or [m.group(0)]
         return False, []
 
     # 默认 kw_any
-    hits = policy.evidence(chk.keywords, max_items=2)
+    hits = policy.evidence(flat_kws, max_items=2)
     return bool(hits), hits
 
 

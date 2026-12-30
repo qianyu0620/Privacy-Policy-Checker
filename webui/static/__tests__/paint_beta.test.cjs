@@ -339,5 +339,67 @@ check("网络安全配置展示明文流量与用户证书风险", () => {
   assert.ok(sum.findAll("bad").some((n) => n.textContent.includes("网络安全配置")), "全局明文应标红");
 });
 
+check("概览展示微信小程序 AppID、分包数、插件数与角色", () => {
+  reset();
+  paintBetaResult(mkRes({
+    format: "wxapkg",
+    platform: "miniapp",
+    bundleId: "",
+    manifest: {},
+    appId: "wx0000000000000000",
+    appSize: "3.25MB",
+    packageRole: "miniapp",
+    parts: 4,
+    fileCount: 88,
+    appConfig: {
+      pluginsDetail: [{ alias: "demo", provider: "wx1111111111111111" }],
+      embeddedAppIdList: ["wx2222222222222222"],
+    },
+  }));
+  const t = nodes.betaSummary.allText();
+  assert.ok(t.includes("AppID wx0000000000000000"), "缺 AppID：" + t);
+  assert.ok(t.includes("分包 4 个"), "缺分包数：" + t);
+  assert.ok(t.includes("文件 88 个"), "缺文件数：" + t);
+  assert.ok(t.includes("引用插件 1 个"), "缺插件数：" + t);
+  assert.ok(t.includes("半屏/跳转小程序 1 个"), "缺半屏跳转数：" + t);
+
+  reset();
+  paintBetaResult(mkRes({
+    format: "wxapkg",
+    platform: "miniapp",
+    packageRole: "plugin",
+    fileCount: 12,
+  }));
+  assert.ok(nodes.betaSummary.allText().includes("小程序插件包"), "缺插件包标识");
+});
+
+check("概览展示微信小程序调用行为风险并标红高危项", () => {
+  reset();
+  paintBetaResult(mkRes({
+    format: "wxapkg",
+    platform: "miniapp",
+    bundleId: "",
+    manifest: {},
+    miniappRisks: {
+      earlyUngatedCalls: [{ api: "wx.getLocation" }],
+      pollingCalls: [{ api: "wx.getClipboardData" }],
+      forcedOpenSetting: [{ module: "pages/a.js" }],
+      sensitiveStorageKeys: [{ key: "session_key", severity: "high" }],
+      jsJumpTargets: [{ appId: "wx1111111111111111" }],
+      vagueAuthPrompts: [{ desc: "用于登录" }],
+    },
+  }));
+  const sum = nodes.betaSummary;
+  const t = sum.allText();
+  assert.ok(t.includes("调用行为风险："), "缺风险前缀：" + t);
+  assert.ok(t.includes("启动/首屏未门禁调用 1 处"), "缺首屏风险：" + t);
+  assert.ok(t.includes("定时器轮询 1 处"), "缺轮询风险：" + t);
+  assert.ok(t.includes("拒绝后强制引导授权 1 处"), "缺强索权风险：" + t);
+  assert.ok(t.includes("敏感本地缓存 1 项"), "缺缓存风险：" + t);
+  assert.ok(t.includes("代码跳转小程序 1 个"), "缺跳转风险：" + t);
+  assert.ok(t.includes("模糊授权用途 1 处"), "缺模糊用途：" + t);
+  assert.ok(sum.findAll("bad").some((n) => n.textContent.includes("调用行为风险")), "高危行为风险应标红");
+});
+
 console.log("\n" + pass + " passed, " + fail + " failed");
 process.exit(fail ? 1 : 0);

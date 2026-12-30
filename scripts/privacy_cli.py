@@ -718,10 +718,12 @@ def cmd_export(req):
     }
 
 
-def _safe(name):
-    """文件名里不能出现路径分隔符与空白，也不允许纯点号穿越段。"""
+def _safe(name, max_chars=60):
+    """文件名里不能出现路径分隔符与空白，也不允许纯点号穿越段或超长导致 Errno 63。"""
     bad = '/\\:*?"<>|\r\n\t '
     res = "".join("_" if c in bad else c for c in str(name or "")).strip("_")
+    if len(res) > max_chars:
+        res = res[:max_chars].rstrip("._-")
     if not res or set(res) <= {"."}:
         return "report"
     return res
@@ -761,10 +763,11 @@ def cmd_artifact_parse(req, raw=None, progress_cb=None, cancel_event=None, relea
 
     name = _opt_str(req, "name").strip()
     wxid = _opt_str(req, "wxid").strip()
+    parts = req.get("parts") if isinstance(req.get("parts"), list) else None
     if raw is not None:
         # 流式通路：字节已经是 bytes/bytearray/memoryview，不经过 base64，省掉 1/3 体积与双倍拷贝。
         try:
-            result = parse_bytes(raw, name or "artifact", wxid=wxid)
+            result = parse_bytes(raw, name or "artifact", wxid=wxid, parts=parts)
         finally:
             if release_raw and isinstance(raw, bytearray):
                 raw.clear()
@@ -778,7 +781,7 @@ def cmd_artifact_parse(req, raw=None, progress_cb=None, cancel_event=None, relea
             raw = base64.b64decode(blob, validate=False)
         except Exception as exc:
             raise ValueError("dataBase64 解码失败：%s" % exc)
-        result = parse_bytes(raw, name or "artifact", wxid=wxid)
+        result = parse_bytes(raw, name or "artifact", wxid=wxid, parts=parts)
     else:
         raise ValueError("path 或 dataBase64 至少要给一个")
 

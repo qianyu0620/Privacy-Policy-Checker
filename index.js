@@ -1758,12 +1758,12 @@ function makeTools(ctx, logger, pluginConfig = {}) {
 
   const betaTool = {
     name: "beta_package_analysis_parse",
-    description: "Beta：解析 APK / IPA / WXAPKG 安装包，输出包名、版本、软件大小、签名证书主题、权限、组件、第三方 SDK 指纹等包内事实，并映射到当前平台的检测项，列出该去抓包实测的清单。结论一律「待核实」——静态解析只能证明「声明了什么」，证明不了「运行时有没有这么干」。传 useAi=true 可让模型基于这些包内事实逐项给出建议结论、引用依据，并说明还缺什么、该抓什么包。需要在设置里先打开「Beta 包解析」开关。签名信息的 sigValid 恒为 null：本工具不验签，有效性请用 apksigner/codesign 判定。",
+    description: "Beta：解析 APK / IPA / 鸿蒙 HAP·HSP / 微信小程序 WXAPKG 安装包，输出包名、版本、软件大小、签名证书主题、权限、组件、调用阶段/调用链与第三方 SDK 指纹等包内事实，并映射到当前平台的检测项，列出该去抓包实测的清单。结论一律「待核实」——静态解析只能证明「声明了什么」，证明不了「运行时有没有这么干」。传 useAi=true 可让模型基于这些包内事实逐项给出建议结论、引用依据，并说明还缺什么、该抓什么包。需要在设置里先打开「Beta 包解析」开关。签名信息的 sigValid 恒为 null：本工具不验签，有效性请用 apksigner/codesign 判定。",
     parameters: { type: "object", additionalProperties: false, properties: {
-      path: { type: "string", description: "安装包本地路径（.apk / .ipa / .wxapkg / .wxa）。" },
+      path: { type: "string", description: "安装包本地路径（.apk / .ipa / .hap / .hsp / .wxapkg / .wxa / 分包目录或 .zip）。" },
       dataBase64: { type: "string", description: "安装包 base64，与 path 二选一。" },
       name: { type: "string", description: "展示用的包名/文件名。" },
-      platform: { type: "string", enum: ["android", "ios", "miniapp"], description: "按哪个口径映射检测项。省略则按包格式自动推断（apk→android、ipa→ios、wxapkg→miniapp）。" },
+      platform: { type: "string", enum: ["android", "ios", "harmony", "miniapp"], description: "按哪个口径映射检测项。省略则按包格式自动推断（apk→android、ipa→ios、hap→harmony、wxapkg→miniapp）。" },
       policy: { type: "string", description: "隐私政策正文。给了就把「包内检出的第三方 SDK」和「政策里有没有披露它」交叉核对，对没披露的项倾向判不符合；不给则全为待实测。" },
       standard: { type: "string", enum: ["strict", "lenient"], description: "判定口径，与政策分析一致。默认 strict。" },
       useAi: { type: "boolean", description: "true = 让模型结合权限、Manifest 配置、敏感 API 引用、SDK 指纹、iOS 用途说明逐项研判，给出建议结论与依据。需要 apiKey，耗时数分钟。" },

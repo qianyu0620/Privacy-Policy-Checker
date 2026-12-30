@@ -8,7 +8,7 @@
 
 <p>
   <a href="https://github.com/qianyu0620/Privacy-Policy-Checker/releases/latest">
-    <img src="https://img.shields.io/badge/version-2.7.1-0071e3?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/version-2.8.0-0071e3?style=flat-square" alt="Version" />
   </a>
   <img src="https://img.shields.io/badge/python-3.8%2B-3776ab?style=flat-square&logo=python&logoColor=white" alt="Python 3.8+" />
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-555?style=flat-square" alt="Platform" />
@@ -45,9 +45,9 @@
 |---|---|
 | 🎯 **多平台规则引擎** | 覆盖 **7 大平台口径**（微信服务号/公众号、支付宝生活号 97 项，小程序/鸿蒙元服务 182 项，Android/iOS 应用 184 项），内置**严格 / 宽松**双标准与完整自然段原文证据定位 |
 | 🤖 **AI 语义研判 + 外链核验** | 可选接入任意 OpenAI-compatible 接口（支持推理模型、`429`/`5xx` 退避重试、NDJSON 实时进度与中途取消），支持主动探测政策内含 **SDK / 应用链接** 可达性与对端隐私政策摘要 |
-| 🎨 **Apple HIG 双主题与防丢失** | macOS Sequoia / apple.com 风格**浅色 / True Black 深色**双主题；表单内容与开关选项按 `150~200ms` 防抖实时缓存到本地，误刷新或重开浏览器自动恢复（不含 API Key） |
+| 🎨 **Apple 简约美学与防丢失** | v2.8.0 焕新 macOS Sequoia 盾牌图标、单行分段胶囊导航、一体化政策文档画布、拖拽安装包区与展开项**一键四态结论分段切换**（原位更新不跳动）；支持**浅色 / True Black 深色**双主题，输入与选项按 `150~200ms` 实时本地缓存防丢失（不含 API Key） |
 | 🗂️ **项目库按天归类与批量管理** | 按日历日期倒序分大类（`今天` / `昨天` / `YYYY-MM-DD · 周X`）并支持折叠；自定义分组胶囊筛选；**多选模式**支持按天/全局全选（含半选状态）、**批量删除**与**批量移动**（改日期/新建或清除分组） |
-| 📦 **深度静态安装包解析（Beta）** | 可选解析 APK / IPA / 鸿蒙 `.hap` / `.hsp` / WXAPKG，最高 **600 MiB 零拷贝流式内存**；支持四通道静态破壳穿透、国内主流 SDK 合规门禁、调用链回溯与 Word/Excel 静态附录 |
+| 📦 **极速静态包解析与调用取证（Beta）** | 可选解析 APK / IPA / 鸿蒙 `.hap`·`.hsp` / 微信小程序 `.wxapkg`（含 `V1MMWX` 离线解密、多分包/目录/`.zip` 合并与插件包识别），最高 **600 MiB 零拷贝流式内存**；C 层预筛与索引二分加速；提取**生命周期调用阶段**、传感器/定位参数、鸿蒙 `$string:` 权限理由及小程序 6 类行为风险，双向佐证隐私政策 |
 | 📝 **现场复核与模板化导出** | 逐项给出操作入口、步骤、判定要点与留证位置；支持文本框直接粘贴 PNG/JPEG 证据截图；导出前两步补全整改建议，输出同源对齐的 **Word 报告 + Excel 汇总表** |
 | 🔄 **GitHub 新版本自动提醒** | 启动时异步只读检测 Releases（本地缓存 6 小时，离线/限流平滑降级，零数据上传），支持「忽略此版本」、页脚手动检查与环境变量 `PRIVACY_DISABLE_UPDATE_CHECK=1` 禁用 |
 | 🔒 **本机优先与零遥测** | 默认服务仅监听 `127.0.0.1` 回环地址，无广告、无统计、无遥测 SDK；项目进度与报告全部保存在本机 `~/.privacy-compliance/`，API Key 不写入项目文件 |
@@ -58,22 +58,22 @@
 
 <table>
   <tr>
-    <th width="50%">工作台首页（Apple HIG 浅色主题）</th>
-    <th width="50%">深色模式 · 更新提醒 · 按天分组项目库（v2.7.1）</th>
+    <th width="50%">工作台首页（Apple 简约浅色 · v2.8.0）</th>
+    <th width="50%">深色模式 · 更新提醒 · 按天分组项目库（v2.8.0）</th>
   </tr>
   <tr>
     <td><img src="assets/screenshot-01-workbench-home.png" alt="工作台首页（浅色）" width="100%" /></td>
     <td><img src="assets/screenshot-08-dark-mode-and-update.png" alt="深色模式、更新提醒与按天分组项目库" width="100%" /></td>
   </tr>
   <tr>
-    <td><sub>毛玻璃顶栏与步骤导航、大圆角卡片、胶囊开关、实时字数统计与拖拽上传。</sub></td>
+    <td><sub>新版盾牌图标、单行分段胶囊步骤条、一体化政策文档画布、实时字数统计与拖拽上传。</sub></td>
     <td><sub>True Black 深色主题、顶部新版本提醒横幅、按天折叠分组、分组筛选芯片与多选批量栏。</sub></td>
   </tr>
 </table>
 
 <table>
   <tr>
-    <th width="50%">检测结论与 KPI 联动筛选</th>
+    <th width="50%">检测结论、KPI 联动与一键结论切换</th>
     <th width="50%">需人工操作清单与现场指引</th>
   </tr>
   <tr>
@@ -81,7 +81,7 @@
     <td><img src="assets/screenshot-03-workbench-manual.png" alt="需人工操作清单" width="100%" /></td>
   </tr>
   <tr>
-    <td><sub>顶部 7 格 KPI 指标卡支持一键点击筛选并与分段控制器双向高亮联动；展开即可编辑结论与建议。</sub></td>
+    <td><sub>顶部 7 格 KPI 指标卡支持一键点击筛选并与分段控制器双向联动；展开卡片提供四态分段胶囊原位切换并同步「已改 / 带复核」徽章。</sub></td>
     <td><sub>单独筛出必须亲手抓包或实测的检测项，每项均给出操作入口、步骤、判定要点与留证位置。</sub></td>
   </tr>
 </table>
@@ -113,7 +113,7 @@
 
 <img src="assets/screenshot-07-apk-artifact.png" alt="APK 深度静态解析" width="92%" />
 
-<sub>支持 APK / IPA / 鸿蒙 HAP / WXAPKG（最高 600 MiB 零拷贝流式内存），概览展示本地化应用名、跨端架构、四通道静态破壳穿透摘要、SDK 合规门禁与网络安全配置风险，并逐项挂接调用链静态证据。</sub>
+<sub>支持 APK / IPA / 鸿蒙 `.hap`·`.hsp` / 微信小程序 `.wxapkg`（含 `V1MMWX` 离线解密、多分包/目录/`.zip` 合并），概览展示包名/AppID、跨端架构、四通道静态破壳穿透、SDK 合规门禁与生命周期调用阶段证据（如 `onResume` 剪贴板读取、`ContentProvider` 同意前调用），并自动与隐私政策交叉比对。</sub>
 
 </details>
 
@@ -285,6 +285,8 @@ flowchart LR
 
 - **政策 × 安装包双向交叉核对**：先导入政策或先解析包均可；包侧 AI 接收隐私政策原文，政策侧 AI 接收包内静态事实，证据挂接到对应检测行但不覆盖原有结论。
 - **按包格式自动匹配口径**：APK→Android、IPA→iOS、HAP→鸿蒙元服务、WXAPKG→微信小程序。
+- **多格式与小程序深度支持**：支持 APK / IPA / 鸿蒙 `.hap`·`.hsp` / 微信小程序 `.wxapkg`（支持多选主包+分包合并、包目录与 `.zip` 自动选最新版本，支持传入小程序 AppID `wx…` 对 PC 微信 `V1MMWX` 加密包离线解密及插件/小游戏角色识别）。
+- **调用阶段与行为风险交叉佐证**：提取 Android 生命周期阶段（同意前 `ContentProvider` / `Application.onCreate` / 首屏 / `onResume` / 后台服务与广播）及传感器/定位参数；解析鸿蒙 `$string:` 权限理由并核查模糊理由（`5.1.3.6`）与未用权限（`5.4.1.2`）；检测小程序启动/首屏未门禁调用、定时器轮询、强制 `openSetting`、敏感明文缓存、代码跳转小程序与模糊授权用途 6 类风险，并与政策原文自动交叉比对。
 - **报告 2.1 表四格自动取值**：包名（`manifest/@package`、`CFBundleIdentifier`）、软件大小、软件版本、签名信息（APK v2/v3/v3.1 Signing Block 或 v1 PKCS#7；IPA `embedded.mobileprovision` 开发者证书）。**本工具不验签**，`signature.sigValid` 恒为 `null`，有效性与篡改判定请使用 `apksigner verify` / `codesign`。
 - **开启与安全边界**：通过 `BETA_PACKAGE_ANALYSIS_ENABLED=true` 或面板 Beta 开关显式开启，默认关闭返回 `beta-disabled`；仅在内存中读取 ZIP/头部/元数据，不执行 DEX 或 JavaScript，不联网；支持最高 600 MiB 流式上传与解析。
 - **DSH 路由与工具**：`POST /api/dsh-privacy-compliance/artifact/parse`、`artifact/parse-stream`、`artifact/ai`，Agent 工具 `beta_package_analysis_parse`。
@@ -360,6 +362,7 @@ python3 scripts/learn_from_reports.py --src "<你的报告目录>"
 
 | 版本 | 主要更新 |
 |---|---|
+| **v2.8.0** | **解析极速加速、深度调用取证、全量审计修复与 Apple 简约 UI 焕新**：<br>• **Apple 简约美学重做**：全新 macOS Sequoia 盾牌图标与桌面 `.icns`、单行分段胶囊步骤条、一体化 `.doc-canvas` 文档画布（含 `.docx`/`.pdf` 预解析字数与一键清空）、拖拽式 `.pkg-dropzone`；检测项展开卡片新增**四态一键分段结论按钮**，原位切换并同步更新「已改」/「带复核」徽章与顶部统计，编辑不失焦不跳动。<br>• **解析极速优化**：`dex_graph.py` 引入 `uint32` 字符串偏移二分查找、类优先 `method_ids` 过滤、按需激活特殊方法及 DEX 字符串区精确边界切片；Mach-O 改用 C 层 `strtab` 直扫；`wxapkg.py` 增加标签字节预筛与批量 `policy_scan`；`judge.py` 预索引 SDK 指纹匹配（实测 9 个真机大型 APK 共 1.92 GiB 耗时 `46.96s`，40 个小程序目录 115 个包 `24.44s`）。<br>• **深度调用阶段与小程序增强**：修复 PC 微信 `V1MMWX` 离线解密（`1023B` AES + 尾字节 PKCS#7），支持多分包/目录/`.zip` 合并、插件包识别与 6 类小程序行为风险检测；新增 Android 调用生命周期阶段与传感器/定位参数、鸿蒙 `$string:` 权限理由解析与模糊理由/未用权限核查，强化原生/小程序 × 隐私政策双向交叉佐证。<br>• **全量审计与安全加固**：修复 `<provider>` `readPermission`/`writePermission` 误报、iOS 内嵌框架掩盖主包门禁缺失、`Policy.evidence()` 目录遮蔽、7 平台 `pass_note` 文本错位与中阿数字/SDK 品牌同义词匹配；`fetch.py` 增加连接时公网 IP 绑定防 DNS 重绑定；Office 导出改为原子写入、超长文件名截断及 `\t`/`|` 公式注入防护；DSH Agent 工具 `beta_package_analysis_parse` 补齐 `harmony` 支持。 |
 | **v2.7.1** | **项目库按天分大类、多选与批量删除/移动**：`projects.py` 新增 `groupDate`（`YYYY-MM-DD` 严格校验）与 `folder`（最长 40 字）白名单字段，局部自动保存保留归类信息，`list_projects` 默认上限提至 `200`；新增 `POST /api/projects/batch-delete` 与 `POST /api/projects/batch-move`（先校验后原子写入，移动不篡改 `createdAt`/`updatedAt`）；项目库抽屉按日期倒序折叠分组、支持分组胶囊筛选、多选模式、按天/全局全选（含半选 `indeterminate`）、批量删除与内联「移动到…」（改日期、一键今天/原日期、预设/新建/清除分组标签），`Esc` 优先关闭移动面板。 |
 | **v2.7.0** | **Apple HIG 工作台重做、实时本地防丢失与 GitHub 自动更新**：按 Apple HIG 重做浅色/深色双主题（毛玻璃顶栏/抽屉、大圆角卡片、胶囊开关、分段控制器），新增实时字数/一键清空、KPI 卡片点击筛选、搜索清除、展开/收起全部、悬浮返回顶部与 `⌘K`/`⌘Enter`/`Esc` 快捷键；新增表单与选项实时本地草稿保存及刷新/重开自动恢复（`pc-workspace-draft-v1`）；新增 `privacy_compliance/updater.py` 与 `/api/check-update` 自动检测 GitHub 新版本（SemVer 2.0 对比、6 小时缓存、忽略此版本与手动检查，支持 `PRIVACY_DISABLE_UPDATE_CHECK=1` 禁用）。 |
 | **v2.6.0** | **性能与流式内存优化**：`dex_graph.py` 新增关注字段/字符串预索引、`uint16 memoryview` 零分配字节码扫描、内联 ULEB128 与 `O(1)` 合规门禁查表（超大 22~33 DEX APK 提速约 1.19×~1.29×，结果零差异）；`_MemViewReader` 配合 `readinto` 预分配消除 450~600 MiB 上传双倍内存峰值；WebUI 补齐本地化应用名、包体积、跨端架构、静态破壳穿透、SDK 合规门禁与网络安全配置展示。 |

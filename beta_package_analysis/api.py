@@ -518,75 +518,58 @@ def _parse_apk_zf(zf: zipfile.ZipFile, total_size: int) -> Dict[str, Any]:
                     continue
                 try:
                     with zf.open(info) as fh:
-                        if need_pol:
-                            policy_scanned.append(name)
-                        if need_api:
-                            api_scanned.append(name)
-                        dex_parts = [] if can_full_dex else None
+                        dex_parts = []
                         dex_entry_read = 0
-                        dex_carry = b""
-                        dex_part_counts: Dict[str, int] = {}
                         while True:
-                            rem_dex = min(_MAX_DEX_ENTRY - dex_entry_read, dex_max_total - dex_total_read) if can_full_dex else 0
-                            rem_max = max(
-                                rem_dex if can_full_dex else 0,
-                                policy_budget if need_pol else 0,
-                                api_budget if need_api else 0,
-                            )
-                            if rem_max <= 0:
+                            rem_dex = min(_MAX_DEX_ENTRY - dex_entry_read, dex_max_total - dex_total_read)
+                            if rem_dex <= 0:
                                 break
-                            b = fh.read(min(chunk_sz, rem_max))
+                            b = fh.read(min(chunk_sz, rem_dex))
                             if not b:
                                 break
-                            if can_full_dex:
-                                dex_slice = b if len(b) <= rem_dex else b[:rem_dex]
-                                if dex_slice:
-                                    dex_entry_read += len(dex_slice)
-                                    dex_total_read += len(dex_slice)
-                                    dex_parts.append(dex_slice)
-                                    buf = dex_carry + dex_slice if dex_carry else dex_slice
-                                    if len(buf) <= _DEX_OVERLAP:
-                                        dex_carry = buf
-                                    else:
-                                        safe_end = len(buf) - _DEX_OVERLAP
-                                        cut = safe_end
-                                        for m in _TYPE_DESC.finditer(buf):
-                                            if m.start() >= safe_end:
-                                                break
-                                            _record_match(m, dex_part_counts, 2, False, max_seg_len=5)
-                                            if m.end() > cut:
-                                                cut = m.end()
-                                        dex_carry = buf[cut:]
-                            if need_pol and policy_budget > 0:
-                                ps = b if len(b) <= policy_budget else b[:policy_budget]
-                                policy_budget -= len(ps)
-                                policy_acc.feed(ps)
-                            if need_api and api_budget > 0:
-                                as_ = b if len(b) <= api_budget else b[:api_budget]
-                                api_budget -= len(as_)
-                                api_acc.feed(as_)
-                        if can_full_dex:
-                            if dex_carry:
-                                for m in _TYPE_DESC.finditer(dex_carry):
-                                    _record_match(m, dex_part_counts, 2, False, max_seg_len=5)
+                            dex_entry_read += len(b)
+                            dex_total_read += len(b)
+                            dex_parts.append(b)
+                        if can_full_dex and dex_parts:
+                            raw_dex = dex_parts[0] if len(dex_parts) == 1 else b"".join(dex_parts)
+                            del dex_parts
+                            # 优先直接读取 DEX type_ids 表（跳过 260MB 原始字节正则），失败回退流式正则
+                            from .dex import dex_string_data_span, scan_dex_stream, scan_dex_type_ids
+                            dex_part_counts = scan_dex_type_ids(raw_dex, seg_len=2, keep_noise=False, max_seg_len=5)
+                            if dex_part_counts is None:
+                                dex_part_counts = scan_dex_stream([raw_dex], seg_len=2, keep_noise=False, max_seg_len=5)
                             for k, v in dex_part_counts.items():
                                 dex_counts[k] = dex_counts.get(k, 0) + v
                             dex_scanned.append(name)
-                            if dex_parts is not None and dex_entry_read <= _MAX_DEX_ENTRY:
-                                raw_dex = b"".join(dex_parts)
-                                del dex_parts
-                                if len(raw_dex) <= _MAX_DEX_ENTRY:
-                                    try:
-                                        dg_results.append((
-                                            name,
-                                            analyze_dex_bytes(
-                                                raw_dex, dex_name=name,
-                                                app_class=eff_app_cls, provider_classes=prov_cls,
-                                            ),
-                                        ))
-                                    except Exception as exc:
-                                        out["dexGraphError"] = "%s: %s" % (type(exc).__name__, exc)
-                                del raw_dex
+
+                            # 仅对 DEX 字符串池区间做 policy_scan 与 api_scan，跳过 ~80% 二进制 Dalvik 指令流
+                            span = dex_string_data_span(raw_dex)
+                            str_blob = raw_dex[span[0]:span[1]] if span is not None else raw_dex
+                            if need_pol and policy_budget > 0:
+                                policy_scanned.append(name)
+                                ps = str_blob if len(str_blob) <= policy_budget else str_blob[:policy_budget]
+                                policy_budget -= len(ps)
+                                policy_acc.feed(ps)
+                                policy_acc.flush()
+                            if need_api and api_budget > 0:
+                                api_scanned.append(name)
+                                as_ = str_blob if len(str_blob) <= api_budget else str_blob[:api_budget]
+                                api_budget -= len(as_)
+                                api_acc.feed(as_)
+                                api_acc.flush()
+
+                            if len(raw_dex) <= _MAX_DEX_ENTRY:
+                                try:
+                                    dg_results.append((
+                                        name,
+                                        analyze_dex_bytes(
+                                            raw_dex, dex_name=name,
+                                            app_class=eff_app_cls, provider_classes=prov_cls,
+                                        ),
+                                    ))
+                                except Exception as exc:
+                                    out["dexGraphError"] = "%s: %s" % (type(exc).__name__, exc)
+                            del raw_dex
                 except ZIP_ERRORS:
                     pass
                 if need_pol:
@@ -748,8 +731,81 @@ def _parse_wxapkg(data: bytes, wxid: str = "") -> Dict[str, Any]:
     return parse_wxapkg(data, wxid=wxid)
 
 
-def parse_bytes(data, name: str = "artifact", wxid: str = "") -> Dict[str, Any]:
-    """按内容判定格式并解析。判定顺序：wxapkg 首字节/V1MMWX → zip → 未知。
+def _select_latest_version_wx_entries(items):
+    """若多个 (path_str, payload) 分布在纯数字版本子目录下（如 2448/ vs 2442/），仅选最新版本。"""
+    grouped = {}
+    for path_str, payload in items:
+        norm = path_str.replace("\\", "/")
+        parts = [seg for seg in norm.split("/") if seg]
+        if len(parts) >= 2 and parts[-2].isdigit():
+            parent = "/".join(parts[:-2])
+            ver = int(parts[-2])
+        else:
+            parent = "/".join(parts[:-1])
+            ver = -1
+        grouped.setdefault(parent, []).append((ver, path_str, payload))
+    selected = []
+    for _parent, entries in grouped.items():
+        num_vers = [v for v, _, _ in entries if v >= 0]
+        if num_vers:
+            max_v = max(num_vers)
+            selected.extend((p, pl) for v, p, pl in entries if v == max_v)
+        else:
+            selected.extend((p, pl) for _, p, pl in entries)
+    return selected
+
+
+def _looks_like_wxapkg_zip(zf: zipfile.ZipFile) -> bool:
+    try:
+        for n in zf.namelist():
+            if not safe_name(n) or "__MACOSX/" in n or n.rsplit("/", 1)[-1] == ".DS_Store":
+                continue
+            low = n.lower()
+            if low.endswith((".wxapkg", ".wxa")):
+                return True
+    except ZIP_ERRORS:
+        return False
+    return False
+
+
+def _parse_wxapkg_zf(zf: zipfile.ZipFile, total_size: int, name: str, wxid: str = "") -> Dict[str, Any]:
+    """从 zip 归档中提取并合并一个或多个 .wxapkg/.wxa 分包（自动挑最新数字版本并推断 wxid）。"""
+    from .limits import MAX_FILE_SIZE
+    from .wxapkg import extract_wxid_from_hint, parse_multi
+
+    with zf:
+        infos = zf.infolist()
+        check_entries(len(infos))
+        cands = []
+        for i in infos:
+            if i.is_dir() or not safe_name(i.filename):
+                continue
+            if "__MACOSX/" in i.filename or i.filename.rsplit("/", 1)[-1] == ".DS_Store":
+                continue
+            if i.filename.lower().endswith((".wxapkg", ".wxa")):
+                cands.append((i.filename, i))
+        chosen = _select_latest_version_wx_entries(cands)
+        if not chosen:
+            return {"format": "zip", "size": total_size, "name": name, "error": "zip 中未找到有效的 .wxapkg/.wxa 文件"}
+
+        raws = []
+        part_names = []
+        eff_wxid = wxid.strip() or extract_wxid_from_hint(name, *(fn for fn, _ in chosen))
+        uncompressed_total = 0
+        for fn, info in chosen:
+            check_entry_size(info.file_size)
+            uncompressed_total += int(info.file_size or 0)
+            if uncompressed_total > MAX_FILE_SIZE:
+                raise ValueError("解压后的分包总大小超过上限")
+            raws.append(read_zip_member(zf, info))
+            part_names.append(fn)
+        res = parse_multi(raws, wxid=eff_wxid, part_names=part_names)
+        res.setdefault("name", name)
+        return res
+
+
+def parse_bytes(data, name: str = "artifact", wxid: str = "", parts=None) -> Dict[str, Any]:
+    """按内容判定格式并解析。判定顺序：多文件 wxapkg → wxapkg 首字节/V1MMWX → zip → 未知。
 
     支持 bytes / bytearray / memoryview，ZIP 类安装包走零拷贝流式视图避免双倍内存。
     """
@@ -765,9 +821,38 @@ def parse_bytes(data, name: str = "artifact", wxid: str = "") -> Dict[str, Any]:
         check_size(total_size)
         head = mv_b[:32].tobytes()
 
+        from .wxapkg import extract_wxid_from_hint, parse_multi
+        if isinstance(parts, list) and parts:
+            part_names = []
+            slices = []
+            cursor = 0
+            for entry in parts:
+                if not isinstance(entry, dict):
+                    raise ValueError("分包元数据必须是对象")
+                pname = str(entry.get("name") or "").strip() or ("part_%d.wxapkg" % (len(slices) + 1))
+                try:
+                    psize = int(entry.get("size"))
+                except (TypeError, ValueError):
+                    raise ValueError("分包大小非法：%s" % pname)
+                if psize < 0 or cursor + psize > total_size:
+                    raise ValueError("分包字节范围越界：%s" % pname)
+                chunk = mv_b[cursor:cursor + psize].tobytes()
+                if not _looks_like_wxapkg(chunk[:32]):
+                    raise ValueError("多文件合并仅支持微信小程序包（.wxapkg / .wxa），无效文件：%s" % pname)
+                cursor += psize
+                part_names.append(pname)
+                slices.append(chunk)
+            if cursor != total_size:
+                raise ValueError("分包总字节数与上传体积不一致")
+            eff_wxid = str(wxid or "").strip() or extract_wxid_from_hint(name, *part_names)
+            result = parse_multi(slices, wxid=eff_wxid, part_names=part_names)
+            result.setdefault("name", name)
+            return result
+
         if _looks_like_wxapkg(head):
             raw_bytes = data if isinstance(data, bytes) else mv_b.tobytes()
-            result = _parse_wxapkg(raw_bytes, wxid=wxid)
+            eff_wxid = str(wxid or "").strip() or extract_wxid_from_hint(name)
+            result = _parse_wxapkg(raw_bytes, wxid=eff_wxid)
             result.setdefault("name", name)
             if "policyEntry" not in result:
                 try:
@@ -794,14 +879,17 @@ def parse_bytes(data, name: str = "artifact", wxid: str = "") -> Dict[str, Any]:
                                 result = _parse_apk_zf(zf, total_size)
                                 result["name"] = name
                                 return result
+                            if _looks_like_wxapkg_zip(zf):
+                                eff_wxid = str(wxid or "").strip() or extract_wxid_from_hint(name)
+                                return _parse_wxapkg_zf(zf, total_size, name, wxid=eff_wxid)
                     finally:
                         reader.close()
             except ZIP_ERRORS:
                 pass
             # 是 zip 但不是安装包：如实说明，不猜
             return {"format": "zip", "size": total_size, "name": name,
-                    "error": "zip 里既没有 AndroidManifest.xml、Payload/*.app 也没有 module.json，"
-                             "无法按 APK / IPA / HAP 解析"}
+                    "error": "zip 里既没有 AndroidManifest.xml、Payload/*.app、module.json 也没有 .wxapkg，"
+                             "无法按 APK / IPA / HAP / WXAPKG 解析"}
 
         if head[:4] == b"dex\n":
             return {"format": "dex", "size": total_size, "name": name,
@@ -809,7 +897,7 @@ def parse_bytes(data, name: str = "artifact", wxid: str = "") -> Dict[str, Any]:
 
         return {"format": "unknown", "size": total_size, "name": name,
                 "header": head[:8].hex(),
-                "error": "无法识别的文件格式（支持 .apk / .ipa / .hap / .wxapkg）"}
+                "error": "无法识别的文件格式（支持 .apk / .ipa / .hap / .wxapkg / 分包 .zip）"}
     finally:
         if mv_b is not mv:
             mv_b.release()
@@ -817,21 +905,47 @@ def parse_bytes(data, name: str = "artifact", wxid: str = "") -> Dict[str, Any]:
 
 
 def parse_file(path, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """流式文件解析入口：对 ZIP 类安装包（APK/IPA/HAP）直接从磁盘流式读取，避免整包读入内存。"""
+    """流式文件解析入口：支持单文件（APK/IPA/HAP/WXAPKG/分包 ZIP）与微信小程序包目录（自动选最新数字版本）。"""
     p = Path(path)
-    if not p.is_file():
-        raise ValueError("artifact path must be a regular file: %s" % path)
-    fsize = p.stat().st_size
-    check_size(fsize)
     wxid = ""
     if isinstance(options, dict) and isinstance(options.get("wxid"), str):
         wxid = options["wxid"].strip()
+
+    from .wxapkg import extract_wxid_from_hint, parse_multi
+
+    if p.is_dir():
+        cands = []
+        for child in sorted(p.rglob("*")):
+            if child.is_file() and child.suffix.lower() in (".wxapkg", ".wxa"):
+                rel = child.relative_to(p).as_posix()
+                cands.append((rel, child))
+        chosen = _select_latest_version_wx_entries(cands)
+        if not chosen:
+            raise ValueError("目录中未找到 .wxapkg / .wxa 文件: %s" % path)
+        total = 0
+        raws = []
+        part_names = []
+        for rel, fp in chosen:
+            total += fp.stat().st_size
+            check_size(total)
+            raws.append(fp.read_bytes())
+            part_names.append(rel)
+        eff_wxid = wxid or extract_wxid_from_hint(str(p), *(rel for rel, _ in chosen))
+        result = parse_multi(raws, wxid=eff_wxid, part_names=part_names)
+        result.setdefault("name", p.name)
+        return result
+
+    if not p.is_file():
+        raise ValueError("artifact path must be a regular file or wxapkg directory: %s" % path)
+    fsize = p.stat().st_size
+    check_size(fsize)
 
     with p.open("rb") as fh:
         head = fh.read(32)
 
     if _looks_like_wxapkg(head):
-        return parse_bytes(p.read_bytes(), p.name, wxid=wxid)
+        eff_wxid = wxid or extract_wxid_from_hint(str(p))
+        return parse_bytes(p.read_bytes(), p.name, wxid=eff_wxid)
 
     if _looks_like_zip(head):
         try:
@@ -848,12 +962,15 @@ def parse_file(path, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]
                         result = _parse_apk_zf(zf, fsize)
                         result["name"] = p.name
                         return result
+                    if _looks_like_wxapkg_zip(zf):
+                        eff_wxid = wxid or extract_wxid_from_hint(str(p))
+                        return _parse_wxapkg_zf(zf, fsize, p.name, wxid=eff_wxid)
         except ZIP_ERRORS:
             pass
         return {
             "format": "zip", "size": fsize, "name": p.name,
-            "error": "zip 里既没有 AndroidManifest.xml、Payload/*.app 也没有 module.json，"
-                     "无法按 APK / IPA / HAP 解析",
+            "error": "zip 里既没有 AndroidManifest.xml、Payload/*.app、module.json 也没有 .wxapkg，"
+                     "无法按 APK / IPA / HAP / WXAPKG 解析",
         }
 
     if head[:4] == b"dex\n":
@@ -862,7 +979,7 @@ def parse_file(path, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]
 
     return {"format": "unknown", "size": fsize, "name": p.name,
             "header": head[:8].hex(),
-            "error": "无法识别的文件格式（支持 .apk / .ipa / .hap / .wxapkg）"}
+            "error": "无法识别的文件格式（支持 .apk / .ipa / .hap / .wxapkg / 分包 .zip）"}
 
 
 # 兼容旧调用名

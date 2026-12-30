@@ -88,7 +88,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
         "sdkIds": ("com.cmic", "com.chinatelecom", "com.unicom", "com.aliyun.auth", "cn.jiguang.verify", "com.getui.gy", "com.chuanglan.shanyan", "com.mob.secverify"),
         "sdkCats": (),
         "perms": (),
-        "apis": ("AuthnHelper", "UniAccountHelper", "CtAuth", "PhoneNumberAuthHelper", "Lcn/jiguang/verifysdk/api/JVerificationInterface;", "JVerificationInterface.loginAuth", "GYManager", "OneKeyLoginManager", "SecVerify", "UASDKLogin", "TXCommonHandler", "JVERIFICATIONService", "EAccountHYSDK", "UniAuthHelper", "univerify"),
+        "apis": ("AuthnHelper", "UniAccountHelper", "CtAuth", "PhoneNumberAuthHelper", "Lcn/jiguang/verifysdk/api/JVerificationInterface;", "JVerificationInterface.loginAuth", "GYManager", "OneKeyLoginManager", "SecVerify", "UASDKLogin", "TXCommonHandler", "JVERIFICATIONService", "EAccountHYSDK", "UniAuthHelper", "univerify", "open-type:getPhoneNumber", "open-type:getRealtimePhoneNumber", "wx.getPhoneNumber", "getPhoneNumber"),
         "usageKeys": (),
         "infoTypes": ["手机号", "运营商网络类型", "IP 地址"],
         "rules": ["5.1.3.1", "5.7.3.1", "5.5.2.3"],
@@ -140,7 +140,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
         "sdkIds": ("com.bytedance.openadsdk", "com.qq.e", "com.kwad", "com.baidu.mobads", "com.mbridge", "com.applovin", "com.unity3d.ads", "com.vungle", "com.xiaomi.ad", "com.opos.mobad", "com.vivo.mobilead", "com.alimama", "topon", "tradplus", "inmobi", "com.sigmob", "com.jd.ad", "com.beizi.ad"),
         "sdkCats": ("广告营销",),
         "perms": (),
-        "apis": ("TTAdSdk", "GDTAdSdk", "KsAdSDK", "ATSDK", "BUAdSDKManager", "GDTSDKConfig", "KSAdSDKManager", "getDefaultSensor", "SensorEventListener", "CMMotionManager", "startAccelerometerUpdates", "startGyroUpdates", "startDeviceMotionUpdates", "wx.onAccelerometerChange", "wx.startAccelerometer", "wx.onGyroscopeChange", "uni.onAccelerometerChange"),
+        "apis": ("TTAdSdk", "GDTAdSdk", "KsAdSDK", "ATSDK", "BUAdSDKManager", "GDTSDKConfig", "KSAdSDKManager", "getDefaultSensor", "SensorEventListener", "CMMotionManager", "startAccelerometerUpdates", "startGyroUpdates", "startDeviceMotionUpdates", "wx.onAccelerometerChange", "wx.startAccelerometer", "wx.onGyroscopeChange", "uni.onAccelerometerChange", "wxml:ad", "wxml:ad-custom"),
         "usageKeys": ("NSMotionUsageDescription", "NSUserTrackingUsageDescription"),
         "infoTypes": ["广告标识（OAID/IDFA）", "传感器数据（加速度计/陀螺仪）", "广告交互行为"],
         "rules": ["5.2.4.1", "5.2.4.3", "5.7.10.1", "5.8.7.1"],
@@ -179,7 +179,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
         "sdkIds": ("com.megvii", "com.sensetime", "com.tencent.youtu", "com.alibaba.security", "com.tencent.wbcloud", "com.baidu.idl.face", "com.dtf.face", "com.esandinfo"),
         "sdkCats": (),
         "perms": ("USE_BIOMETRIC", "USE_FINGERPRINT", "BODY_SENSORS"),
-        "apis": ("BiometricPrompt", "FaceID", "LAContext", "WbCloudFaceVerifySdk", "WBFaceVerifyCustomerService", "ZIMFacade", "wx.startFacialRecognitionVerify", "wx.startFacialRecognitionVerifyAndUploadVideo", "wx.startSoterAuthentication"),
+        "apis": ("BiometricPrompt", "FaceID", "LAContext", "WbCloudFaceVerifySdk", "WBFaceVerifyCustomerService", "ZIMFacade", "wx.startFacialRecognitionVerify", "wx.startFacialRecognitionVerifyAndUploadVideo", "wx.startSoterAuthentication", "wx.initFaceDetect", "wx.faceDetect"),
         "usageKeys": ("NSFaceIDUsageDescription", "NSSensorKitUsageDescription"),
         "infoTypes": ["人脸生物特征", "活体检测视频/图像", "指纹/面容"],
         "rules": ["5.7.8.1", "5.2.2.1"],
@@ -192,7 +192,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
         "sdkIds": ("com.tencent.trtc", "io.agora", "im.zego", "com.aliyun.player", "com.ksyun", "com.alibaba.livecloud", "com.iflytek", "com.baidu.speech", "com.ezviz", "com.lechange", "tv.danmaku.ijk.media", "com.google.mlkit.barcode", "org.webrtc", "org.vosk"),
         "sdkCats": ("音视频", "直播"),
         "perms": ("CAMERA", "RECORD_AUDIO"),
-        "apis": ("openCamera", "takePicture", "MediaRecorder", "AVCaptureDevice", "AVAudioRecorder", "wx.createCameraContext", "wx.scanCode", "wx.getRecorderManager", "uni.scanCode"),
+        "apis": ("openCamera", "takePicture", "MediaRecorder", "AVCaptureDevice", "AVAudioRecorder", "wx.createCameraContext", "wx.scanCode", "wx.getRecorderManager", "uni.scanCode", "wxml:live-pusher"),
         "usageKeys": ("NSCameraUsageDescription", "NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"),
         "infoTypes": ["摄像头画面", "麦克风音频", "语音转写文本"],
         "rules": ["5.7.9.1"],
@@ -205,7 +205,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
         "sdkIds": ("com.tencent.imsdk", "io.rong", "com.hyphenate", "com.netease.nim", "com.qiyukf", "com.sobot", "com.meiqia"),
         "sdkCats": ("即时通讯", "客服"),
         "perms": (),
-        "apis": (),
+        "apis": ("open-type:contact", "wx.openCustomerServiceChat"),
         "usageKeys": (),
         "infoTypes": ["聊天/客服会话内容", "附件图片/语音"],
         "rules": ["5.1.3.3", "5.7.9.1"],
@@ -244,7 +244,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
         "sdkIds": (),
         "sdkCats": (),
         "perms": ("READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE", "READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "MANAGE_EXTERNAL_STORAGE", "READ_IMAGEVIDEO", "WRITE_IMAGEVIDEO", "READ_MEDIA"),
-        "apis": ("MediaStore$Images", "PHPhotoLibrary", "PHAsset", "ALAsset", "wx.chooseImage", "wx.chooseMedia", "wx.chooseVideo", "wx.saveImageToPhotosAlbum", "uni.chooseImage"),
+        "apis": ("MediaStore$Images", "PHPhotoLibrary", "PHAsset", "ALAsset", "wx.chooseImage", "wx.chooseMedia", "wx.chooseVideo", "wx.saveImageToPhotosAlbum", "wx.saveVideoToPhotosAlbum", "wx.chooseMessageFile", "uni.chooseImage"),
         "usageKeys": ("NSPhotoLibraryUsageDescription", "NSPhotoLibraryAddUsageDescription"),
         "infoTypes": ["相册图片与视频", "本地存储文件"],
         "rules": ["5.7.11.1"],
@@ -270,7 +270,7 @@ _FEATURE_DEFS: List[Dict[str, Any]] = [
         "sdkIds": ("com.intsig.ocr", "com.baidu.ocr", "com.tencent.ocr", "com.exocr.exidcard"),
         "sdkCats": (),
         "perms": (),
-        "apis": (),
+        "apis": ("wx.chooseLicensePlate",),
         "usageKeys": (),
         "infoTypes": ["身份证/银行卡图像", "识别出的证件文字信息"],
         "rules": ["5.2.2.1", "5.7.9.1", "5.1.3.1"],
@@ -287,6 +287,8 @@ _AD_API_TOKENS = frozenset({
     "BUAdSDKManager",
     "GDTSDKConfig",
     "KSAdSDKManager",
+    "wxml:ad",
+    "wxml:ad-custom",
 })
 
 _SHAKE_SENSOR_TOKENS = frozenset({
@@ -387,6 +389,9 @@ def detect_packer_and_frameworks(pkg: Dict[str, Any], platform: str = "android",
         )
         if hit and fname not in frameworks:
             frameworks.append(fname)
+    for mf in _as_list(pkg.get("miniappFrameworks")):
+        if isinstance(mf, str) and mf and mf not in frameworks:
+            frameworks.append(mf)
 
     cross_apis: List[str] = []
     for x in _as_list(_as_dict(pkg.get("packer")).get("crossPlatformApis")):
@@ -433,6 +438,9 @@ def _collect_pkg_api_tokens(pkg: Dict[str, Any]) -> Set[str]:
     for cap in _as_list(pkg.get("capabilities")):
         if isinstance(cap, dict) and cap.get("api"):
             tokens.add(str(cap["api"]))
+    for wc in _as_list(pkg.get("wxmlComponents")):
+        if isinstance(wc, str) and wc:
+            tokens.add("wxml:" + wc)
     for x in _as_list(_as_dict(pkg.get("packer")).get("crossPlatformApis")):
         if isinstance(x, str) and x:
             tokens.add(x)

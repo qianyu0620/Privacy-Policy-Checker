@@ -574,24 +574,50 @@ class ReportBuilder:
     def build(self, out_path: str, findings, rules_by_no: Dict, info: Optional[Dict] = None,
               product_name: str = "", artifact: Optional[Dict] = None) -> str:
         """findings: List[Finding]（97 项）；rules_by_no: 编号→Rule；info: 2.1 表内容；artifact: 可选包解析静态证据附录。"""
+        import tempfile
         info = dict(info) if isinstance(info, dict) else {}
-        shutil.copyfile(self.template, out_path)
-        doc = docx.Document(out_path)
+        if not str(info.get("raw_id") or "").strip():
+            wid = str(info.get("wechat_id") or "").strip()
+            if wid.startswith("gh_"):
+                info["raw_id"] = wid
+            elif "/" in wid:
+                parts = [x.strip() for x in wid.split("/") if x.strip()]
+                gh_parts = [x for x in parts if x.startswith("gh_")]
+                if gh_parts:
+                    info["raw_id"] = gh_parts[0]
+                    other = [x for x in parts if x != gh_parts[0]]
+                    if other:
+                        info["wechat_id"] = other[0]
+        out_dir = os.path.dirname(os.path.abspath(out_path))
+        os.makedirs(out_dir, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix=".ppc_docx_", suffix=".docx", dir=out_dir)
+        os.close(fd)
+        try:
+            shutil.copyfile(self.template, tmp_path)
+            doc = docx.Document(tmp_path)
 
-        p = self.profile
-        name = product_name or info.get("name") or "XXX"
-        self._build_cover(doc, name, p)
-        self._build_overview(doc, findings, rules_by_no, name, p)
-        self._build_info_table(doc, info, p)
-        self._build_toc(doc, p)
-        self._build_range_section(doc, p, name, rules_by_no=rules_by_no)
-        self._build_policies(doc, p)
-        self._build_summary_table(doc, findings, rules_by_no)
-        self._build_details(doc, findings, rules_by_no)
-        if isinstance(artifact, dict) and artifact:
-            self._build_package_appendix(doc, artifact, findings, rules_by_no)
+            p = self.profile
+            name = product_name or info.get("name") or "XXX"
+            self._build_cover(doc, name, p)
+            self._build_overview(doc, findings, rules_by_no, name, p)
+            self._build_info_table(doc, info, p)
+            self._build_toc(doc, p)
+            self._build_range_section(doc, p, name, rules_by_no=rules_by_no)
+            self._build_policies(doc, p)
+            self._build_summary_table(doc, findings, rules_by_no)
+            self._build_details(doc, findings, rules_by_no)
+            if isinstance(artifact, dict) and artifact:
+                self._build_package_appendix(doc, artifact, findings, rules_by_no)
 
-        doc.save(out_path)
+            doc.save(tmp_path)
+            os.replace(tmp_path, out_path)
+            tmp_path = ""
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
         return out_path
 
     def _build_package_appendix(self, doc, artifact: Dict, findings, rules_by_no: Dict):
@@ -641,7 +667,7 @@ class ReportBuilder:
                 rc[4].text = _xml_safe(str(pf.get("ask") or ""))[:300]
 
         dg = artifact.get("dexGraph") if isinstance(artifact.get("dexGraph"), dict) else {}
-        chains = [c for c in _as_list(dg.get("callChains")) if isinstance(c, dict)]
+        chains = [c for c in (_as_list(dg.get("callChains")) + _as_list(artifact.get("callChains"))) if isinstance(c, dict)]
         ast = artifact.get("autoStart") if isinstance(artifact.get("autoStart"), dict) else {}
         mc = artifact.get("macho") if isinstance(artifact.get("macho"), dict) else {}
         msyms = [s for s in _as_list(mc.get("sensitiveSymbols")) if isinstance(s, dict)]
@@ -684,10 +710,29 @@ class ReportBuilder:
                 rc[0].text = "小程序隐私配置"
                 rc[1].text = "app-config/WXML"
                 upc = pcfg.get("usePrivacyCheck")
+                acfg = artifact.get("appConfig") if isinstance(artifact.get("appConfig"), dict) else {}
+                extra = []
+                if artifact.get("packageRole"):
+                    extra.append(f"类型={artifact.get('packageRole')}")
+                if int(artifact.get("parts") or 1) > 1:
+                    extra.append(f"分包数={int(artifact.get('parts'))}")
+                pds = _as_list(acfg.get("pluginsDetail"))
+                if pds:
+                    extra.append(f"引用插件={len(pds)}")
+                emb = _as_list(acfg.get("embeddedAppIdList"))
+                if emb:
+                    extra.append(f"半屏嵌入={len(emb)}")
+                bgs = _as_list(acfg.get("requiredBackgroundModes"))
+                if bgs:
+                    extra.append("后台模式=" + ",".join(str(x) for x in bgs[:3]))
+                wcs = _as_list(artifact.get("wxmlComponents"))
+                if wcs:
+                    extra.append("敏感组件=" + ",".join(str(x) for x in wcs[:6]))
                 rc[2].text = _xml_safe(
                     f"__usePrivacyCheck__={'未配置' if upc is None else str(upc).lower()}，"
                     f"agreePrivacyAuthorization={'有' if pcfg.get('hasAgreeButton') else '无'}，"
                     f"privacy.json={'有' if pcfg.get('hasPrivacyJson') else '无'}"
+                    + ("；" + "，".join(extra) if extra else "")
                 )
                 rc[3].text = "5.2.1.7"
 

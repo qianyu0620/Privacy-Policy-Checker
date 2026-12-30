@@ -318,17 +318,19 @@ const state = {
   // 不用 base64 的原因：169MB 的银行 APK base64 后 226MB，readAsDataURL + JSON.stringify
   // 会在渲染进程里先放两份字符串，再撞上服务端请求体上限；Blob 让浏览器直接从磁盘流式读取，
   // 服务端也只是管道转发，全程不占内存、不落盘。
-  async function postArtifactStream(file, options, timeoutMs, streamOpts = {}) {
+  async function postArtifactStream(fileOrFiles, options, timeoutMs, streamOpts = {}) {
+    const files = Array.isArray(fileOrFiles) ? fileOrFiles : [fileOrFiles];
     const optBytes = new TextEncoder().encode(JSON.stringify(options || {}));
     const head = new Uint8Array(4);
     new DataView(head.buffer).setUint32(0, optBytes.length, false);
-    const body = new Blob([head, optBytes, file], { type: "application/octet-stream" });
+    const body = new Blob([head, optBytes, ...files], { type: "application/octet-stream" });
+    const firstName = (files[0] && files[0].name) || (options && options.name) || "artifact";
     const ctrl = streamOpts.externalCtrl || (timeoutMs && typeof AbortController === "function" ? new AbortController() : null);
     const timer = (ctrl && timeoutMs) ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
     const onProgress = streamOpts.onProgress || null;
     let res;
     try {
-      res = await fetch(API + "/artifact/parse-stream?name=" + encodeURIComponent(file.name), {
+      res = await fetch(API + "/artifact/parse-stream?name=" + encodeURIComponent(firstName), {
         method: "POST",
         headers: {
           "Content-Type": "application/octet-stream",
@@ -1525,18 +1527,34 @@ const state = {
     }
     const out = $("betaOut");
     const hint = $("betaResult");
-    const file = $("betaFile").files && $("betaFile").files[0];
+    const fileList = Array.from(($("betaFile").files) || []);
     $("betaSummary").className = "beta-sum hidden";
     $("betaFindings").className = "beta-findings hidden";
     $("betaRawWrap").className = "beta-raw-wrap hidden";
     hint.className = "mini";
     hint.textContent = "";
-    if (!file) { hint.className = "mini bad"; hint.textContent = "请先选择 .apk / .ipa / .wxapkg 文件"; return; }
-    if (file.size > BETA_MAX) {
+    if (!fileList.length) {
+      hint.className = "mini bad";
+      hint.textContent = "请先选择 .apk / .ipa / .hap / .wxapkg / 分包 .zip 文件";
+      return;
+    }
+    const isMulti = fileList.length > 1;
+    if (isMulti) {
+      const badFile = fileList.find((f) => !/\.(wxapkg|wxa)$/i.test(f.name || ""));
+      if (badFile) {
+        hint.className = "mini bad";
+        hint.textContent = "仅微信小程序包（.wxapkg / .wxa）支持多文件合并解析；其他安装包请单选";
+        return;
+      }
+    }
+    const totalSize = fileList.reduce((acc, f) => acc + (f.size || 0), 0);
+    if (totalSize > BETA_MAX) {
       hint.className = "mini bad";
       hint.textContent = "文件超过 600MiB 上限，已拒绝解析";
       return;
     }
+    const file = fileList[0];
+    const displayName = isMulti ? (file.name + " 等 " + fileList.length + " 个分包") : file.name;
     const runToken = {};
     state.busy = "beta";
     state.busyToken = runToken;
@@ -1562,7 +1580,7 @@ const state = {
       const rawInputText = $("policyText").value.trim();
       const hasPolicyFile = Boolean(state.policy && state.policy.fileBase64);
       const opts = {
-        name: file.name,
+        name: displayName,
         platform: $("platform").value,
         standard: $("standard").value,
         policy: (!rawInputText && hasPolicyFile) ? "" : (rawInputText || (state.policy && state.policy.text) || ""),
@@ -1573,6 +1591,9 @@ const state = {
         baseUrl: $("baseUrl").value.trim(),
         model: $("model").value.trim(),
       };
+      if (isMulti) {
+        opts.parts = fileList.map((f) => ({ name: f.name, size: f.size }));
+      }
       const wxidVal = ($("betaWxid") && $("betaWxid").value.trim()) || "";
       if (wxidVal) opts.wxid = wxidVal;
       if (!rawInputText && hasPolicyFile) {
@@ -1581,7 +1602,7 @@ const state = {
       } else if (state.policy && Array.isArray(state.policy.hyperlinks) && state.policy.hyperlinks.length) {
         opts.hyperlinks = state.policy.hyperlinks;
       }
-      const res = await postArtifactStream(file, opts, 630000, {
+      const res = await postArtifactStream(isMulti ? fileList : file, opts, 630000, {
         externalCtrl: ctrl,
         onProgress: (evt) => prog.update(evt.percent, evt.text),
       });
@@ -1690,7 +1711,7 @@ const state = {
     const sig = res.signature || {};
     const pairs = [
       // iOS 的包名是 bundleId，版本要连构建号写「3.2.0（10）」
-      ["i_package",    man.package || res.bundleId || ""],
+      ["i_package",    man.package || res.bundleId || res.appId || ""],
       ["i_size",       res.appSize || ""],
       ["i_version",    man.versionName || res.versionFull || res.versionName || ""],
       ["i_signature",  sig.signatureInfo || res.signatureInfo || ""],
@@ -1744,6 +1765,13 @@ const state = {
     if (hint) { hint.className = "mini"; hint.textContent = msg || ""; }
     const file = $("betaFile");
     if (file) { try { file.value = ""; } catch (e) { /* 某些浏览器不允许清空，忽略 */ } }
+    const bHint = $("betaFileHint");
+    if (bHint) bHint.textContent = "拖入 .apk / .ipa / .hap / .wxapkg 或点击选择";
+    const bDrop = $("betaDrop");
+    if (bDrop && bDrop.querySelector) {
+      const dz = bDrop.querySelector(".pkg-dropzone");
+      if (dz && dz.classList) dz.classList.remove("has-files");
+    }
     const note = $("i_signature_note");
     if (note) note.textContent = "";
     const appx = $("pkgAppendixWrap");
@@ -1758,11 +1786,23 @@ const state = {
     const facts = [];
     const man = res.manifest || {};
     if (man.label && !String(man.label).startsWith("@0x")) facts.push("应用 " + man.label);
-    const ident = res.bundleId || man.package || "";
-    if (ident) facts.push("包名 " + ident);
+    const ident = res.bundleId || man.package || res.appId || "";
+    if (ident) facts.push((res.format === "wxapkg" ? "AppID " : "包名 ") + ident);
     const ver = res.versionName || man.versionName || "";
     if (ver) facts.push("版本 " + ver);
     if (res.appSize) facts.push("大小 " + res.appSize);
+    if (res.format === "wxapkg") {
+      if (res.packageRole === "plugin") facts.push("小程序插件包");
+      else if (res.packageRole === "minigame") facts.push("小游戏包");
+      if (Number(res.parts) > 1) facts.push("分包 " + res.parts + " 个");
+      if (Number(res.fileCount) > 0) facts.push("文件 " + res.fileCount + " 个");
+      const ac = res.appConfig || {};
+      const pdLen = Array.isArray(ac.pluginsDetail) ? ac.pluginsDetail.length : 0;
+      if (pdLen > 0) facts.push("引用插件 " + pdLen + " 个");
+      const jumpLen = (Array.isArray(ac.embeddedAppIdList) ? ac.embeddedAppIdList.length : 0) +
+        (Array.isArray(ac.navigateToMiniProgramAppIdList) ? ac.navigateToMiniProgramAppIdList.length : 0);
+      if (jumpLen > 0) facts.push("半屏/跳转小程序 " + jumpLen + " 个");
+    }
     if (res.platform) facts.push("口径 " + (PLATFORM_META[res.platform] || { label: res.platform }).label);
     if (res.detectedPlatform && res.detectedPlatform !== res.platform) {
       facts.push("识别为 " + (PLATFORM_META[res.detectedPlatform] || { label: res.detectedPlatform }).label);
@@ -1862,6 +1902,29 @@ const state = {
         nLine.className = "mini" + (nsc.baseCleartext ? " bad" : "");
         nLine.textContent = "网络安全配置：" + nParts.join(" ｜ ");
         sum.appendChild(nLine);
+      }
+    }
+    const mr = res.miniappRisks || null;
+    if (mr && typeof mr === "object") {
+      const mParts = [];
+      const euN = Array.isArray(mr.earlyUngatedCalls) ? mr.earlyUngatedCalls.length : 0;
+      const plN = Array.isArray(mr.pollingCalls) ? mr.pollingCalls.length : 0;
+      const fsN = Array.isArray(mr.forcedOpenSetting) ? mr.forcedOpenSetting.length : 0;
+      const skArr = Array.isArray(mr.sensitiveStorageKeys) ? mr.sensitiveStorageKeys : [];
+      const jjN = Array.isArray(mr.jsJumpTargets) ? mr.jsJumpTargets.length : 0;
+      const vpN = Array.isArray(mr.vagueAuthPrompts) ? mr.vagueAuthPrompts.length : 0;
+      if (euN) mParts.push("启动/首屏未门禁调用 " + euN + " 处");
+      if (plN) mParts.push("定时器轮询 " + plN + " 处");
+      if (fsN) mParts.push("拒绝后强制引导授权 " + fsN + " 处");
+      if (skArr.length) mParts.push("敏感本地缓存 " + skArr.length + " 项");
+      if (jjN) mParts.push("代码跳转小程序 " + jjN + " 个");
+      if (vpN) mParts.push("模糊授权用途 " + vpN + " 处");
+      if (mParts.length) {
+        const hasHigh = plN > 0 || fsN > 0 || skArr.some((x) => x && x.severity === "high") || vpN > 0;
+        const mLine = document.createElement("div");
+        mLine.className = "mini" + (hasHigh ? " bad" : "");
+        mLine.textContent = "调用行为风险：" + mParts.join(" · ");
+        sum.appendChild(mLine);
       }
     }
     const appx = $("pkgAppendixWrap");
@@ -2040,9 +2103,16 @@ const state = {
     const meta = $("policyMeta");
     const clr = $("btnClearPolicy");
     const n = pt ? String(pt.value || "").trim().length : 0;
-    if (meta) meta.textContent = n ? ("已输入 " + n.toLocaleString() + " 字") : "";
+    const fn = (state.policy && state.policy.fileName) ? String(state.policy.fileName).trim() : "";
+    const parsedLen = (!n && state.policy && state.policy.text) ? String(state.policy.text).trim().length : 0;
+    if (meta) {
+      if (n > 0) meta.textContent = "已输入 " + n.toLocaleString() + " 字";
+      else if (parsedLen > 0) meta.textContent = "已解析文档 " + parsedLen.toLocaleString() + " 字";
+      else if (fn && state.policy && state.policy.fileBase64) meta.textContent = "正在解析文档…";
+      else meta.textContent = "";
+    }
     if (clr && clr.classList && typeof clr.classList.toggle === "function") {
-      clr.classList.toggle("hidden", n === 0);
+      clr.classList.toggle("hidden", n === 0 && !fn);
     }
   }
 
@@ -2102,18 +2172,21 @@ const state = {
         // docx/pdf 不在前端解，清空文本框并异步预解析，确保未点击检测就离开也能保存全文与超链接
         $("policyText").value = "";
         $("analyzeNote").textContent = "";
+        updatePolicyMeta();
         postJson("/policy", { fileName: file.name, fileBase64: base64 }, 60000)
           .then((res) => {
             if (generation !== viewGeneration || state.policy !== curPolicy) return;
             if (res && res.ok === false) {
               state.policy = null;
               if ($("fileName")) $("fileName").textContent = "";
+              updatePolicyMeta();
               toast("政策文件解析失败：" + (res.error || "无法读取文件"), true);
               return;
             }
             if (res && res.ok && res.policy) {
               curPolicy.text = res.policy.fullText || "";
               curPolicy.hyperlinks = res.policy.hyperlinks || [];
+              updatePolicyMeta();
               scheduleSave("file");
             }
           })
@@ -2121,6 +2194,7 @@ const state = {
             if (generation !== viewGeneration || state.policy !== curPolicy) return;
             state.policy = null;
             if ($("fileName")) $("fileName").textContent = "";
+            updatePolicyMeta();
             toast("政策文件解析失败：" + ((err && err.message) || "网络错误"), true);
           });
       }
@@ -2611,7 +2685,8 @@ const state = {
     let lastGroup = null;
     rows.forEach((row) => {
       if (row.group !== lastGroup) {
-        wrap.appendChild(el("div", "group-hd", row.group || row.section || ""));
+        const gRaw = String(row.group || row.section || "").replace(/^(5(?:\.\d+)+)(?=[^\s.\d])/, "$1 ");
+        wrap.appendChild(el("div", "group-hd", gRaw));
         lastGroup = row.group;
       }
       wrap.appendChild(renderItem(row));
@@ -2633,16 +2708,45 @@ const state = {
     tags.appendChild(el("span", "tag gray", row.priority || ""));
     const w0 = (state.result.worklist || []).find((x) => x.no === row.no);
     const ew = effectiveWorkItem(row);
+    let reviewTag = null;
     if (row.mode === "manual") {
       // 默认人工项：要去号内操作/查历史/截图后补结论；标了 capture 的还得抓包
       tags.appendChild(el("span", "tag warn", row.capture ? "人工 · 需抓包" : "人工操作"));
     } else if (ew.needed && ew.group === "review") {
-      tags.appendChild(el("span", "tag gray", "带复核"));
+      reviewTag = el("span", "tag gray", "带复核");
+      tags.appendChild(reviewTag);
     }
-    tags.appendChild(el("span", "tag standard-tag", state.result.standard === "strict" ? "严格口径" : "宽松口径"));
+    const standardTag = el("span", "tag standard-tag", state.result.standard === "strict" ? "严格口径" : "宽松口径");
+    tags.appendChild(standardTag);
     if (row.pkg) tags.appendChild(el("span", "tag gray", "有包内证据"));
     if (row.linkChecks && row.linkChecks.length) tags.appendChild(el("span", "tag gray", "外链 " + row.linkChecks.length));
-    if (row.edited) tags.appendChild(el("span", "tag edited", "已改"));
+    let editedTag = null;
+    if (row.edited) {
+      editedTag = el("span", "tag edited", "已改");
+      tags.appendChild(editedTag);
+    }
+    const ensureEditedTag = () => {
+      if (editedTag) return;
+      editedTag = el("span", "tag edited", "已改");
+      tags.appendChild(editedTag);
+    };
+    const syncReviewTag = (nextConclusion) => {
+      if (row.mode === "manual") return;
+      const nextEw = effectiveWorkItem(Object.assign({}, row, { conclusion: nextConclusion }));
+      const want = Boolean(nextEw.needed && nextEw.group === "review");
+      if (want && !reviewTag) {
+        reviewTag = el("span", "tag gray", "带复核");
+        if (typeof tags.insertBefore === "function") tags.insertBefore(reviewTag, standardTag);
+        else tags.appendChild(reviewTag);
+      } else if (!want && reviewTag) {
+        if (reviewTag.parentNode && typeof reviewTag.parentNode.removeChild === "function") {
+          reviewTag.parentNode.removeChild(reviewTag);
+        } else if (typeof reviewTag.remove === "function") {
+          reviewTag.remove();
+        }
+        reviewTag = null;
+      }
+    };
     hd.appendChild(tags);
     hd.onclick = () => {
       state.expanded[row.no] = !state.expanded[row.no];
@@ -2740,7 +2844,7 @@ const state = {
     spec.appendChild(kv("分类 / 来源", [row.category,row.source].filter(Boolean).join(" · ")));
     if (row.shotHint && !w0?.needed) spec.appendChild(kv("截图指引", row.shotHint));
     bd.appendChild(spec);
-    // 结论
+    // 结论（保持 className="sublabel" 与 children[0]=<select> 契约 + Apple 一键切换分段胶囊 + 原位更新）
     const cLabel = el("div", "sublabel", "结论");
     const sel = el("select");
     Object.keys(CONCLUSION).forEach((k) => {
@@ -2749,8 +2853,9 @@ const state = {
       if (k === row.conclusion) o.selected = true;
       sel.appendChild(o);
     });
-    sel.onchange = () => {
-      const next = sel.value;
+    const segWrap = el("span", "verdict-seg");
+    const pillBtns = {};
+    const applyConclusion = (next) => {
       const curOv = state.overrides[row.no] || {};
       const baseRow = ((state.result && state.result.rows) || []).find((x) => x.no === row.no) || row;
       const patch = { conclusion: next };
@@ -2759,16 +2864,45 @@ const state = {
       } else if (curOv.advice === "无") {
         patch.advice = (baseRow.advice && baseRow.advice !== "无") ? baseRow.advice : "";
       }
-      setOverride(row.no, patch);
+      sel.value = next;
+      const nextMeta = CONCLUSION[next] || { tag: "gray", label: next || "—" };
+      box.className = "item c-" + nextMeta.tag;
+      if (tags.children && tags.children[0]) {
+        tags.children[0].className = "tag " + nextMeta.tag;
+        tags.children[0].textContent = nextMeta.label;
+      }
+      Object.keys(pillBtns).forEach((k) => {
+        const pm = CONCLUSION[k] || { tag: "gray" };
+        pillBtns[k].className = "verdict-pill" + (k === next ? (" on p-" + pm.tag) : "");
+      });
+      if (typeof ta2 !== "undefined" && patch.advice !== undefined) {
+        ta2.value = patch.advice;
+      }
+      // 原位更新：同步「已改」「带复核」徽章与顶部统计/标签计数，保留当前展开卡片在视口内
+      ensureEditedTag();
+      syncReviewTag(next);
+      setOverride(row.no, patch, true);
+      if (typeof renderStats === "function") renderStats();
+      if (typeof renderTabs === "function") renderTabs();
     };
+    Object.keys(CONCLUSION).forEach((k) => {
+      const pm = CONCLUSION[k] || { tag: "gray" };
+      const pb = el("button", "verdict-pill" + (k === row.conclusion ? (" on p-" + pm.tag) : ""), k);
+      pb.type = "button";
+      pb.onclick = () => applyConclusion(k);
+      pillBtns[k] = pb;
+      segWrap.appendChild(pb);
+    });
+    sel.onchange = () => applyConclusion(sel.value);
     cLabel.appendChild(sel);
+    cLabel.appendChild(segWrap);
     bd.appendChild(cLabel);
 
     bd.appendChild(el("div", "sublabel", "测试过程（写进报告的正文）"));
     const ta1 = el("textarea");
     ta1.rows = 4;
     ta1.value = row.process || "";
-    ta1.oninput = () => setOverride(row.no, { process: ta1.value }, true);
+    ta1.oninput = () => { ensureEditedTag(); setOverride(row.no, { process: ta1.value }, true); };
     ta1.onpaste = (ev) => pasteScreenshots(ev, row.no, "processImages");
     bd.appendChild(ta1);
 
@@ -2776,7 +2910,7 @@ const state = {
     const ta2 = el("textarea");
     ta2.rows = 3;
     ta2.value = row.advice || "";
-    ta2.oninput = () => setOverride(row.no, { advice: ta2.value }, true);
+    ta2.oninput = () => { ensureEditedTag(); setOverride(row.no, { advice: ta2.value }, true); };
     ta2.onpaste = (ev) => pasteScreenshots(ev, row.no, "adviceImages");
     bd.appendChild(ta2);
     [["processImages", "测试过程截图"], ["adviceImages", "整改建议截图"]].forEach(([field, label]) => {
@@ -3067,10 +3201,13 @@ const state = {
       const envEl = $("env");
       if (envEl) {
         envEl.innerHTML = "";
-        envEl.appendChild(el("span", null, "环境正常 · Python " + (health.python || "")));
-        envEl.appendChild(el("br"));
-        envEl.appendChild(el("span", null, "导出目录 "));
-        envEl.appendChild(el("b", null, String(health.outDir || "")));
+        envEl.appendChild(el("span", "env-dot", ""));
+        envEl.appendChild(el("span", null, "就绪 · Python " + (health.python || "")));
+        const outNode = el("b", "env-out", String(health.outDir || ""));
+        envEl.appendChild(outNode);
+        if (typeof envEl.setAttribute === "function") {
+          envEl.setAttribute("title", "Python " + (health.python || "") + " ｜ 导出目录：" + String(health.outDir || ""));
+        }
       }
       }
     } catch (err) {
@@ -3093,6 +3230,62 @@ const state = {
     $("btnTest").onclick = testConnection;
     $("btnModels").onclick = fetchModels;
     $("btnBetaParse").onclick = betaParse;
+    const syncBetaPickedLabel = (files) => {
+      const arr = Array.from(files || []);
+      const bHint = $("betaFileHint");
+      const bDz = $("betaDrop") && $("betaDrop").querySelector ? $("betaDrop").querySelector(".pkg-dropzone") : null;
+      if (bHint) {
+        if (!arr.length) {
+          bHint.textContent = "拖入 .apk / .ipa / .hap / .wxapkg 或点击选择";
+        } else if (arr.length === 1) {
+          const mb = (arr[0].size / (1024 * 1024));
+          const sz = mb >= 1 ? mb.toFixed(1) + " MB" : Math.max(1, Math.round(arr[0].size / 1024)) + " KB";
+          bHint.textContent = arr[0].name + "（" + sz + "）";
+        } else {
+          const totalBytes = arr.reduce((s, f) => s + (f.size || 0), 0);
+          const mb = totalBytes / (1024 * 1024);
+          const sz = mb >= 1 ? mb.toFixed(1) + " MB" : Math.max(1, Math.round(totalBytes / 1024)) + " KB";
+          bHint.textContent = "已选 " + arr.length + " 个包（共 " + sz + "）";
+        }
+      }
+      if (bDz && bDz.classList) bDz.classList.toggle("has-files", arr.length > 0);
+      const inp = $("betaWxid");
+      if (inp && !inp.value.trim()) {
+        for (const f of arr) {
+          const hint = ((f.webkitRelativePath || "") + "/" + (f.name || ""));
+          const m = hint.match(/(?:^|[^A-Za-z0-9])(wx[0-9a-f]{16})(?=$|[^A-Za-z0-9])/i);
+          if (m) {
+            inp.value = m[1].toLowerCase();
+            scheduleSave("form");
+            break;
+          }
+        }
+      }
+    };
+    if ($("betaFile")) {
+      $("betaFile").addEventListener("change", (e) => {
+        syncBetaPickedLabel((e.target && e.target.files) || []);
+      });
+    }
+    const betaDz = $("betaDrop") && $("betaDrop").querySelector ? $("betaDrop").querySelector(".pkg-dropzone") : null;
+    if (betaDz && typeof betaDz.addEventListener === "function") {
+      ["dragover", "dragenter"].forEach((ev) =>
+        betaDz.addEventListener(ev, (e) => { e.preventDefault(); betaDz.classList.add("over"); }));
+      ["dragleave", "drop"].forEach((ev) =>
+        betaDz.addEventListener(ev, (e) => { e.preventDefault(); betaDz.classList.remove("over"); }));
+      betaDz.addEventListener("drop", (e) => {
+        const files = e.dataTransfer && e.dataTransfer.files;
+        if (!files || !files.length) return;
+        try {
+          if (typeof DataTransfer === "function" && $("betaFile")) {
+            const dt = new DataTransfer();
+            for (const f of Array.from(files)) dt.items.add(f);
+            $("betaFile").files = dt.files;
+          }
+        } catch (err) { /* ignore read-only files in restricted runtimes */ }
+        syncBetaPickedLabel(files);
+      });
+    }
     $("betaToggle").onchange = (e) => setBeta(e.target.checked);
     loadBeta();
     $("btnAnalyze").onclick = analyze;

@@ -507,19 +507,40 @@ def _android_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
                        "检查该 xml 里的 cleartextTrafficPermitted 例外域名",
                        "需实测", "medium", source="manifest.networkSecurityConfig"))
 
+    def _is_exported_unprotected(c: Dict[str, Any]) -> bool:
+        if not c.get("exported"):
+            return False
+        if c.get("permission"):
+            return False
+        if c.get("kind") == "provider" and c.get("readPermission") and c.get("writePermission"):
+            return False
+        return True
+
     exported = [c for c in _as_list(pkg.get("components"))
-                if isinstance(c, dict) and c.get("exported") and not c.get("permission")]
+                if isinstance(c, dict) and _is_exported_unprotected(c)]
     if exported:
-        names = "、".join(str(c.get("name") or "?") for c in exported[:6])
-        # 归入 5.8.6.1（传输和存储未采用加密等安全措施）而不是某个更细的条目：
-        # 规则库里没有专门的「组件访问控制」项，而本条的「等安全措施」是唯一
-        # 能容纳它的口袋条款。为了报告读起来不别扭，证据写成「可由任意应用调起」
-        # 这种直接指向数据可被他人读取的形态，而不是干巴巴报组件名。
-        out.append(_ev("manifest", "5.8.6.1",
-                       "导出且未加权限保护的组件 %d 个（%s），同设备任意应用均可调起"
-                       % (len(exported), names),
-                       "确认同设备其他应用能否通过这些组件读取或写入个人信息",
-                       "需实测", "high", source="manifest.exported"))
+        partial_prov = [
+            c for c in exported
+            if c.get("kind") == "provider" and (c.get("readPermission") or c.get("writePermission"))
+        ]
+        full_open = [c for c in exported if c not in partial_prov]
+        if full_open:
+            names = "、".join(str(c.get("name") or "?") for c in full_open[:6])
+            out.append(_ev("manifest", "5.8.6.1",
+                           "导出且未加权限保护的组件 %d 个（%s），同设备任意应用均可调起"
+                           % (len(full_open), names),
+                           "确认同设备其他应用能否通过这些组件读取或写入个人信息",
+                           "需实测", "high", source="manifest.exported"))
+        if partial_prov:
+            desc_parts = []
+            for c in partial_prov[:4]:
+                lack = "写" if c.get("readPermission") else "读"
+                desc_parts.append(f"{c.get('name') or '?'}(缺{lack}权限)")
+            out.append(_ev("manifest", "5.8.6.1",
+                           "导出的 ContentProvider 仅单向设置读写权限 %d 个（%s）"
+                           % (len(partial_prov), "、".join(desc_parts)),
+                           "确认同设备其他应用能否绕过单向权限保护读写敏感数据",
+                           "需实测", "medium", source="manifest.exported.partial"))
 
     # Android 11+ <queries> 软件包可见性滥用核查
     q_intents = [str(x) for x in _as_list(pkg.get("queriesIntents")) if isinstance(x, str) and x]
@@ -951,9 +972,37 @@ def _build_pkg_seg_set(pkg_names: List[str], max_k_segs: int) -> set:
     return seg_set
 
 
+_SDK_DETECT_CACHE: Dict[tuple, List[Dict[str, Any]]] = {}
+
+
 def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
-    """按包名/类名/asset/so/framework/Manifest组件/厂商推送权限与破壳线索命中的 SDK。"""
+    """按包名/类名/asset/so/framework/Manifest组件/厂商推送权限与破壳线索命中的 SDK（O(1) 预索引 + 轻量缓存）。"""
     pkg = _as_dict(pkg)
+    eff_plat = "android" if platform == "app" else (
+        "miniapp" if (platform == "harmony" and str(pkg.get("format") or "").lower() == "wxapkg") else platform
+    )
+    sig = (
+        id(pkg), eff_plat,
+        len(_as_list(pkg.get("packages"))),
+        len(_as_list(pkg.get("entries"))),
+        len(_as_list(pkg.get("files"))),
+        len(_as_list(pkg.get("assets"))),
+        len(_as_list(pkg.get("nativeLibs"))),
+        len(_as_list(pkg.get("thirdPartyFrameworks"))),
+        len(_as_list(_as_dict(pkg.get("macho")).get("objcClasses"))),
+        len(_as_list(_as_dict(pkg.get("macho")).get("sensitiveSymbols"))),
+        len(_as_list(pkg.get("bundles"))),
+        len(_as_list(pkg.get("ohpmPackages"))),
+        len(_as_list(_as_dict(pkg.get("pierce")).get("sdkIds"))),
+        len(_as_list(_as_dict(pkg.get("manifest")).get("components"))),
+    )
+    # 仅在 pkg 非临时构造对象时命中（避免 id 复用；实际按内容字段个数+包名首尾校验）
+    _pkgs_raw = _as_list(pkg.get("packages"))
+    _key = sig + (str(_pkgs_raw[0]) if _pkgs_raw else "", str(pkg.get("name") or ""), str(pkg.get("bundleId") or ""))
+    cached = _SDK_DETECT_CACHE.get(_key)
+    if cached is not None:
+        return list(cached)
+
     m_facts = _facts(pkg)
     rows = _sdk_index()
     max_k_segs = _cache.get("sdk_max_pkg_segs", 8)
@@ -961,9 +1010,16 @@ def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
     found: Dict[str, Dict[str, Any]] = {}
 
     pkg_names: List[str] = []
-    pkg_names += [str(p).lower() for p in _as_list(pkg.get("packages")) if isinstance(p, str)]
+    pkg_names += [str(p).lower() for p in _pkgs_raw if isinstance(p, str)]
     pkg_names += [str(p).lower() for p in _as_list(_as_dict(pkg.get("pierce")).get("jniPackages")) if isinstance(p, str)]
-    pkg_names += [str(e).lower() for e in _as_list(pkg.get("entries")) if isinstance(e, str)]
+    # 跳过 res/ 和 lib/ 资源路径，避免超级 App 25,000+ 条目触发数十万次无效分段展开
+    for e in _as_list(pkg.get("entries")):
+        if not isinstance(e, str) or not e:
+            continue
+        el = e.lower()
+        if el.startswith(("res/", "lib/", "meta-inf/")):
+            continue
+        pkg_names.append(el)
     pkg_names += [str(fw).lower() for fw in _as_list(pkg.get("thirdPartyFrameworks")) if isinstance(fw, str)]
     for comp in _as_list(m_facts.get("components")):
         if not isinstance(comp, dict):
@@ -998,6 +1054,8 @@ def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
             pkg_seg_set.update(_build_pkg_seg_set([fn_low], max_k_segs))
             asset_rels.append(_norm_asset_rel(fn))
             asset_names.append(fn.rsplit("/", 1)[-1].lower())
+    asset_rel_set = set(asset_rels)
+    asset_name_set = set(asset_names)
     so_names = [str(s).rsplit("/", 1)[-1].lower() for s in _as_list(pkg.get("nativeLibs")) if isinstance(s, str)]
     for a in raw_assets:
         al = a.lower()
@@ -1035,9 +1093,6 @@ def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
         str(o).lower() for o in _as_list(pkg.get("ohpmPackages")) if isinstance(o, str) and o
     }
 
-    eff_plat = "android" if platform == "app" else (
-        "miniapp" if (platform == "harmony" and str(pkg.get("format") or "").lower() == "wxapkg") else platform
-    )
     for key, sdk, kind in rows:
         sid = sdk.get("id") or key
         if sid in found:
@@ -1054,9 +1109,15 @@ def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
         elif kind == "asset":
             if "/" in key:
                 k_rel = _norm_asset_rel(key)
-                hit = any(r == k_rel or r.endswith("/" + k_rel) for r in asset_rels)
+                hit = (k_rel in asset_rel_set) or any(r.endswith("/" + k_rel) for r in asset_rel_set)
             else:
-                hit = any(n == key or n.startswith(key) for n in asset_names)
+                if key in asset_name_set:
+                    hit = True
+                elif key.endswith(("_", "-", ".")):
+                    hit = any(n.startswith(key) for n in asset_name_set)
+                elif len(key) >= 5 and "." not in key:
+                    prefixes = (key + ".", key + "_", key + "-")
+                    hit = any(n.startswith(prefixes) for n in asset_name_set)
         elif kind == "fw":
             k_fw = key[:-len(".framework")] if key.endswith(".framework") else key
             hit = k_fw in fw_stems
@@ -1085,12 +1146,18 @@ def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
         if plats and eff_plat not in plats:
             continue
         found[psid] = sdk
-    return list(found.values())
+    res_list = list(found.values())
+    if len(_SDK_DETECT_CACHE) > 32:
+        _SDK_DETECT_CACHE.clear()
+    _SDK_DETECT_CACHE[_key] = res_list
+    return list(res_list)
 
 
 _MINIAPP_INFRA_APIS = frozenset({
-    "wx.request", "wx.uploadFile", "wx.getStorageSync", "wx.getFileSystemManager",
+    "wx.request", "wx.uploadFile", "wx.downloadFile", "wx.connectSocket",
+    "wx.getStorageSync", "wx.getFileSystemManager",
     "wx.getNetworkType", "wx.getSetting", "wx.openSetting",
+    "wx.getAccountInfoSync", "wx.getAppAuthorizeSetting", "wx.getWindowInfo",
     "wx.openPrivacyContract", "wx.getPrivacySetting",
     "wx.onNeedPrivacyAuthorization", "wx.requirePrivacyAuthorize",
 })
@@ -1108,15 +1175,58 @@ def _miniapp_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
         api = str(cap.get("api") or "")
         is_declared = cap.get("declared")
         if api not in _MINIAPP_INFRA_APIS:
+            ctx_parts = []
+            locs = [str(x) for x in _as_list(cap.get("locations"))[:2] if x]
+            if locs:
+                ctx_parts.append("位置 " + "、".join(locs))
+            hooks = [str(x) for x in _as_list(cap.get("lifecycleHooks"))[:3] if x]
+            if hooks:
+                ctx_parts.append("触发 " + "/".join(hooks))
+            args = [str(x) for x in _as_list(cap.get("argHints"))[:3] if x]
+            if args:
+                ctx_parts.append("参数 " + "、".join(args))
+            sinks = [str(x) for x in _as_list(cap.get("dataSinks"))[:3] if x]
+            if sinks:
+                ctx_parts.append("后续流向 " + "/".join(sinks))
+            ctx_suffix = ("｜" + "；".join(ctx_parts)) if ctx_parts else ""
             out.append(_ev(
                 "capability", "5.1.3.6",
-                "小程序代码引用了 %s（%s，出现 %s 次），requiredPrivateInfos %s"
+                "小程序代码引用了 %s（%s，出现 %s 次），requiredPrivateInfos %s%s"
                 % (api, cap.get("desc") or cap.get("infoType") or "-",
                    cap.get("count"), "已声明" if is_declared else
-                   ("未声明" if is_declared is False else "不适用/未配置")),
+                   ("未声明" if is_declared is False else "不适用/未配置"), ctx_suffix),
                 "确认该接口的实际调用时机与授权流程，是否在调用前同步告知用户目的",
                 "需实测", "high", source=api,
             ))
+            # 按接口能力挂接到对应专项合规条款
+            if api in ("wx.getLocation", "wx.getFuzzyLocation", "wx.chooseLocation", "wx.startLocationUpdate", "wx.startLocationUpdateBackground", "wx.onLocationChange"):
+                out.append(_ev(
+                    "capability", "5.7.7.1",
+                    "调用位置信息接口 %s（%s）%s" % (api, cap.get("desc") or "定位", ctx_suffix),
+                    "核实定位精度与使用场景是否最小必要，且隐私政策明确披露定位用途及撤回方式",
+                    "需实测", "high", source=api + ":loc",
+                ))
+            elif api in ("wx.createCameraContext", "wx.scanCode", "wx.getRecorderManager", "wx.startRecord"):
+                out.append(_ev(
+                    "capability", "5.7.9.1",
+                    "调用音视频/相机接口 %s%s" % (api, ctx_suffix),
+                    "实测相机/麦克风授权时机与界面提示，确认未在业务无关时提前调用",
+                    "需实测", "high", source=api + ":av",
+                ))
+            elif api in ("wx.getClipboardData", "wx.setClipboardData"):
+                out.append(_ev(
+                    "capability", "5.5.1.8",
+                    "调用剪贴板接口 %s%s" % (api, ctx_suffix),
+                    "实测是否仅在用户主动触发粘贴/复制时读写剪贴板，不存在静默读取",
+                    "需实测", "high", source=api + ":clip",
+                ))
+            elif api in ("wx.startFacialRecognitionVerify", "wx.startFacialRecognitionVerifyAndUploadVideo", "wx.startSoterAuthentication", "wx.initFaceDetect"):
+                out.append(_ev(
+                    "capability", "5.7.8.1",
+                    "调用生物识别/人脸核身接口 %s%s" % (api, ctx_suffix),
+                    "确认是否取得单独同意、明示存储期限并提供替代验证方式",
+                    "需实测", "high", source=api + ":bio",
+                ))
         if is_declared is False:
             undeclared_private = True
             out.append(_ev(
@@ -1154,7 +1264,155 @@ def _miniapp_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
             "核对政策第三方 SDK 清单是否披露该服务商",
             "需实测", "medium", source=tp.get("signature") or ""))
 
-    if not _as_list(pkg.get("policyPages")):
+    app_cfg = _as_dict(pkg.get("appConfig"))
+    for pd in _as_list(app_cfg.get("pluginsDetail")):
+        if not isinstance(pd, dict):
+            continue
+        pname = str(pd.get("name") or pd.get("alias") or pd.get("provider") or "插件")
+        out.append(_ev(
+            "sdk", "5.1.3.3",
+            "小程序引入第三方插件：%s（别名 %s，provider %s%s）"
+            % (pname, pd.get("alias") or "-", pd.get("provider") or "-",
+               ("，版本 " + str(pd["version"])) if pd.get("version") else ""),
+            "核对隐私政策第三方共享/插件清单是否披露该插件提供方及所收集字段",
+            "需实测", "high", source="wxplugin:" + str(pd.get("provider") or pd.get("alias") or ""),
+        ))
+
+    emb_ids = [str(x) for x in _as_list(app_cfg.get("embeddedAppIdList")) if x]
+    nav_ids = [str(x) for x in _as_list(app_cfg.get("navigateToMiniProgramAppIdList")) if x]
+    if emb_ids or nav_ids:
+        all_jump = list(dict.fromkeys(emb_ids + nav_ids))
+        out.append(_ev(
+            "autostart", "5.5.3.1",
+            "app-config.json 声明了半屏嵌入/关联跳转小程序 %d 个（%s）"
+            % (len(all_jump), "、".join(all_jump[:6]) + (" 等" if len(all_jump) > 6 else "")),
+            "实测跳转第三方小程序前是否明示弹窗提示并经用户确认，明确告知跳转后的隐私责任主体",
+            "需实测", "medium", source="miniapp:jump-appids",
+        ))
+
+    bg_modes = [str(x).lower() for x in _as_list(app_cfg.get("requiredBackgroundModes")) if x]
+    if "location" in bg_modes:
+        out.append(_ev(
+            "permission", "5.3.2.2",
+            "app-config.json 声明了后台持续定位能力（requiredBackgroundModes: location）",
+            "核查后台定位是否具有明确必要业务场景、单独弹窗授权以及可随时关闭的入口",
+            "需实测", "high", source="miniapp:bg-location",
+        ))
+
+    for pdesc in _as_list(app_cfg.get("permissionDescs")):
+        if not isinstance(pdesc, dict):
+            continue
+        if pdesc.get("vague"):
+            out.append(_ev(
+                "usage-missing", "5.1.3.6",
+                "app-config.json 的权限说明 %s（%s）为空或过于笼统"
+                % (pdesc.get("scope") or "-", repr(str(pdesc.get("desc") or ""))),
+                "补齐具体、明确的权限用途描述文案（说明具体功能场景与必要目的）",
+                "倾向不符合", "high", source="miniapp:permdesc:" + str(pdesc.get("scope") or ""),
+            ))
+
+    wxml_comps = {str(c) for c in _as_list(pkg.get("wxmlComponents")) if c}
+    if "web-view" in wxml_comps:
+        out.append(_ev(
+            "capability", "5.5.3.1",
+            "页面使用 <web-view> 内嵌 H5 网页，可能加载第三方页面或收集额外信息",
+            "抓包核实 web-view 内嵌域名、Cookie/本地存储及是否存在未告知的第三方收集行为",
+            "需实测", "medium", source="wxml:web-view",
+        ))
+    if "ad" in wxml_comps or "ad-custom" in wxml_comps:
+        out.append(_ev(
+            "capability", "5.2.4.1",
+            "页面包含小程序广告组件（%s），可能涉及个性化推荐与广告监测"
+            % ("、".join(sorted(wxml_comps & {"ad", "ad-custom"}))),
+            "核实隐私政策是否披露广告/个性化推荐，并提供关闭或退订个性化广告的入口",
+            "需实测", "medium", source="wxml:ad",
+        ))
+    if "live-pusher" in wxml_comps:
+        out.append(_ev(
+            "capability", "5.7.9.1",
+            "页面包含实时音视频推流组件（<live-pusher>），涉及摄像头与麦克风采集",
+            "确认进入推流页时按需申请音视频权限，且退出后立即释放硬件",
+            "需实测", "high", source="wxml:live-pusher",
+        ))
+
+    # 小程序深度调用行为风险线索（启动期未门禁 / 轮询 / 强索权 / 敏感本地缓存 / 代码跳转 / 模糊授权提示）
+    m_risks = _as_dict(pkg.get("miniappRisks"))
+    for eu in _as_list(m_risks.get("earlyUngatedCalls"))[:12]:
+        if not isinstance(eu, dict) or not eu.get("api"):
+            continue
+        msg = "启动/首屏模块 %s 在 @%s 生命周期调用 %s（%s，归属 %s），周边未检出隐私授权门禁" % (
+            eu.get("module") or "-", eu.get("hook") or "init",
+            eu.get("api"), eu.get("infoType") or "-", eu.get("owner") or "app",
+        )
+        for rno in ("5.2.1.7", "5.3.1.1"):
+            out.append(_ev(
+                "call-chain", rno, msg,
+                "冷启动（同意隐私政策前）抓包核实该接口是否提前触发收集或请求授权",
+                "需实测", "high", source="miniapp:early:" + str(eu.get("api")),
+            ))
+    for pc_it in _as_list(m_risks.get("pollingCalls"))[:8]:
+        if not isinstance(pc_it, dict) or not pc_it.get("api"):
+            continue
+        out.append(_ev(
+            "call-chain", "5.3.2.1",
+            "模块 %s 在 setInterval 定时器内循环调用 %s（%s），存在高频/超频采集风险"
+            % (pc_it.get("module") or "-", pc_it.get("api"), pc_it.get("infoType") or "-"),
+            "抓包统计单位时间内的采集/上报频次，核实是否符合业务功能最小必要原则",
+            "需实测", "high", source="miniapp:poll:" + str(pc_it.get("api")),
+        ))
+    for fs in _as_list(m_risks.get("forcedOpenSetting"))[:8]:
+        if not isinstance(fs, dict):
+            continue
+        msg = "模块 %s 在敏感接口/权限 fail 回调中触发 %s，存在用户拒绝授权后强制/反复引导索权风险" % (
+            fs.get("module") or "-", fs.get("pattern") or "openSetting",
+        )
+        for rno in ("5.2.3.2", "5.3.1.2"):
+            out.append(_ev(
+                "call-chain", rno, msg,
+                "实测拒绝授权后是否仍能正常使用基础功能或退出提示，是否存在强制弹窗不取消",
+                "需实测", "high", source="miniapp:forced:" + str(fs.get("module") or ""),
+            ))
+    for sk in _as_list(m_risks.get("sensitiveStorageKeys"))[:10]:
+        if not isinstance(sk, dict) or not sk.get("key"):
+            continue
+        is_high = sk.get("severity") == "high"
+        out.append(_ev(
+            "api", "5.8.6.1",
+            "模块 %s 通过 setStorage 本地缓存敏感键名「%s」（类别：%s）"
+            % (sk.get("module") or "-", sk.get("key"), sk.get("category") or "-"),
+            "核查本地存储内容是否采用加密存储（尤其禁止在小程序客户端明文缓存 session_key、口令或证件号）",
+            "倾向不符合" if is_high else "需实测",
+            "high" if is_high else "medium",
+            source="miniapp:storage:" + str(sk.get("key")),
+        ))
+    js_jumps = [j for j in _as_list(m_risks.get("jsJumpTargets")) if isinstance(j, dict) and j.get("appId")]
+    if js_jumps:
+        extra_risk = [j for j in js_jumps if j.get("sensitiveExtraKeys")]
+        sample = "、".join(
+            str(j["appId"]) + ("(传参:" + "/".join(j["sensitiveExtraKeys"][:3]) + ")" if j.get("sensitiveExtraKeys") else "")
+            for j in js_jumps[:6]
+        )
+        out.append(_ev(
+            "autostart", "5.5.3.1",
+            "JS 代码硬编码调用 navigateToMiniProgram / openEmbeddedMiniProgram 跳转 %d 个第三方小程序：%s"
+            % (len(js_jumps), sample),
+            "实测跳转前是否弹窗明示目标小程序名称并征得用户确认；如通过 extraData 传参，核查是否告知共享字段",
+            "倾向不符合" if extra_risk else "需实测",
+            "high" if extra_risk else "medium",
+            source="miniapp:js-jumps",
+        ))
+    for vp in _as_list(m_risks.get("vagueAuthPrompts"))[:6]:
+        if not isinstance(vp, dict):
+            continue
+        out.append(_ev(
+            "usage-missing", "5.1.3.6",
+            "模块 %s 调用 wx.getUserProfile 时 desc 用途说明过于笼统：%s"
+            % (vp.get("module") or "-", repr(str(vp.get("desc") or ""))),
+            "补齐具体明确的业务场景用途文案（说明收集头像/昵称的具体功能目的）",
+            "倾向不符合", "high", source="miniapp:profile-desc:" + str(vp.get("module") or ""),
+        ))
+
+    if not _as_list(pkg.get("policyPages")) and str(pkg.get("packageRole") or "") != "plugin":
         out.append(_ev(
             "capability", "5.1.1.3",
             "包内未发现隐私政策/协议页面（按文件名与内容特征扫描）",
@@ -1308,18 +1566,18 @@ def _feature_evidence(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]
 def _harmony_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
     pkg = _as_dict(pkg)
     out: List[Dict[str, Any]] = []
-    for hp in _as_list(pkg.get("harmonyPermissions")):
-        if not isinstance(hp, dict) or not hp.get("name"):
-            continue
+    h_perms = [hp for hp in _as_list(pkg.get("harmonyPermissions")) if isinstance(hp, dict) and hp.get("name")]
+    for hp in h_perms:
         pname = str(hp["name"])
         label = str(hp.get("label") or pname.rsplit(".", 1)[-1])
         info = str(hp.get("info") or "个人信息")
+        r_disp = str(hp.get("reasonResolved") or hp.get("reason") or "").strip()
         for r in _as_list(hp.get("rules")):
             if isinstance(r, str) and r:
                 out.append(_ev(
                     "permission", r,
                     "module.json 声明了 %s（%s），涉及：%s%s"
-                    % (pname, label, info, ("，用途说明：" + str(hp["reason"])) if hp.get("reason") else ""),
+                    % (pname, label, info, ("，用途说明：" + r_disp) if r_disp else ""),
                     "真机实测该权限申请时机与授权提示，确认与隐私政策声明一致且未在同意前调用",
                     "需实测", "high", source=pname,
                 ))
@@ -1333,6 +1591,33 @@ def _harmony_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
             "在 module.json 中补齐明确具体的 reason 文案（说明业务场景与用途），避免被应用市场驳回",
             "倾向不符合", "high", source="hap:reason:" + str(mr["name"]),
         ))
+    for vr in _as_list(pkg.get("vaguePermissionReasons")):
+        if not isinstance(vr, dict) or not vr.get("name"):
+            continue
+        out.append(_ev(
+            "usage-missing", "5.1.3.6",
+            "module.json 申请了敏感权限 %s（%s），但 reason 用途说明过于笼统：%s"
+            % (vr["name"], vr.get("label") or "", repr(str(vr.get("reason") or ""))),
+            "补齐具体、明确的权限用途描述文案（说明实际使用场景与必要目的）",
+            "倾向不符合", "high", source="hap:vague-reason:" + str(vr["name"]),
+        ))
+    # 鸿蒙权限声明 vs .abc 字节码 API 引用关联核查（permission-unused）
+    api_hits = [r for r in _as_list(_as_dict(pkg.get("apiRefs")).get("hits")) if isinstance(r, dict)]
+    if api_hits and h_perms:
+        covered = {x for r in api_hits for x in _as_list(r.get("rules")) if isinstance(x, str)}
+        unused = []
+        for hp in h_perms:
+            hrules = {x for x in _as_list(hp.get("rules")) if isinstance(x, str)}
+            if hrules and not (hrules & covered):
+                unused.append("%s（%s）" % (str(hp["name"]).rsplit(".", 1)[-1], hp.get("label") or "?"))
+        if unused:
+            out.append(_ev(
+                "permission-unused", "5.4.1.2",
+                "module.json 声明了 %d 项权限，但 .abc 字节码中未见对应 Kit API 引用：%s"
+                % (len(unused), "、".join(unused[:8])),
+                "在真机上逐项核实对应能力是否实际使用；若确实未使用，应移除冗余权限声明",
+                "需实测", "low", source="hap:permission-unused",
+            ))
     exported = [
         c for c in _as_list(pkg.get("components"))
         if isinstance(c, dict) and c.get("exported") and not c.get("permission")
@@ -1352,6 +1637,167 @@ def _harmony_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
     out.extend(_sdk_evidence(pkg, "harmony"))
     out.extend(_feature_evidence(pkg, "harmony"))
     return out
+
+
+def _cross_check_native_invocations(policy: str, pkg: Dict[str, Any], platform: str,
+                                    findings: List[Dict[str, Any]]) -> None:
+    """原生安装包（APK / IPA / HAP）调用时机、参数语义与隐私政策声明的交叉佐证。"""
+    if not policy:
+        return
+    fmt = str(pkg.get("format") or "").lower()
+    pol_low = policy.lower()
+
+    if fmt == "apk":
+        dg = _as_dict(pkg.get("dexGraph"))
+        chains = [c for c in _as_list(dg.get("callChains")) if isinstance(c, dict)]
+        gates = [g for g in _as_list(dg.get("sdkComplianceGates")) if isinstance(g, dict)]
+        claims_after_consent = any(
+            w in pol_low for w in ("同意后再", "征得您的同意后", "同意本隐私政策后", "经您同意后", "同意后才会")
+        )
+        # 1) 同意前启动期（ContentProvider.onCreate / Application.onCreate）敏感调用与政策承诺矛盾
+        early_prov = [c for c in chains if c.get("stage") == "pre_consent_provider"]
+        early_app = [c for c in chains if c.get("stage") == "app_startup"]
+        missing_gates = [g for g in gates if g.get("status") == "missing"]
+        if claims_after_consent and (early_prov or missing_gates):
+            parts = []
+            if early_prov:
+                parts.append("ContentProvider 启动期调用链：" + str(early_prov[0].get("chain") or ""))
+            if missing_gates:
+                parts.append("未检出合规前置门禁：" + "、".join(str(g.get("sdkName") or g.get("sdkId")) for g in missing_gates[:3]))
+            findings.append(_ev(
+                "cross", "5.2.1.7",
+                "政策承诺「同意后收集/初始化」，但静态解析发现可能早于隐私弹窗触发的证据：%s" % "；".join(parts),
+                "冷启动（未点击同意隐私政策前）抓包并 Hook 启动入口，核实是否存在违规抢跑初始化或采集",
+                "倾向不符合", "high", source="cross:android:preconsent",
+            ))
+        elif claims_after_consent and early_app:
+            findings.append(_ev(
+                "cross", "5.2.1.7",
+                "政策承诺「同意后收集/初始化」，但自定义 Application 启动期存在敏感调用链：%s"
+                % str(early_app[0].get("chain") or ""),
+                "冷启动（未点击同意前）抓包核实该调用链是否被隐私弹窗拦截或延迟执行",
+                "需实测", "high", source="cross:android:app-startup",
+            ))
+
+        # 2) onResume / onWindowFocusChanged 静默读取剪贴板
+        resume_clips = [
+            c for c in chains
+            if c.get("stage") == "foreground_resume" and "ClipboardManager" in str(c.get("api") or "")
+        ]
+        if resume_clips:
+            ch_txt = str(resume_clips[0].get("chain") or "")
+            if not any(w in pol_low for w in ("剪贴板", "剪切板", "粘贴板", "口令")):
+                findings.append(_ev(
+                    "cross", "5.1.3.1",
+                    "代码在切回前台生命周期（onResume/onWindowFocusChanged）读取剪贴板（%s），但隐私政策未披露剪贴板信息收集" % ch_txt,
+                    "在真机复制特定文本后切回应用，抓包确认是否静默读取或上传剪贴板内容",
+                    "倾向不符合", "high", source="cross:android:clipboard-resume",
+                ))
+            elif any(w in pol_low for w in ("主动粘贴", "点击粘贴", "手动粘贴")):
+                findings.append(_ev(
+                    "cross", "5.5.1.8",
+                    "政策声明仅在主动粘贴时读取剪贴板，但代码在 onResume/onWindowFocusChanged 存在调用链：%s" % ch_txt,
+                    "在真机无粘贴操作切回前台时 Hook getPrimaryClip，核实是否构成静默读取",
+                    "需实测", "high", source="cross:android:clipboard-conflict",
+                ))
+
+        # 3) 后台 Service / BroadcastReceiver / Worker 敏感采集
+        bg_chains = [c for c in chains if c.get("stage") in ("background_service", "background_receiver")]
+        if bg_chains and (
+            any(w in pol_low for w in ("仅在使用期间", "仅在前台"))
+            or not any(w in pol_low for w in ("后台", "静默"))
+        ):
+            findings.append(_ev(
+                "cross", "5.3.3.2",
+                "后台组件（Service/BroadcastReceiver/Worker）存在敏感调用链：%s"
+                % str(bg_chains[0].get("chain") or ""),
+                "将应用切至后台并观察抓包/Hook 记录，确认是否存在未经同意的后台静默采集",
+                "需实测", "high", source="cross:android:bg-collection",
+            ))
+
+        # 4) 精确 GPS 定位 vs 政策仅声明粗略/城市位置
+        perms_low = {str(p).lower() for p in _as_list(_facts(pkg).get("permissions"))}
+        has_gps_api = (
+            "android.permission.access_fine_location" in perms_low
+            or any("provider=gps" in _as_list(c.get("params")) for c in chains)
+        )
+        coarse_only = any(w in pol_low for w in ("粗略位置", "大致位置", "所在城市", "所在地区")) and not any(
+            w in pol_low for w in ("精确", "精准", "经纬度", "gps", "实时位置", "导航", "轨迹")
+        )
+        if has_gps_api and coarse_only:
+            findings.append(_ev(
+                "cross", "5.3.2.1",
+                "政策仅披露粗略/城市级位置，但安装包申请了精确位置权限或调用了 GPS 定位",
+                "核实业务是否确需精确位置，或在隐私政策中如实补充精确位置/GPS 使用场景",
+                "倾向不符合", "high", source="cross:android:gps-vs-coarse",
+            ))
+
+    elif fmt == "ipa":
+        mc = _as_dict(pkg.get("macho"))
+        syms = {str(s.get("symbol") or "") for s in _as_list(mc.get("sensitiveSymbols")) if isinstance(s, dict)}
+        sels = {str(x) for x in _as_list(mc.get("objcSelectorsHit")) if isinstance(x, str)}
+        all_ios = syms | sels
+        if (all_ios & {"UIPasteboard", "generalPasteboard"}) and not any(
+            w in pol_low for w in ("剪贴板", "剪切板", "粘贴板", "口令")
+        ):
+            findings.append(_ev(
+                "cross", "5.1.3.1",
+                "iOS Mach-O 二进制引用了剪贴板接口（UIPasteboard/generalPasteboard），但隐私政策未披露剪贴板收集",
+                "真机复制口令后启动/切回应用，确认是否触发系统粘贴提示并核对政策披露",
+                "倾向不符合", "high", source="cross:ios:pasteboard",
+            ))
+        if (all_ios & {"ASIdentifierManager", "advertisingIdentifier"}):
+            if not pkg.get("trackingEnabled"):
+                findings.append(_ev(
+                    "cross", "5.8.7.1",
+                    "iOS 二进制引用了 IDFA 接口（ASIdentifierManager/advertisingIdentifier），但 Info.plist 缺少 NSUserTrackingUsageDescription",
+                    "核实是否违规获取或尝试绕过 ATT 授权采集广告标识符",
+                    "倾向不符合", "high", source="cross:ios:idfa-no-att",
+                ))
+            elif not any(w in pol_low for w in ("idfa", "广告标识", "广告追踪")):
+                findings.append(_ev(
+                    "cross", "5.8.7.1",
+                    "iOS 二进制引用了 IDFA 接口，但隐私政策未提及 IDFA/广告标识符",
+                    "补充 IDFA 收集目的、使用场景及 ATT 授权撤回/关闭个性化广告入口",
+                    "倾向不符合", "high", source="cross:ios:idfa-undisclosed",
+                ))
+        missing_usage_keys = {str(mu.get("key") or "") for mu in _as_list(pkg.get("missingUsage")) if isinstance(mu, dict)}
+        ios_usage_map = (
+            ({"CLLocationManager", "startUpdatingLocation"}, "NSLocationWhenInUseUsageDescription", "定位"),
+            ({"PHPhotoLibrary", "PHAsset"}, "NSPhotoLibraryUsageDescription", "相册"),
+            ({"AVCaptureDevice"}, "NSCameraUsageDescription", "相机"),
+            ({"CNContactStore", "ABAddressBook"}, "NSContactsUsageDescription", "通讯录"),
+        )
+        for trigger_set, plist_key, lbl in ios_usage_map:
+            if (all_ios & trigger_set) and plist_key in missing_usage_keys:
+                findings.append(_ev(
+                    "cross", "5.1.3.6",
+                    "iOS 二进制引用了%s接口（%s），但 Info.plist 未声明 %s 用途说明"
+                    % (lbl, "、".join(sorted(all_ios & trigger_set)), plist_key),
+                    "确认是否实际调用该能力；如调用则须在 Info.plist 补齐明确用途说明",
+                    "倾向不符合", "high", source="cross:ios:usage:" + plist_key,
+                ))
+
+    elif fmt == "hap":
+        hits = {str(r.get("marker") or "") for r in _as_list(_as_dict(pkg.get("apiRefs")).get("hits")) if isinstance(r, dict)}
+        if (hits & {"@ohos.pasteboard", "getSystemPasteboard"}) and not any(
+            w in pol_low for w in ("剪贴板", "剪切板", "粘贴板", "口令")
+        ):
+            findings.append(_ev(
+                "cross", "5.1.3.1",
+                "鸿蒙 .abc 字节码引用了剪贴板服务（@ohos.pasteboard/getSystemPasteboard），但隐私政策未披露剪贴板收集",
+                "真机核实是否实际读取剪贴板并在隐私政策中补齐披露",
+                "倾向不符合", "high", source="cross:hap:pasteboard",
+            ))
+        if (hits & {"@ohos.identifier.oaid", "@kit.AdsKit", "getAdvertisingId", "deviceInfo.ODID"}) and not any(
+            w in pol_low for w in ("oaid", "odid", "广告标识", "匿名设备标识", "设备标识")
+        ):
+            findings.append(_ev(
+                "cross", "5.1.3.1",
+                "鸿蒙 .abc 字节码引用了设备/广告标识接口（OAID/ODID/AdsKit），但隐私政策未披露对应标识符",
+                "确认是否采集 OAID/ODID 并补充隐私政策告知说明及关闭定向推荐路径",
+                "倾向不符合", "high", source="cross:hap:oaid",
+            ))
 
 
 def _cross_check_features(policy: str, pkg: Dict[str, Any], platform: str,
@@ -1705,6 +2151,135 @@ def _cross_check(findings: List[Dict[str, Any]], pkg: Dict[str, Any],
 # 对外接口
 # ---------------------------------------------------------------------------
 
+def _cross_check_miniapp_invocations(policy: str, pkg: Dict[str, Any],
+                                     findings: List[Dict[str, Any]]) -> None:
+    """小程序细粒度调用事实 × 隐私政策正文交叉佐证（只增精准证据与方向，不替代人工实测）。"""
+    if not policy or str(pkg.get("format") or "").lower() != "wxapkg":
+        return
+    pol_low = policy.lower()
+    caps = [c for c in _as_list(pkg.get("capabilities")) if isinstance(c, dict)]
+    if not caps and not _as_list(pkg.get("wxmlComponents")):
+        return
+
+    # 1) 插件声明交叉核对：未在政策中出现名称/别名的插件升级为倾向不符合
+    pdetails = [d for d in _as_list(_as_dict(pkg.get("appConfig")).get("pluginsDetail")) if isinstance(d, dict)]
+    for pd in pdetails:
+        prov = str(pd.get("provider") or "")
+        pname = str(pd.get("name") or "")
+        alias = str(pd.get("alias") or "")
+        cands = [x for x in (pname, alias, prov) if x and len(x) >= 3]
+        if pname:
+            stem = re.sub(r"(?:插件|组件|小程序)$", "", pname).strip()
+            if len(stem) >= 3:
+                cands.append(stem)
+        mentioned = any(c.lower() in pol_low for c in cands)
+        src = "wxplugin:" + (prov or alias)
+        for f in findings:
+            if f.get("no") == "5.1.3.3" and f.get("source") == src:
+                if mentioned:
+                    f["suggested"] = "倾向符合"
+                    f["evidence"] += "｜政策中已提及该插件/提供方"
+                else:
+                    f["suggested"] = "倾向不符合"
+                    f["confidence"] = "high"
+                    f["evidence"] += "｜政策全文未提及该第三方插件名称或提供方"
+                    f["ask"] = "在隐私政策「第三方插件/SDK 清单」中补齐该插件名称、提供方、用途及收集字段"
+
+    # 2) 细粒度小程序采集类别 vs 政策披露（带具体调用模块位置）
+    _MINI_CATS = (
+        ("手机号", ("wx.getPhoneNumber", "getPhoneNumber", "open-type:getPhoneNumber", "open-type:getRealtimePhoneNumber"),
+         ("手机号", "手机号码", "电话号码", "联系方式")),
+        ("剪贴板", ("wx.getClipboardData",), ("剪贴板", "剪切板", "口令")),
+        ("位置信息", ("wx.getLocation", "wx.getFuzzyLocation", "wx.chooseLocation", "wx.startLocationUpdate", "wx.startLocationUpdateBackground", "wx.onLocationChange"),
+         ("位置", "定位", "经纬度", "地理")),
+        ("相机拍摄", ("wx.createCameraContext", "wx.scanCode"), ("相机", "摄像头", "拍摄", "扫码", "扫一扫")),
+        ("录音/麦克风", ("wx.getRecorderManager", "wx.startRecord"), ("麦克风", "录音", "语音")),
+        ("通讯录", ("wx.chooseContact", "wx.addPhoneContact"), ("通讯录", "联系人")),
+        ("日历日程", ("wx.addPhoneCalendar", "wx.addPhoneRepeatCalendar"), ("日历", "日程")),
+        ("蓝牙", ("wx.openBluetoothAdapter", "wx.startBluetoothDevicesDiscovery", "wx.createBLEConnection"), ("蓝牙",)),
+        ("WiFi 信息", ("wx.getConnectedWifi", "wx.getWifiList", "wx.startWifi"), ("wifi", "wi-fi", "无线网络", "wlan")),
+        ("微信运动步数", ("wx.getWeRunData",), ("微信运动", "步数", "运动数据")),
+        ("收货地址", ("wx.chooseAddress",), ("收货地址", "配送地址", "邮寄地址")),
+        ("发票信息", ("wx.chooseInvoice", "wx.chooseInvoiceTitle"), ("发票", "抬头", "税号")),
+        ("车牌信息", ("wx.chooseLicensePlate",), ("车牌", "车辆信息")),
+        ("人脸/生物识别", ("wx.startFacialRecognitionVerify", "wx.startFacialRecognitionVerifyAndUploadVideo", "wx.startSoterAuthentication", "wx.initFaceDetect"),
+         ("人脸", "实人", "活体", "指纹", "生物识别", "面容")),
+        ("聊天会话文件", ("wx.chooseMessageFile",), ("文件", "附件", "聊天记录", "会话文件")),
+    )
+    cap_map = {str(c.get("api") or ""): c for c in caps}
+    missing_cats = []
+    for label, api_keys, terms in _MINI_CATS:
+        hit_caps = [cap_map[k] for k in api_keys if k in cap_map]
+        if not hit_caps:
+            continue
+        if any(t in pol_low for t in terms):
+            continue
+        c0 = hit_caps[0]
+        locs = _as_list(c0.get("locations"))
+        loc_str = ("@" + str(locs[0])) if locs else ""
+        missing_cats.append("%s（%s%s）" % (label, c0.get("api"), loc_str))
+    if missing_cats:
+        findings.append(_ev(
+            "cross", "5.1.2.3",
+            "小程序代码实际调用了以下敏感能力，但隐私政策全文未检出对应信息类别披露：%s" % "；".join(missing_cats[:6]),
+            "逐项核对隐私政策收集范围表及各业务功能说明，补齐缺失的信息类型、目的与方式",
+            "倾向不符合", "high", source="miniapp:cat-mismatch",
+        ))
+
+    # 3) 定位精度矛盾：代码用高精度/持续定位，政策只写城市/粗略位置
+    loc_caps = [cap_map[k] for k in ("wx.getLocation", "wx.startLocationUpdate", "wx.startLocationUpdateBackground") if k in cap_map]
+    if loc_caps:
+        has_high_acc = any("高精度GPS" in _as_list(c.get("argHints")) or "海拔高度" in _as_list(c.get("argHints")) for c in loc_caps)
+        coarse_only = any(w in pol_low for w in ("粗略位置", "大致位置", "所在城市", "所在地区")) and not any(
+            w in pol_low for w in ("精确", "精准", "经纬度", "gps", "实时位置", "导航", "轨迹")
+        )
+        if coarse_only and (has_high_acc or loc_caps):
+            c0 = loc_caps[0]
+            findings.append(_ev(
+                "cross", "5.3.2.1",
+                "政策仅披露粗略/城市级位置，但代码调用了精确位置接口 %s（%s）"
+                % (c0.get("api"), "、".join(str(x) for x in _as_list(c0.get("argHints"))[:3]) or "精确坐标"),
+                "核查实际定位精度是否超出业务必要范围，或在政策中如实披露精确位置/经纬度采集场景",
+                "倾向不符合", "high", source="miniapp:loc-precision",
+            ))
+
+    # 4) 相机 vs 仅相册矛盾
+    media_caps = [cap_map[k] for k in ("wx.chooseImage", "wx.chooseMedia", "wx.chooseVideo") if k in cap_map]
+    uses_camera = any("相机拍摄" in _as_list(c.get("argHints")) for c in media_caps) or bool(
+        set(_as_list(pkg.get("wxmlComponents"))) & {"camera", "live-pusher"}
+    )
+    if uses_camera and any(w in pol_low for w in ("相册", "照片", "图片")) and not any(
+        w in pol_low for w in ("相机", "摄像头", "拍摄", "拍照", "扫码")
+    ):
+        findings.append(_ev(
+            "cross", "5.1.3.1",
+            "政策仅提及相册/图片，未说明相机拍摄场景，但小程序代码中包含相机拍摄能力（sourceType=camera 或 <camera> 组件）",
+            "核对业务实际功能并补充相机/摄像头权限使用目的与场景说明",
+            "倾向不符合", "medium", source="miniapp:camera-vs-album",
+        ))
+
+    # 5) <web-view> 内嵌 H5 但政策未提 Cookie/同类技术/H5
+    if "web-view" in _as_list(pkg.get("wxmlComponents")) and not any(
+        w in pol_low for w in ("cookie", "同类技术", "h5", "内嵌网页", "web-view", "webview")
+    ):
+        findings.append(_ev(
+            "cross", "5.1.3.2",
+            "小程序包含 <web-view> 内嵌 H5 页面，但隐私政策未说明 Cookie/同类技术或内嵌网页收集规则",
+            "核查内嵌 H5 是否使用 Cookie/LocalStorage 或第三方统计脚本，并在政策中补充相应说明",
+            "需实测", "medium", source="miniapp:webview-cookie",
+        ))
+
+    # 6) 代码硬编码跳转第三方小程序但政策未披露
+    js_jumps = [j for j in _as_list(_as_dict(pkg.get("miniappRisks")).get("jsJumpTargets")) if isinstance(j, dict)]
+    if js_jumps and not any(w in pol_low for w in ("第三方小程序", "关联小程序", "其他小程序", "跳转")):
+        findings.append(_ev(
+            "cross", "5.5.3.1",
+            "代码调用 navigateToMiniProgram/openEmbeddedMiniProgram 跳转 %d 个第三方小程序，但政策未说明跳转外部小程序的告知与责任边界" % len(js_jumps),
+            "核查跳转前是否弹窗提示确认，并在隐私政策中补充第三方小程序跳转及数据共享说明",
+            "倾向不符合", "medium", source="miniapp:jump-undisclosed",
+        ))
+
+
 def evaluate(pkg: Dict[str, Any], platform: str = "android",
              policy: Optional[str] = None) -> List[Dict[str, Any]]:
     """把包内事实摊成「规则号 → 证据」清单。
@@ -1737,6 +2312,10 @@ def evaluate(pkg: Dict[str, Any], platform: str = "android",
         _cross_check(raw, pkg, platform, policy)
         _cross_check_info(policy, pkg, platform, raw)
         _cross_check_features(policy, pkg, platform, raw)
+        if fmt == "wxapkg":
+            _cross_check_miniapp_invocations(policy, pkg, raw)
+        elif fmt in ("apk", "ipa", "hap"):
+            _cross_check_native_invocations(policy, pkg, platform, raw)
 
     known = _known_rules(platform)
     order = {"high": 3, "medium": 2, "low": 1}

@@ -157,9 +157,9 @@ def parse(text: str) -> List[Dict]:
             sub = re.sub(r"（[^）]*https?://[^）]*）", "", sub, flags=re.I)
             sub = re.sub(r"\([^)]*https?://[^)]*\)", "", sub, flags=re.I)
             sub = re.sub(r"^[(（]?\d{1,3}[)）.、]\s*", "", sub)
-            m = re.match(r"^([^：:，,\s]{1,40})[：:]\s*(.*)$", sub)
-            if m and not re.match(r"^https?$", m.group(1), re.I):
-                name, desc = m.group(1), m.group(2)
+            m = re.match(r"^([^：:，,\t]{2,48}?)\s*[：:]\s*(.*)$", sub)
+            if m and not re.match(r"^https?$", m.group(1), re.I) and "://" not in m.group(1):
+                name, desc = m.group(1).strip(), m.group(2).strip()
             else:
                 name, desc = sub, ""
             _add(name, desc)
@@ -188,6 +188,34 @@ _SPLIT_VENDOR_STOPWORDS = frozenset({
 })
 
 
+_BRAND_SYNONYMS = (
+    ("微信开放平台", "微信opensdk", "wechat opensdk", "libwechatsdk", "微信登录"),
+    ("支付宝", "alipay", "alipay sdk"),
+    ("高德", "高德地图", "高德定位", "amap", "amaplocation"),
+    ("百度地图", "百度定位", "baidu map", "baidulocation"),
+    ("腾讯浏览服务", "tbs", "x5内核", "qb sdk"),
+    ("bugly", "腾讯bugly"),
+    ("友盟", "友盟+", "umeng"),
+    ("极光", "极光推送", "jpush", "jcore"),
+    ("个推", "getui", "igexin"),
+    ("穿山甲", "pangle", "csj"),
+    ("优量汇", "广点通", "gdt"),
+    ("神策", "sensorsdata", "sensors analytics"),
+    ("声网", "agora"),
+    ("融云", "rongcloud"),
+    ("网易云信", "nim"),
+    ("数美", "shumei", "smatifraud"),
+    ("同盾", "tongdun", "fmdevice"),
+    ("快手联盟", "ksad"),
+    ("小红书", "xiaohongshu"),
+    ("华为推送", "hms push"),
+    ("小米推送", "mipush"),
+)
+_BRAND_FUNC_SUFFIX_RE = re.compile(
+    r"(?i)(?:[-_ +]?(?:sdk|api|kit|core|lite|pro|plus|open\s*sdk|开放平台|移动统计|统计分析|统计|定位|地图|推送|支付|登录|分享|客户端|广告|风控|认证|客服|组件|插件))+$"
+)
+
+
 def _aliases(name: str) -> List[str]:
     """一个 SDK 在政策里的写法可能和清单不一样：带不带「SDK」、中英文、带不带公司名。
 
@@ -196,9 +224,17 @@ def _aliases(name: str) -> List[str]:
     """
     n = (name or "").strip()
     out = [n]
-    base = re.sub(r"(?i)([-_ ]?sdk|[-_ ]?SDK|SDK)$", "", n).strip("-_ ")
+    # 若名称里混入了冒号说明（历史脏格式），优先截断到主体名
+    head = re.split(r"[：:]", n, maxsplit=1)[0].strip()
+    if len(head) >= 2:
+        out.append(head)
+    base = re.sub(r"(?i)([-_ ]?sdk|[-_ ]?SDK|SDK)$", "", head).strip("-_ +")
     if len(base) >= 2 and base.lower() not in _ALIAS_STOPWORDS and not base.isdigit():
         out.append(base)
+    stripped = _BRAND_FUNC_SUFFIX_RE.sub("", base).strip("-_ +")
+    if (len(stripped) >= 2 and stripped.lower() not in _ALIAS_STOPWORDS
+            and stripped.lower() not in _SPLIT_VENDOR_STOPWORDS and not stripped.isdigit()):
+        out.append(stripped)
     for sep in (".", "-", "_", " "):
         if sep in base:
             for tok in (base.split(sep)[-1], base.split(sep)[0]):
@@ -206,6 +242,12 @@ def _aliases(name: str) -> List[str]:
                         and tok.lower() not in _SPLIT_VENDOR_STOPWORDS
                         and not tok.isdigit()):
                     out.append(tok)
+    low_cands = {x.lower() for x in out}
+    for group in _BRAND_SYNONYMS:
+        if any(g in low_cands or (len(g) >= 2 and any(g in c for c in low_cands)) for g in group):
+            for g in group:
+                if g not in _ALIAS_STOPWORDS and g not in _SPLIT_VENDOR_STOPWORDS and len(g) >= 2:
+                    out.append(g)
     return list(dict.fromkeys(x for x in out if len(x) >= 2))
 
 

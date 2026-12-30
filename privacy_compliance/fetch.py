@@ -9,6 +9,8 @@ import io
 import ipaddress
 import re
 import socket
+import ssl
+import time
 import urllib.error
 import urllib.request
 import zlib
@@ -132,6 +134,9 @@ def _is_public(host: str) -> bool:
     return bool(infos)
 
 
+_DEFAULT_IS_PUBLIC = _is_public
+
+
 def _normalize_http_url(url: str) -> str:
     """规范化 IRI（中文域名转 IDNA，非 ASCII 路径/查询参数百分号编码）。"""
     u_str = (url or "").strip()
@@ -179,8 +184,93 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, target)
 
 
+def _connect_public_socket(host: str, port: int, timeout, source_address=None):
+    """解析一次 DNS 并校验目标 IP 为公网后直连该 IP，消除 DNS rebinding TOCTOU。"""
+    clean_host = (host or "").strip().strip("[]").lower().rstrip(".")
+    if not clean_host or clean_host in ("localhost", "localhost.localdomain") or clean_host.endswith(".local"):
+        raise ValueError("不允许访问本机或内网地址")
+    try:
+        infos = socket.getaddrinfo(clean_host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise ValueError("域名无法解析：%s" % clean_host) from exc
+    if not infos:
+        raise ValueError("域名无法解析：%s" % clean_host)
+    if _is_public is not _DEFAULT_IS_PUBLIC:
+        if not _is_public(clean_host):
+            raise ValueError("不允许访问本机或内网地址")
+    else:
+        for info in infos:
+            ip = ipaddress.ip_address(info[4][0])
+            if not _is_public_ip(ip):
+                raise ValueError("不允许访问本机或内网地址")
+    last_err = None
+    for af, socktype, proto, _canonname, sa in infos:
+        sock = None
+        try:
+            sock = socket.socket(af, socktype, proto)
+            if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                sock.settimeout(timeout)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(sa)
+            return sock
+        except OSError as exc:
+            last_err = exc
+            if sock is not None:
+                sock.close()
+    if last_err is not None:
+        raise last_err
+    raise OSError("无法连接目标地址")
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = _connect_public_socket(self.host, self.port, self.timeout, self.source_address)
+        if self._tunnel_host:
+            self._tunnel()
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def connect(self):
+        raw_sock = _connect_public_socket(self.host, self.port, self.timeout, self.source_address)
+        if self._tunnel_host:
+            self.sock = raw_sock
+            self._tunnel()
+        self.sock = self._context.wrap_socket(raw_sock, server_hostname=self.host)
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_PinnedHTTPConnection, req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_PinnedHTTPSConnection, req, context=self._context)
+
+
+def _read_bounded_deadline(resp, max_bytes: int, timeout: float) -> bytes:
+    """按字节上限与总墙钟超时读取响应体，防止慢滴攻击拖死工作线程。"""
+    deadline = time.monotonic() + max(1.0, float(timeout or TIMEOUT))
+    chunks = []
+    total = 0
+    while total < max_bytes:
+        if time.monotonic() > deadline:
+            raise TimeoutError("读取网页正文超时")
+        part = resp.read(min(65536, max_bytes - total))
+        if not part:
+            break
+        chunks.append(part)
+        total += len(part)
+    return b"".join(chunks)
+
+
 def _make_opener():
-    return urllib.request.build_opener(_SafeRedirectHandler())
+    return urllib.request.build_opener(
+        _PinnedHTTPHandler(),
+        _PinnedHTTPSHandler(context=ssl.create_default_context()),
+        _SafeRedirectHandler(),
+    )
 
 
 def _decompress_raw(raw: bytes, headers) -> Tuple[bytes, str]:
@@ -316,7 +406,7 @@ def fetch_text(url: str, timeout: int = TIMEOUT) -> Dict:
     opener = _make_opener()
     try:
         with opener.open(req, timeout=timeout) as resp:
-            raw = resp.read(MAX_BYTES)
+            raw = _read_bounded_deadline(resp, MAX_BYTES, timeout)
             headers = resp.headers
             final = resp.geturl()
     except urllib.error.HTTPError as exc:
@@ -394,7 +484,7 @@ def probe_url(url: str, timeout: int = 8) -> Dict:
     try:
         with opener.open(req, timeout=timeout) as resp:
             http_status = getattr(resp, "status", None) or getattr(resp, "code", 200)
-            raw = resp.read(MAX_BYTES)
+            raw = _read_bounded_deadline(resp, MAX_BYTES, timeout)
             headers = resp.headers
             final = resp.geturl() or checked
     except ValueError as exc:
