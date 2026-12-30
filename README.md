@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/python-3.8%2B-3776ab?style=flat-square&logo=python&logoColor=white" alt="Python 3.8+" />
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-555?style=flat-square" alt="Platform" />
   <a href="LICENSE">
-    <img src="https://img.shields.io/badge/license-MIT-34c759?style=flat-square" alt="License MIT" />
+    <img src="https://img.shields.io/badge/license-MITNC--1.0-34c759?style=flat-square" alt="License MITNC-1.0" />
   </a>
   <a href="https://github.com/qianyu0620/Privacy-Policy-Checker/stargazers">
     <img src="https://img.shields.io/github/stars/qianyu0620/Privacy-Policy-Checker?style=flat-square&color=f59e0b" alt="GitHub Stars" />
@@ -412,7 +412,7 @@ python3 scripts/learn_from_reports.py --src "<你的报告目录>"
 
 ### 关于引用、署名和授权
 
-- **源代码**按仓库根目录 [`LICENSE`](LICENSE) 执行；当前许可证为 MIT。对 MIT 覆盖的代码进行修改、分发或集成时，应保留原版权和许可声明。
+- **源代码**按仓库根目录 [`LICENSE`](LICENSE) 执行；当前许可证为 **MITNC-1.0（MIT + NO CLAUDE License，`LicenseRef-MITNC-1.0`）**。对本许可证覆盖的代码进行修改、分发或集成时，应完整保留原版权声明、许可全文及第 2 节排除条款。
 - 规则库、报告模板、示例截图、图标、文案、脱敏词典、客户材料和第三方依赖不一定都属于同一许可证；使用前请查看文件旁的说明、模板来源和第三方许可证。缺少明确授权的内容，不应复制到其他项目或用于对外宣传。
 - 使用本项目的作者姓名、账号、品牌标识、项目截图、客户案例、检测报告、政策原文或任何可识别的内部材料进行发布、演示、营销、商业合作或对外署名时，请**先联系作者取得书面授权**。授权只针对明确写明的范围、平台、期限和用途，不因公开仓库或代码许可自动产生。
 - 二次开发请在 README、发布页或软件关于页面中清楚标注：基于本项目的版本、改动范围、维护者和上游链接；不得让用户误以为二开版本由原作者维护、审计、背书或交付。

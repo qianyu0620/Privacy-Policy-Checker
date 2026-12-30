@@ -48,7 +48,7 @@
 
 ## 六、第三方软件组件
 
-python-docx、openpyxl 和 lxml 用于本地文档读写；安装 pypdf 时可解析 PDF，安装 Pillow 时可校验图片。这些库不是接收项目材料的在线服务。插件版另依赖 DSH 宿主；宿主及上述组件分别适用各自的许可证。本项目代码使用 MIT 许可证，不改变第三方组件原有许可。
+python-docx、openpyxl 和 lxml 用于本地文档读写；安装 pypdf 时可解析 PDF，安装 Pillow 时可校验图片。这些库不是接收项目材料的在线服务。插件版另依赖 DSH 宿主；宿主及上述组件分别适用各自的许可证。本项目代码使用 MITNC-1.0（MIT + NO CLAUDE License）许可证，不改变第三方组件原有许可。
 
 ## 七、变更
 
