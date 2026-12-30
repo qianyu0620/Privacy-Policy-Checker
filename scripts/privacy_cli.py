@@ -256,10 +256,17 @@ def cmd_analyze(req, progress_cb=None, cancel_event=None):
                 pass
 
     platform = _opt_str(req, "platform") or "weixin"
+    template_id = _opt_str(req, "templateId").strip()
+    template_name = ""
     try:
         _prog("policy", 0, 1, 2, "正在读取隐私政策与规则库…")
         policy = _policy_from_request(req)
-        rules = engine_mod.load_rules(platform)
+        rules = engine_mod.load_rules(platform, template_id=template_id or None)
+        if template_id:
+            from privacy_compliance import custom_templates as _ct_mod
+            _tpl_obj = _ct_mod.get_template(template_id)
+            if _tpl_obj:
+                template_name = str(_tpl_obj.get("name") or "")
         rules_by_no = {r.no: r for r in rules}
         _prog("policy", 1, 1, 6, "已读取政策原文（%d 字），正在执行规则初判…" % policy.n_chars)
     except AiCancelledError:
@@ -344,7 +351,7 @@ def cmd_analyze(req, progress_cb=None, cancel_event=None):
             package_meta = {"error": str(exc)[:200]}
 
     # 1) 规则引擎初判（纯本地，瞬时）
-    findings = engine_mod.analyze(policy, platform, standard)
+    findings = engine_mod.analyze(policy, platform, standard, template_id=template_id or None)
     ai_meta = {"used": False, "reason": ""}
     try:
         _prog("rule", 1, 1, 12, "本机规则初判完成（%d 项）" % len(rules))
@@ -585,6 +592,8 @@ def cmd_analyze(req, progress_cb=None, cancel_event=None):
     return {
         "ok": True,
         "platform": platform,
+        "templateId": template_id,
+        "templateName": template_name,
         "standard": standard,
         "policy": _policy_summary(policy),
         "stats": st,
@@ -663,17 +672,20 @@ def cmd_export(req):
     if not isinstance(info, dict):
         raise ValueError("info 必须是对象")
     platform = _opt_str(req, "platform") or "weixin"
-    catalog = {r.no: r for r in engine_mod.load_rules(platform)}
+    template_id = _opt_str(req, "templateId").strip()
+    catalog = {r.no: r for r in engine_mod.load_rules(platform, template_id=template_id or None)}
     generated, count = review(rows, catalog)
     if req.get('reviewOnly') is True:
         return {'ok': True, 'generatedAdvice': generated, 'nonconformCount': count}
     validate_images(rows)
     req = dict(req, rows=[dict(row, advice=generated[row['no']]) if row.get('no') in generated else row for row in rows])
+    from privacy_compliance import custom_templates as _ct_mod
     from privacy_compliance.docx_writer import ReportBuilder
     from privacy_compliance.xlsx_writer import XlsxBuilder
 
-    rules = engine_mod.load_rules(platform)
+    rules = engine_mod.load_rules(platform, template_id=template_id or None)
     rules_by_no = {r.no: r for r in rules}
+    tpl_info = _ct_mod.resolve_export_templates(platform, template_id=template_id)
 
     findings = _findings_from_request(req, rules_by_no)
 
@@ -704,8 +716,18 @@ def cmd_export(req):
         raise ValueError("非法的导出文件名")
 
     pkg_appendix = req.get("artifact") if (bool(req.get("includePkgAppendix")) and isinstance(req.get("artifact"), dict)) else None
-    ReportBuilder(platform).build(docx_path, findings, rules_by_no, info, product, artifact=pkg_appendix)
-    XlsxBuilder(platform).build(xlsx_path, findings, rules_by_no, product, app_name, info, artifact=pkg_appendix)
+    ReportBuilder(
+        platform,
+        template=tpl_info["docxPath"],
+        profile_overrides=tpl_info["profileOverrides"],
+        is_custom_template=tpl_info["isCustomTemplate"],
+        is_custom_docx=tpl_info["isCustomDocx"],
+    ).build(docx_path, findings, rules_by_no, info, product, artifact=pkg_appendix)
+    XlsxBuilder(
+        platform,
+        template=tpl_info["xlsxPath"],
+        profile_overrides=tpl_info["profileOverrides"],
+    ).build(xlsx_path, findings, rules_by_no, product, app_name, info, artifact=pkg_appendix)
 
     return {
         "ok": True,
@@ -924,7 +946,8 @@ def _artifact_ai(result, platform, req, policy_text="", policy_obj=None,
         except Exception as exc:  # noqa: BLE001
             _log("[artifact] 链接核验失败：", exc)
     try:
-        rules_by_no = {r.no: r for r in engine_mod.load_rules(platform)}
+        tid = _opt_str(req, "templateId").strip() or None
+        rules_by_no = {r.no: r for r in engine_mod.load_rules(platform, template_id=tid)}
         _prog("ai", 0, 1, 46, "正在调用包侧 AI 研判（%s）…" % (model or base_url))
         ai_judge.adjudicate(
             result, platform, findings, rules_by_no,
@@ -1390,6 +1413,174 @@ def cmd_check_update(req):
     )
 
 
+def cmd_templates(_req):
+    from privacy_compliance import custom_templates as ct
+    return {
+        "ok": True,
+        "dir": ct.templates_dir(),
+        "templates": ct.list_templates(),
+        "bases": ct.list_bases(),
+        "builtins": ct.list_builtins(),
+    }
+
+
+def cmd_template_base_save(req):
+    from privacy_compliance import custom_templates as ct
+    from privacy_compliance import engine as engine_mod
+    try:
+        base = ct.save_base(req)
+        engine_mod.clear_rules_cache()
+        return {"ok": True, "base": base}
+    except FileNotFoundError as exc:
+        return _err(str(exc), code="not-found")
+    except ValueError as exc:
+        return _err(str(exc))
+
+
+def cmd_template_base_delete(req):
+    from privacy_compliance import custom_templates as ct
+    from privacy_compliance import engine as engine_mod
+    bid = (_opt_str(req, "id") or _opt_str(req, "baseId")).strip()
+    deleted = ct.delete_base(bid) if bid else False
+    if deleted:
+        engine_mod.clear_rules_cache()
+    return {"ok": True, "deleted": deleted}
+
+
+def cmd_template_get(req):
+    from privacy_compliance import custom_templates as ct
+    builtin = _opt_str(req, "builtin").strip()
+    if builtin:
+        plat = ct.normalize_base_platform(builtin)
+        return {
+            "ok": True,
+            "builtin": plat,
+            "label": ct.BUILTIN_LABEL_MAP.get(plat, plat),
+            "items": ct.builtin_catalog(plat),
+        }
+    tid = (_opt_str(req, "id") or _opt_str(req, "templateId")).strip()
+    if not tid:
+        return _err("缺少模板 id")
+    tpl = ct.get_template(tid)
+    if tpl is None:
+        return _err("自定义模板不存在", code="not-found")
+    return {"ok": True, "template": tpl}
+
+
+def cmd_template_save(req):
+    from privacy_compliance import custom_templates as ct
+    from privacy_compliance import engine as engine_mod
+    try:
+        tpl = ct.save_template(req)
+        engine_mod.clear_rules_cache()
+        return {"ok": True, "template": tpl}
+    except FileNotFoundError as exc:
+        return _err(str(exc), code="not-found")
+    except ValueError as exc:
+        return _err(str(exc))
+
+
+def cmd_template_delete(req):
+    from privacy_compliance import custom_templates as ct
+    from privacy_compliance import engine as engine_mod
+    tid = (_opt_str(req, "id") or _opt_str(req, "templateId")).strip()
+    deleted = ct.delete_template(tid) if tid else False
+    if deleted:
+        engine_mod.clear_rules_cache()
+    return {"ok": True, "deleted": deleted}
+
+
+def cmd_template_upload_file(req):
+    import base64
+    from privacy_compliance import custom_templates as ct
+    from privacy_compliance import engine as engine_mod
+    kind = _opt_str(req, "kind").strip().lower()
+    file_name = _opt_str(req, "fileName").strip()
+    blob = _opt_str(req, "fileBase64")
+    if not blob:
+        return _err("文件内容为空")
+    try:
+        raw = base64.b64decode(blob.split(",", 1)[-1], validate=False)
+    except Exception as exc:
+        return _err("文件解码失败：" + str(exc))
+    if not raw:
+        return _err("文件内容为空")
+    preview_only = bool(req.get("previewOnly")) or kind == "items"
+    base_plat = ct.normalize_base_platform(_opt_str(req, "basePlatform") or "weixin")
+    merge_rules = True if req.get("mergeRules") is None else bool(req.get("mergeRules"))
+    tid = (_opt_str(req, "id") or _opt_str(req, "templateId")).strip()
+    existing_items = None
+    if tid:
+        cur_tpl = ct.get_template(tid)
+        if cur_tpl:
+            base_plat = cur_tpl.get("basePlatform") or base_plat
+            existing_items = cur_tpl.get("items")
+    try:
+        if preview_only:
+            items, stats = ct.parse_imported_items(
+                file_name, raw, base_platform=base_plat,
+                existing_items=existing_items, merge_rules=merge_rules,
+            )
+            return {"ok": True, "items": items, "stats": stats, "fileName": os.path.basename(file_name)}
+        if not tid:
+            return _err("请先选择或创建自定义模板")
+        tpl = ct.upload_template_file(
+            tid, kind, file_name, raw,
+            sync_items=bool(req.get("syncItems")),
+            merge_rules=merge_rules,
+        )
+        engine_mod.clear_rules_cache()
+        return {"ok": True, "template": tpl, "importStats": tpl.get("importStats")}
+    except FileNotFoundError as exc:
+        return _err(str(exc), code="not-found")
+    except ValueError as exc:
+        return _err(str(exc))
+
+
+def cmd_template_reset_file(req):
+    from privacy_compliance import custom_templates as ct
+    tid = (_opt_str(req, "id") or _opt_str(req, "templateId")).strip()
+    kind = _opt_str(req, "kind").strip().lower()
+    try:
+        tpl = ct.reset_template_file(tid, kind)
+        return {"ok": True, "template": tpl}
+    except FileNotFoundError as exc:
+        return _err(str(exc), code="not-found")
+    except ValueError as exc:
+        return _err(str(exc))
+
+
+def cmd_template_export(req):
+    from privacy_compliance import custom_templates as ct
+    tid = (_opt_str(req, "id") or _opt_str(req, "templateId")).strip()
+    platform = _opt_str(req, "platform").strip()
+    kind = (_opt_str(req, "kind") or "json").strip().lower()
+    if kind == "json":
+        if tid:
+            tpl = ct.get_template(tid)
+            if tpl is None:
+                return _err("自定义模板不存在", code="not-found")
+            fn = _safe(tpl.get("name") or tid) + ".json"
+            return {"ok": True, "kind": "json", "fileName": fn, "data": tpl}
+        plat = ct.normalize_base_platform(platform or "weixin")
+        items = ct.builtin_catalog(plat)
+        data = {
+            "name": ct.BUILTIN_LABEL_MAP.get(plat, plat) + "（内置标准）",
+            "basePlatform": plat,
+            "items": items,
+        }
+        return {"ok": True, "kind": "json", "fileName": _safe("builtin_" + plat) + ".json", "data": data}
+    try:
+        path, fn = ct.resolve_download_file(tpl_id=tid, platform=platform, kind=kind)
+        return {"ok": True, "kind": kind, "path": path, "fileName": fn}
+    except FileNotFoundError as exc:
+        return _err(str(exc), code="not-found")
+    except PermissionError as exc:
+        return _err(str(exc), code="forbidden")
+    except ValueError as exc:
+        return _err(str(exc))
+
+
 COMMANDS = {
     "analyze": cmd_analyze,
     "fetch_url": cmd_fetch_url,
@@ -1405,6 +1596,15 @@ COMMANDS = {
     "project_delete": cmd_project_delete,
     "project_batch_delete": cmd_project_batch_delete,
     "project_batch_move": cmd_project_batch_move,
+    "templates": cmd_templates,
+    "template_get": cmd_template_get,
+    "template_save": cmd_template_save,
+    "template_delete": cmd_template_delete,
+    "template_base_save": cmd_template_base_save,
+    "template_base_delete": cmd_template_base_delete,
+    "template_upload_file": cmd_template_upload_file,
+    "template_reset_file": cmd_template_reset_file,
+    "template_export": cmd_template_export,
     "export": cmd_export,
     "policy": cmd_policy,
     "probe": cmd_probe,

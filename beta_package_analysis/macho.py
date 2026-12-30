@@ -109,6 +109,17 @@ _IOS_SYMBOL_RULES: List[Tuple[str, str, str, List[str], str, str]] = [
     ("TXCommonHandler", "阿里云号码认证 iOS 一键登录", "手机号与运营商信息", ["5.7.3.1", "5.1.3.1"], "需实测", "symbol"),
     ("JVERIFICATIONService", "极光认证 iOS 一键登录", "手机号与运营商信息", ["5.7.3.1", "5.1.3.1"], "需实测", "symbol"),
     ("WBFaceVerifyCustomerService", "腾讯云慧眼 iOS 人脸核身", "人脸生物特征与活体视频", ["5.7.8.1", "5.2.2.1"], "需实测", "symbol"),
+    # --- v2.9 真实 IPA 语料补强（扩展/网络隧道/相册选择器/后台定位/Apple 登录/通知/WebView）---
+    ("NEPacketTunnelProvider", "VPN 网络隧道扩展", "全局网络流量接管与代理", ["5.8.6.1", "5.1.3.1"], "需实测", "symbol"),
+    ("NETunnelProviderManager", "配置系统 VPN/隧道", "全局网络流量接管", ["5.8.6.1", "5.1.3.1"], "需实测", "symbol"),
+    ("PHPickerViewController", "系统相册选择器（PHPicker）", "按需读取用户所选图片", ["5.7.11.1"], "倾向符合", "symbol"),
+    ("requestAlwaysAuthorization", "申请前后台始终定位授权", "后台持续位置信息", ["5.7.7.1", "5.3.3.2"], "需实测", "selector"),
+    ("allowsBackgroundLocationUpdates", "启用后台持续定位更新", "后台持续位置轨迹", ["5.7.7.1", "5.3.3.2"], "需实测", "selector"),
+    ("ASAuthorizationAppleIDProvider", "Sign in with Apple 登录", "Apple 账号标识/邮箱", ["5.1.3.1", "5.1.3.3"], "需实测", "symbol"),
+    ("UNUserNotificationCenter", "注册/管理本地与远程推送通知", "通知授权与推送令牌", ["5.2.4.3"], "需实测", "symbol"),
+    ("WKWebView", "内嵌 WKWebView 网页", "内嵌 H5 与 Cookie/JS 交互", ["5.5.1.3", "5.8.6.1"], "需实测", "symbol"),
+    ("SCNetworkReachabilityCreateWithName", "检测网络连通性", "网络状态监控", ["5.7.3.1"], "需实测", "symbol"),
+    ("NWPathMonitor", "监听网络路径变化", "网络状态与连接类型", ["5.7.3.1"], "需实测", "symbol"),
 ]
 
 _APPLE_CLASS_PREFIXES = (
@@ -415,15 +426,56 @@ def _parse_macho_slice(buf: bytes, base: int, size: int, binary_name: str,
     }
 
 
+def _extract_entitlements(buf: bytes) -> Dict[str, Any]:
+    """从 Mach-O 嵌入签名段提取 XML Entitlements（magic 0xFADE7171）。"""
+    import plistlib
+
+    if not buf or len(buf) < 16:
+        return {}
+    idx = buf.find(b"\xfa\xde\x71\x71")
+    if idx < 0 or idx + 8 > len(buf):
+        return {}
+    blen = struct.unpack_from(">I", buf, idx + 4)[0]
+    if blen <= 8 or blen > 256 * 1024 or idx + blen > len(buf):
+        return {}
+    xml_blob = buf[idx + 8:idx + blen]
+    try:
+        ent = plistlib.loads(xml_blob)
+    except Exception:
+        return {}
+    if not isinstance(ent, dict) or not ent:
+        return {}
+
+    def _str_list(v: Any) -> List[str]:
+        if isinstance(v, list):
+            return [str(x).strip() for x in v if isinstance(x, str) and x.strip()][:40]
+        if isinstance(v, str) and v.strip():
+            return [v.strip()]
+        return []
+
+    return {
+        "rawKeys": sorted(str(k) for k in ent.keys())[:80],
+        "appGroups": _str_list(ent.get("com.apple.security.application-groups")),
+        "keychainAccessGroups": _str_list(ent.get("keychain-access-groups")),
+        "apsEnvironment": str(ent.get("aps-environment") or "").strip(),
+        "associatedDomains": _str_list(ent.get("com.apple.developer.associated-domains")),
+        "networkExtensions": _str_list(ent.get("com.apple.developer.networking.networkextension")),
+        "appleSignIn": _str_list(ent.get("com.apple.developer.applesignin")),
+        "icloudContainers": _str_list(ent.get("com.apple.developer.icloud-container-identifiers")),
+        "healthKit": bool(ent.get("com.apple.developer.healthkit")),
+    }
+
+
 def scan_macho_bytes(data: bytes, binary_name: str = "main",
                      *, is_embedded_framework: bool = False) -> Dict[str, Any]:
-    """解析单个 Mach-O 二进制（Thin 或 Fat）。"""
+    """解析单个 Mach-O 二进制（Thin 或 Fat），含嵌入签名 Entitlements。"""
     empty: Dict[str, Any] = {
         "linkedFrameworks": [],
         "sensitiveSymbols": [],
         "objcSelectorsHit": [],
         "objcClasses": [],
         "sdkComplianceGates": [],
+        "entitlements": {},
         "endpoints": {"urls": [], "httpsUrls": [], "httpUrls": [], "domains": []},
     }
     if not isinstance(data, (bytes, bytearray)) or len(data) < 28:
@@ -434,7 +486,13 @@ def scan_macho_bytes(data: bytes, binary_name: str = "main",
         return empty
     s_off, s_size = slices[0]
     res = _parse_macho_slice(buf, s_off, s_size, binary_name, is_embedded_framework=is_embedded_framework)
-    return res or empty
+    if not res:
+        return empty
+    if not is_embedded_framework:
+        ent = _extract_entitlements(buf[s_off:s_off + s_size])
+        if ent:
+            res["entitlements"] = ent
+    return res
 
 
 def _is_candidate_macho(name: str, executable: str, root: str) -> bool:
@@ -449,6 +507,12 @@ def _is_candidate_macho(name: str, executable: str, root: str) -> bool:
         rest = norm[len(root + "Frameworks/"):]
         parts = rest.split("/")
         if len(parts) == 2 and parts[0].endswith(".framework") and parts[1] == parts[0][:-len(".framework")]:
+            return True
+    # 扫描 App Extension（通知扩展、分享扩展、VPN 隧道扩展等）可执行文件
+    if norm.startswith(root + "PlugIns/"):
+        rest = norm[len(root + "PlugIns/"):]
+        parts = rest.split("/")
+        if len(parts) == 2 and parts[0].endswith(".appex") and parts[1] == parts[0][:-len(".appex")]:
             return True
     return False
 
@@ -467,6 +531,7 @@ def scan_ipa_macho(zf: zipfile.ZipFile, root: str, executable: str = "",
     seen_cls: Set[str] = set()
     gates_by_id: Dict[str, Dict[str, Any]] = {}
     ep_parts: List[Dict[str, Any]] = []
+    entitlements_main: Dict[str, Any] = {}
     budget = max_total_bytes
 
     try:
@@ -497,6 +562,8 @@ def scan_ipa_macho(zf: zipfile.ZipFile, root: str, executable: str = "",
         is_fw = "/Frameworks/" in info.filename.replace("\\", "/")
         res = scan_macho_bytes(raw, binary_name=info.filename.rsplit("/", 1)[-1], is_embedded_framework=is_fw)
         scanned.append(info.filename)
+        if info.filename == main_path and res.get("entitlements"):
+            entitlements_main = res["entitlements"]
         for fw in res.get("linkedFrameworks") or []:
             if fw not in seen_fw and len(linked_fws) < 200:
                 seen_fw.add(fw)
@@ -532,6 +599,7 @@ def scan_ipa_macho(zf: zipfile.ZipFile, root: str, executable: str = "",
         "objcSelectorsHit": selectors,
         "objcClasses": objc_classes,
         "sdkComplianceGates": list(gates_by_id.values()),
+        "entitlements": entitlements_main,
         "endpoints": endpoints_mod.merge_endpoints(*ep_parts) if ep_parts else {"urls": [], "httpsUrls": [], "httpUrls": [], "domains": []},
     }
 

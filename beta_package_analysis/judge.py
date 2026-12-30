@@ -775,11 +775,92 @@ def _ios_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
                        "确认定向推送使用的是否为可变更标识（IDFA+ATT 授权），"
                        "并是否提供关闭个性化推荐入口",
                        "需实测", "high", source="NSUserTrackingUsageDescription"))
+    ats_detail = _as_dict(pkg.get("atsDetail"))
     if pkg.get("atsAllowsArbitraryLoads"):
         out.append(_ev("manifest", "5.8.6.1",
                        "NSAppTransportSecurity.NSAllowsArbitraryLoads = true",
                        "抓包确认个人信息上传链路是否走明文 HTTP",
                        "倾向不符合", "high", source="ATS"))
+    elif ats_detail.get("allowArbitraryLoadsInWebContent"):
+        out.append(_ev("manifest", "5.8.6.1",
+                       "NSAppTransportSecurity.NSAllowsArbitraryLoadsInWebContent = true（WebView 允许明文 HTTP）",
+                       "抓包确认内嵌 H5 是否通过明文 HTTP 传输个人信息或登录凭证",
+                       "需实测", "medium", source="ATS:webview"))
+    ex_http = [str(d) for d in _as_list(ats_detail.get("exceptionHttpDomains")) if isinstance(d, str) and d]
+    if ex_http:
+        out.append(_ev("manifest", "5.8.6.1",
+                       "NSAppTransportSecurity 例外放开明文 HTTP 域名 %d 个（示例：%s）"
+                       % (len(ex_http), "、".join(ex_http[:5])),
+                       "抓包确认上述例外域名是否用于传输个人信息或凭证",
+                       "倾向不符合", "high", source="ATS:exceptions"))
+
+    q_schemes = [str(q) for q in _as_list(pkg.get("querySchemes")) if isinstance(q, str) and q]
+    if q_schemes:
+        domestic_hits = [q for q in q_schemes if q.lower() in {
+            "weixin", "wechat", "alipays", "alipay", "mqq", "mqqapi", "taobao", "tmall",
+            "openapp.jdmobile", "sinaweibo", "weibosdk", "douyin", "snssdk1128",
+            "baiduboxapp", "baiduyun", "alipan", "aliyundrive", "quark", "ucbrowser", "xunlei",
+        }]
+        extra = ("（含国内常见 App：%s）" % "、".join(domestic_hits[:6])) if domestic_hits else ""
+        out.append(_ev("manifest", "5.7.2.1",
+                       "Info.plist 声明 LSApplicationQueriesSchemes 共 %d 项%s"
+                       % (len(q_schemes), extra),
+                       "核实是否仅用于分享/登录/支付跳转，不存在通过 canOpenURL 批量探测已安装应用列表并上报",
+                       "需实测", "high" if len(q_schemes) >= 10 else "medium", source="LSApplicationQueriesSchemes"))
+
+    bg_modes = [str(b) for b in _as_list(pkg.get("backgroundModes")) if isinstance(b, str) and b]
+    if "location" in bg_modes:
+        out.append(_ev("manifest", "5.3.3.2",
+                       "Info.plist UIBackgroundModes 声明了 location（后台持续定位）",
+                       "核实后台定位是否具必要业务场景、单独弹窗授权且提供关闭入口",
+                       "需实测", "high", source="UIBackgroundModes:location"))
+    other_bg = [b for b in bg_modes if b in ("voip", "fetch", "processing", "remote-notification")]
+    if other_bg:
+        out.append(_ev("manifest", "5.4.6.1",
+                       "Info.plist UIBackgroundModes 声明后台运行模式：%s" % "、".join(other_bg),
+                       "抓包确认应用退后台或静默唤醒期间是否存在未经告知的信息采集或推送追踪",
+                       "需实测", "medium", source="UIBackgroundModes:bg"))
+
+    ent = _as_dict(_as_dict(pkg.get("macho")).get("entitlements"))
+    if ent:
+        kc_groups = [str(x) for x in _as_list(ent.get("keychainAccessGroups")) if x]
+        if kc_groups:
+            out.append(_ev("manifest", "5.7.3.1",
+                           "签名 Entitlements 声明 keychain-access-groups（%d 组），支持跨应用/跨卸载持久化存储标识" % len(kc_groups),
+                           "确认是否在卸载重装后保留设备标识并用于跨应用用户关联，必要时在政策中披露",
+                           "需实测", "medium", source="entitlement:keychain"))
+        if ent.get("apsEnvironment"):
+            out.append(_ev("manifest", "5.2.4.3",
+                           "签名 Entitlements 启用 APNs 推送服务（aps-environment: %s）" % ent["apsEnvironment"],
+                           "核实是否提供关闭推送/个性化通知的入口，并在政策中说明推送令牌用途",
+                           "需实测", "medium", source="entitlement:aps"))
+        net_ext = [str(x) for x in _as_list(ent.get("networkExtensions")) if x]
+        if net_ext:
+            out.append(_ev("manifest", "5.8.6.1",
+                           "签名 Entitlements 启用网络扩展能力（%s），可拦截或代理设备网络流量" % "、".join(net_ext[:4]),
+                           "明确告知流量接管/代理范围，确认不上传无关个人通信或明文凭证",
+                           "需实测", "high", source="entitlement:networkextension"))
+
+    # Required Reason API 代码引用 vs PrivacyInfo.xcprivacy 申报缺口核查
+    ios_syms = {str(s.get("symbol") or "") for s in _as_list(_as_dict(pkg.get("macho")).get("sensitiveSymbols")) if isinstance(s, dict)}
+    declared_rr = set(str(x) for x in _as_list(pkg.get("requiredReasonAPIs")) if x)
+    rr_map = (
+        ("mach_absolute_time", "SystemBootTime", "系统启动时间"),
+        ("statfs", "DiskSpace", "磁盘空间"),
+        ("fstat", "FileTimestamp", "文件时间戳"),
+        ("NSUserDefaults", "UserDefaults", "UserDefaults 偏好存储"),
+    )
+    missing_rr = [
+        "%s(%s)" % (lbl, sym)
+        for sym, cat, lbl in rr_map
+        if sym in ios_syms and cat not in declared_rr
+    ]
+    if missing_rr and _as_list(pkg.get("privacyManifests")):
+        out.append(_ev("privacy-manifest", "5.7.3.1",
+                       "Mach-O 检出 Required Reason API 引用，但包内 PrivacyInfo.xcprivacy 未见对应申报：%s"
+                       % "、".join(missing_rr),
+                       "核对隐私清单是否漏报 Required Reason API 理由码及是否被用于设备指纹关联",
+                       "倾向不符合", "medium", source="xcprivacy:rr-gap"))
 
     out.extend(_sdk_evidence(pkg, "ios"))
     out.extend(_privacy_manifest_evidence(pkg))
@@ -1092,6 +1173,10 @@ def _detect_sdks(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any]]:
     ohpm_names = {
         str(o).lower() for o in _as_list(pkg.get("ohpmPackages")) if isinstance(o, str) and o
     }
+    for fp in _as_list(pkg.get("flutterPlugins")):
+        if isinstance(fp, str) and fp:
+            ohpm_names.add(fp.lower())
+            fw_stems.add(fp.lower())
 
     for key, sdk, kind in rows:
         sid = sdk.get("id") or key
@@ -1479,6 +1564,7 @@ def _sdk_gate_evidence(pkg: Dict[str, Any], platform: str) -> List[Dict[str, Any
     gates = (
         _as_list(_as_dict(pkg.get("dexGraph")).get("sdkComplianceGates"))
         + _as_list(_as_dict(pkg.get("macho")).get("sdkComplianceGates"))
+        + _as_list(pkg.get("sdkComplianceGates"))
     )
     for g in gates:
         if not isinstance(g, dict):
@@ -1631,8 +1717,32 @@ def _harmony_evidence(pkg: Dict[str, Any]) -> List[Dict[str, Any]]:
             "核实导出组件的校验逻辑，确认不会泄露个人信息或被任意应用恶意拉起",
             "需实测", "high", source="hap:exported",
         ))
+    q_schemes = [str(q) for q in _as_list(pkg.get("querySchemes")) if isinstance(q, str) and q]
+    if q_schemes:
+        out.append(_ev(
+            "manifest", "5.7.2.1",
+            "module.json 声明 querySchemes 探测目标 %d 项（%s）"
+            % (len(q_schemes), "、".join(q_schemes[:8])),
+            "核实是否仅用于必要的外链/支付/分享跳转，不存在批量探测已安装应用行为",
+            "需实测", "medium", source="hap:querySchemes",
+        ))
+    sig = _as_dict(pkg.get("signature"))
+    if sig.get("profileType") == "debug" or sig.get("expired") is True:
+        notes = []
+        if sig.get("profileType") == "debug":
+            notes.append("使用 debug 描述文件签名")
+        if sig.get("expired") is True:
+            notes.append("签名证书已过期")
+        out.append(_ev(
+            "manifest", "5.8.6.1",
+            "鸿蒙安装包签名提示：%s（%s）" % ("、".join(notes), sig.get("signatureInfo") or "-"),
+            "确认送检包是否为正式上架发布版本，非正式签名或过期证书可能存在篡改/伪造风险",
+            "需实测", "medium", source="hap:signature",
+        ))
     out.extend(_api_ref_evidence(pkg))
     out.extend(_endpoint_evidence(pkg))
+    out.extend(_packer_evidence(pkg))
+    out.extend(_sdk_gate_evidence(pkg, "harmony"))
     out.extend(_policy_entry_evidence(pkg))
     out.extend(_sdk_evidence(pkg, "harmony"))
     out.extend(_feature_evidence(pkg, "harmony"))
@@ -1777,19 +1887,39 @@ def _cross_check_native_invocations(policy: str, pkg: Dict[str, Any], platform: 
                     "确认是否实际调用该能力；如调用则须在 Info.plist 补齐明确用途说明",
                     "倾向不符合", "high", source="cross:ios:usage:" + plist_key,
                 ))
+        bg_modes = [str(b) for b in _as_list(pkg.get("backgroundModes")) if isinstance(b, str)]
+        if "location" in bg_modes and (
+            any(w in pol_low for w in ("仅在使用期间", "仅在前台"))
+            or not any(w in pol_low for w in ("后台定位", "后台持续", "始终允许"))
+        ):
+            findings.append(_ev(
+                "cross", "5.3.3.2",
+                "Info.plist UIBackgroundModes 启用了 location 后台持续定位，但隐私政策未明确披露后台定位或声称仅前台使用",
+                "真机切后台观察位置图标及抓包，核实后台定位是否符合最小必要并与政策一致",
+                "倾向不符合", "high", source="cross:ios:bg-location",
+            ))
+        ent = _as_dict(mc.get("entitlements"))
+        if ent.get("apsEnvironment") and not any(w in pol_low for w in ("推送", "通知", "消息提醒")):
+            findings.append(_ev(
+                "cross", "5.2.4.3",
+                "iOS 应用签名启用了 APNs 远程推送能力（aps-environment），但隐私政策未提及推送/通知",
+                "核实是否收集推送令牌并向用户提供关闭通知/推送入口",
+                "需实测", "medium", source="cross:ios:aps-undisclosed",
+            ))
 
     elif fmt == "hap":
         hits = {str(r.get("marker") or "") for r in _as_list(_as_dict(pkg.get("apiRefs")).get("hits")) if isinstance(r, dict)}
-        if (hits & {"@ohos.pasteboard", "getSystemPasteboard"}) and not any(
+        perms_hap = {str(p) for p in _as_list(pkg.get("permissions")) if isinstance(p, str)}
+        if (hits & {"@ohos.pasteboard", "@ohos:pasteboard", "getSystemPasteboard"}) and not any(
             w in pol_low for w in ("剪贴板", "剪切板", "粘贴板", "口令")
         ):
             findings.append(_ev(
                 "cross", "5.1.3.1",
-                "鸿蒙 .abc 字节码引用了剪贴板服务（@ohos.pasteboard/getSystemPasteboard），但隐私政策未披露剪贴板收集",
+                "鸿蒙 .abc 字节码引用了剪贴板服务（@ohos:pasteboard/getSystemPasteboard），但隐私政策未披露剪贴板收集",
                 "真机核实是否实际读取剪贴板并在隐私政策中补齐披露",
                 "倾向不符合", "high", source="cross:hap:pasteboard",
             ))
-        if (hits & {"@ohos.identifier.oaid", "@kit.AdsKit", "getAdvertisingId", "deviceInfo.ODID"}) and not any(
+        if (hits & {"@ohos.identifier.oaid", "@ohos:identifier.oaid", "@kit.AdsKit", "@ohos:advertising", "getAdvertisingId", "deviceInfo.ODID"}) and not any(
             w in pol_low for w in ("oaid", "odid", "广告标识", "匿名设备标识", "设备标识")
         ):
             findings.append(_ev(
@@ -1797,6 +1927,24 @@ def _cross_check_native_invocations(policy: str, pkg: Dict[str, Any], platform: 
                 "鸿蒙 .abc 字节码引用了设备/广告标识接口（OAID/ODID/AdsKit），但隐私政策未披露对应标识符",
                 "确认是否采集 OAID/ODID 并补充隐私政策告知说明及关闭定向推荐路径",
                 "倾向不符合", "high", source="cross:hap:oaid",
+            ))
+        if ("ohos.permission.LOCATION_IN_BACKGROUND" in perms_hap) and not any(
+            w in pol_low for w in ("后台定位", "后台持续", "始终允许")
+        ):
+            findings.append(_ev(
+                "cross", "5.3.3.2",
+                "鸿蒙 module.json 声明了后台持续定位权限（LOCATION_IN_BACKGROUND），但隐私政策未明确披露后台定位场景",
+                "核实后台定位必要性及关闭入口，并在隐私政策中明示后台收集位置信息的目的",
+                "倾向不符合", "high", source="cross:hap:bg-location",
+            ))
+        if (("ohos.permission.ACCESS_BIOMETRIC" in perms_hap) or (hits & {"@ohos:userIAM.userAuth", "@kit.UserAuthenticationKit"})) and not any(
+            w in pol_low for w in ("指纹", "人脸", "面容", "生物识别", "生物特征")
+        ):
+            findings.append(_ev(
+                "cross", "5.7.8.1",
+                "鸿蒙包包含生物特征认证能力（ACCESS_BIOMETRIC / userAuth），但隐私政策未说明生物识别用途及存储方式",
+                "核实生物认证是否在设备本地完成（不上传云端）并在政策中明示说明",
+                "需实测", "medium", source="cross:hap:biometric",
             ))
 
 

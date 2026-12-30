@@ -8,7 +8,7 @@
 
 <p>
   <a href="https://github.com/qianyu0620/Privacy-Policy-Checker/releases/latest">
-    <img src="https://img.shields.io/badge/version-2.8.0-0071e3?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/version-2.9.0-0071e3?style=flat-square" alt="Version" />
   </a>
   <img src="https://img.shields.io/badge/python-3.8%2B-3776ab?style=flat-square&logo=python&logoColor=white" alt="Python 3.8+" />
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-555?style=flat-square" alt="Platform" />
@@ -47,7 +47,8 @@
 | 🤖 **AI 语义研判 + 外链核验** | 可选接入任意 OpenAI-compatible 接口（支持推理模型、`429`/`5xx` 退避重试、NDJSON 实时进度与中途取消），支持主动探测政策内含 **SDK / 应用链接** 可达性与对端隐私政策摘要 |
 | 🎨 **Apple 简约美学与防丢失** | v2.8.0 焕新 macOS Sequoia 盾牌图标、单行分段胶囊导航、一体化政策文档画布、拖拽安装包区与展开项**一键四态结论分段切换**（原位更新不跳动）；支持**浅色 / True Black 深色**双主题，输入与选项按 `150~200ms` 实时本地缓存防丢失（不含 API Key） |
 | 🗂️ **项目库按天归类与批量管理** | 按日历日期倒序分大类（`今天` / `昨天` / `YYYY-MM-DD · 周X`）并支持折叠；自定义分组胶囊筛选；**多选模式**支持按天/全局全选（含半选状态）、**批量删除**与**批量移动**（改日期/新建或清除分组） |
-| 📦 **极速静态包解析与调用取证（Beta）** | 可选解析 APK / IPA / 鸿蒙 `.hap`·`.hsp` / 微信小程序 `.wxapkg`（含 `V1MMWX` 离线解密、多分包/目录/`.zip` 合并与插件包识别），最高 **600 MiB 零拷贝流式内存**；C 层预筛与索引二分加速；提取**生命周期调用阶段**、传感器/定位参数、鸿蒙 `$string:` 权限理由及小程序 6 类行为风险，双向佐证隐私政策 |
+| 🧩 **自定义模板与自定义基座** | 在「模板与规则库」中新建/复制/编辑自定义模板（支持新建自定义基座如车载/IoT/快应用，自定义报告 2.1 清单行与版式），上传替换 `.docx` / `.xlsx` 模板（支持 `{{placeholder}}` 占位符与结构自适应克隆），可视化增删改排检测项、导入 `.docx`/`.xlsx`/`.json` 规则项，全部原子保存在本机 `~/.privacy-compliance/templates/` |
+| 📦 **极速静态包解析与调用取证（Beta）** | 可选解析 APK / IPA / 鸿蒙 `.hap`·`.hsp`·`.app` / 微信小程序 `.wxapkg`（含 `V1MMWX` 离线解密、多分包/目录/`.zip` 合并与插件包识别），最高 **600 MiB 零拷贝流式内存**；C 层预筛与索引二分加速；覆盖鸿蒙 **Restool 5.x/6.x 资源解码**、`<hap sign block>` 签名/Provisioning Profile、双分隔符 `.abc` 符号表与模糊权限理由识别，以及 iOS **`*.lproj` 本地化**、`Entitlements`、`PlugIns/*.appex`、细粒度 ATS 与 **`Required Reason API` / `PrivacyInfo.xcprivacy` 缺口核查**；内置 **202 项 SDK 指纹**与小程序 6 类行为风险，双向佐证隐私政策 |
 | 📝 **现场复核与模板化导出** | 逐项给出操作入口、步骤、判定要点与留证位置；支持文本框直接粘贴 PNG/JPEG 证据截图；导出前两步补全整改建议，输出同源对齐的 **Word 报告 + Excel 汇总表** |
 | 🔄 **GitHub 新版本自动提醒** | 启动时异步只读检测 Releases（本地缓存 6 小时，离线/限流平滑降级，零数据上传），支持「忽略此版本」、页脚手动检查与环境变量 `PRIVACY_DISABLE_UPDATE_CHECK=1` 禁用 |
 | 🔒 **本机优先与零遥测** | 默认服务仅监听 `127.0.0.1` 回环地址，无广告、无统计、无遥测 SDK；项目进度与报告全部保存在本机 `~/.privacy-compliance/`，API Key 不写入项目文件 |
@@ -362,6 +363,7 @@ python3 scripts/learn_from_reports.py --src "<你的报告目录>"
 
 | 版本 | 主要更新 |
 |---|---|
+| **v2.9.0** | **自定义模板与自定义基座工作台 + 鸿蒙/iOS 真实语料深度补强**：<br>• **自定义模板与自定义基座工作台**：新增 `privacy_compliance/custom_templates.py` 与 Apple 风格分栏「模板与规则库」（`#tplModal` / `#tplItemOverlay` / `#tplBaseOverlay`），支持新建/管理自定义基座（`base_*`，可配置 2.1 清单行与 3.2 政策区及版式）与自定义模板（`ctpl_*`）、上传替换/下载/重置 Word/Excel 模板、多格式导入（`.docx`/`.xlsx`/`.json`）与可视化增删改排检测项/自动判据；`ReportBuilder` 支持 `{{placeholder}}` 占位符与结构自适应克隆，增删改序后无损导出。<br>• **鸿蒙 HAP 与 iOS IPA 真实语料深度补强（40 款真实应用实测）**：HAP 新增双分隔符 `.abc` 符号表（75 项）、`<hap sign block>` PKCS#7 与 Provisioning Profile、Restool 5.x/6.x 确定性资源解码与模糊权限理由识别、`.app` 多 HAP 包与 Flutter-OHOS 支持；IPA 新增 15 项隐私用途键、`*.lproj/InfoPlist.strings` 本地化、`LSApplicationQueriesSchemes`、`UIBackgroundModes`、细粒度 ATS、`PlugIns/*.appex`、Mach-O Entitlements 及 `Required Reason API` 与 `PrivacyInfo.xcprivacy` 缺口核查；SDK 指纹库扩充至 202 项，补齐全合成回归测试集。 |
 | **v2.8.0** | **解析极速加速、深度调用取证、全量审计修复与 Apple 简约 UI 焕新**：<br>• **Apple 简约美学重做**：全新 macOS Sequoia 盾牌图标与桌面 `.icns`、单行分段胶囊步骤条、一体化 `.doc-canvas` 文档画布（含 `.docx`/`.pdf` 预解析字数与一键清空）、拖拽式 `.pkg-dropzone`；检测项展开卡片新增**四态一键分段结论按钮**，原位切换并同步更新「已改」/「带复核」徽章与顶部统计，编辑不失焦不跳动。<br>• **解析极速优化**：`dex_graph.py` 引入 `uint32` 字符串偏移二分查找、类优先 `method_ids` 过滤、按需激活特殊方法及 DEX 字符串区精确边界切片；Mach-O 改用 C 层 `strtab` 直扫；`wxapkg.py` 增加标签字节预筛与批量 `policy_scan`；`judge.py` 预索引 SDK 指纹匹配（实测 9 个真机大型 APK 共 1.92 GiB 耗时 `46.96s`，40 个小程序目录 115 个包 `24.44s`）。<br>• **深度调用阶段与小程序增强**：修复 PC 微信 `V1MMWX` 离线解密（`1023B` AES + 尾字节 PKCS#7），支持多分包/目录/`.zip` 合并、插件包识别与 6 类小程序行为风险检测；新增 Android 调用生命周期阶段与传感器/定位参数、鸿蒙 `$string:` 权限理由解析与模糊理由/未用权限核查，强化原生/小程序 × 隐私政策双向交叉佐证。<br>• **全量审计与安全加固**：修复 `<provider>` `readPermission`/`writePermission` 误报、iOS 内嵌框架掩盖主包门禁缺失、`Policy.evidence()` 目录遮蔽、7 平台 `pass_note` 文本错位与中阿数字/SDK 品牌同义词匹配；`fetch.py` 增加连接时公网 IP 绑定防 DNS 重绑定；Office 导出改为原子写入、超长文件名截断及 `\t`/`|` 公式注入防护；DSH Agent 工具 `beta_package_analysis_parse` 补齐 `harmony` 支持。 |
 | **v2.7.1** | **项目库按天分大类、多选与批量删除/移动**：`projects.py` 新增 `groupDate`（`YYYY-MM-DD` 严格校验）与 `folder`（最长 40 字）白名单字段，局部自动保存保留归类信息，`list_projects` 默认上限提至 `200`；新增 `POST /api/projects/batch-delete` 与 `POST /api/projects/batch-move`（先校验后原子写入，移动不篡改 `createdAt`/`updatedAt`）；项目库抽屉按日期倒序折叠分组、支持分组胶囊筛选、多选模式、按天/全局全选（含半选 `indeterminate`）、批量删除与内联「移动到…」（改日期、一键今天/原日期、预设/新建/清除分组标签），`Esc` 优先关闭移动面板。 |
 | **v2.7.0** | **Apple HIG 工作台重做、实时本地防丢失与 GitHub 自动更新**：按 Apple HIG 重做浅色/深色双主题（毛玻璃顶栏/抽屉、大圆角卡片、胶囊开关、分段控制器），新增实时字数/一键清空、KPI 卡片点击筛选、搜索清除、展开/收起全部、悬浮返回顶部与 `⌘K`/`⌘Enter`/`Esc` 快捷键；新增表单与选项实时本地草稿保存及刷新/重开自动恢复（`pc-workspace-draft-v1`）；新增 `privacy_compliance/updater.py` 与 `/api/check-update` 自动检测 GitHub 新版本（SemVer 2.0 对比、6 小时缓存、忽略此版本与手动检查，支持 `PRIVACY_DISABLE_UPDATE_CHECK=1` 禁用）。 |
@@ -401,7 +403,7 @@ python3 scripts/learn_from_reports.py --src "<你的报告目录>"
 ## 🔒 数据与隐私
 
 - 默认规则分析在本机完成，不内置遥测、广告或统计 SDK。
-- 项目保存在 `~/.privacy-compliance/projects/`，导出文件保存在 `~/.privacy-compliance/out/`。
+- 项目保存在 `~/.privacy-compliance/projects/`，自定义模板与自定义基座保存在 `~/.privacy-compliance/templates/`，导出文件保存在 `~/.privacy-compliance/out/`。
 - 项目保存政策正文、人工修改和图片，但不保存 API Key。
 - 只有启用 AI 并点击检测时，政策正文和第三方 SDK 清单才会发送到所选模型服务；图片不会发送给模型。
 - 第三方模型服务、GitHub 和用户主动提供的 SDK 清单网址按各自服务条款处理。

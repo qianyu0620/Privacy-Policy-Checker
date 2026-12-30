@@ -86,7 +86,7 @@ async function testIndexJs() {
     const P = "/api/dsh-privacy-compliance";
 
     // 1) Method guards: GET on POST-only routes returns 405
-    for (const p of ["/analyze", "/export", "/policy", "/upload", "/test-model", "/models", "/fetch-url", "/probe-links", "/projects/save", "/projects/delete", "/artifact/parse", "/artifact/ai"]) {
+    for (const p of ["/analyze", "/export", "/policy", "/upload", "/test-model", "/models", "/fetch-url", "/probe-links", "/projects/save", "/projects/delete", "/templates/save", "/templates/delete", "/templates/base-save", "/templates/base-delete", "/templates/upload-file", "/templates/reset-file", "/artifact/parse", "/artifact/ai"]) {
       const res = mockRes();
       await routes.get(P + p)(mockReq({ method: "GET", url: P + p }), res);
       assert.equal(res.getStatus(), 405, `expected 405 for GET ${p}, got ${res.getStatus()}`);
@@ -141,6 +141,16 @@ async function testIndexJs() {
       }), r);
       assert.equal(r.getStatus(), 200, r.getBodyText());
       assert.equal(r.getJson().ok, true);
+    }
+
+    // 4b) GET /templates returns ok + 7 builtins
+    {
+      const r = mockRes();
+      await routes.get(P + "/templates")(mockReq({ method: "GET", url: P + "/templates" }), r);
+      assert.equal(r.getStatus(), 200, r.getBodyText());
+      const obj = r.getJson();
+      assert.equal(obj.ok, true);
+      assert.equal(obj.builtins.length, 7);
     }
 
     // 5) POST /projects saves; GET /projects?id=missing returns 404

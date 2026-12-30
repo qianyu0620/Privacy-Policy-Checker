@@ -374,6 +374,19 @@ class Handler(BaseHTTPRequestHandler):
             if rec is None:
                 return self._error("项目不存在", 404)
             return self._json({"ok": True, "project": rec})
+        if path == "/api/templates":
+            qs = parse_qs(urlparse(self.path).query)
+            tid = (qs.get("id") or [""])[0].strip()
+            builtin = (qs.get("builtin") or [""])[0].strip()
+            if tid:
+                result = privacy_cli.cmd_template_get({"id": tid})
+                return self._json(result, 200 if result.get("ok", True) else 404)
+            if builtin:
+                result = privacy_cli.cmd_template_get({"builtin": builtin})
+                return self._json(result, 200 if result.get("ok", True) else 400)
+            return self._json(privacy_cli.cmd_templates({}))
+        if path == "/api/templates/download":
+            return self._serve_template_download()
         if path == "/api/download":
             return self._serve_download()
         if path.startswith("/static/"):
@@ -430,6 +443,28 @@ class Handler(BaseHTTPRequestHandler):
                 body["id"] = path[len("/api/projects/"):-len("/delete")] if path != "/api/projects/delete" else ""
             result = privacy_cli.cmd_project_delete(body)
             return self._json(result, 200 if result.get("ok", True) else 400)
+        if path == "/api/templates/save":
+            result = privacy_cli.cmd_template_save(self._read_json())
+            status = 200 if result.get("ok", True) else (404 if result.get("code") == "not-found" else 400)
+            return self._json(result, status)
+        if path == "/api/templates/delete":
+            result = privacy_cli.cmd_template_delete(self._read_json())
+            return self._json(result, 200 if result.get("ok", True) else 400)
+        if path == "/api/templates/base-save":
+            result = privacy_cli.cmd_template_base_save(self._read_json())
+            status = 200 if result.get("ok", True) else (404 if result.get("code") == "not-found" else 400)
+            return self._json(result, status)
+        if path == "/api/templates/base-delete":
+            result = privacy_cli.cmd_template_base_delete(self._read_json())
+            return self._json(result, 200 if result.get("ok", True) else 400)
+        if path == "/api/templates/upload-file":
+            result = privacy_cli.cmd_template_upload_file(self._read_json(limit=MAX_BODY))
+            status = 200 if result.get("ok", True) else (404 if result.get("code") == "not-found" else 400)
+            return self._json(result, status)
+        if path == "/api/templates/reset-file":
+            result = privacy_cli.cmd_template_reset_file(self._read_json())
+            status = 200 if result.get("ok", True) else (404 if result.get("code") == "not-found" else 400)
+            return self._json(result, status)
         try:
             length = self._parse_content_length()
         except ValueError:
@@ -778,6 +813,34 @@ class Handler(BaseHTTPRequestHandler):
         body, ctype = hit
         return self._send(200, body, ctype,
                           {"ETag": 'W/"%x-%x"' % (st.st_mtime_ns, st.st_size)})
+
+    def _serve_template_download(self):
+        from urllib.parse import quote
+        qs = parse_qs(urlparse(self.path).query)
+        tid = ((qs.get("id") or [""])[0]).strip()
+        platform = ((qs.get("platform") or [""])[0]).strip()
+        kind = (((qs.get("kind") or ["docx"])[0]).strip().lower())
+        result = privacy_cli.cmd_template_export({"id": tid, "platform": platform, "kind": kind})
+        if not result.get("ok"):
+            code = result.get("code")
+            st = 404 if code == "not-found" else (403 if code == "forbidden" else 400)
+            return self._json(result, st)
+        fn = result.get("fileName") or ("template." + kind)
+        disp = "attachment; filename*=UTF-8''" + quote(fn)
+        if result.get("kind") == "json":
+            body = json.dumps(result.get("data") or {}, ensure_ascii=False, indent=1).encode("utf-8")
+            return self._send(200, body, "application/json; charset=utf-8", {"Content-Disposition": disp})
+        real = result.get("path") or ""
+        if not real or not os.path.isfile(real):
+            return self._error("模板文件不存在", 404)
+        with open(real, "rb") as f:
+            body = f.read()
+        ctype = (
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            if kind == "docx"
+            else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+        return self._send(200, body, ctype, {"Content-Disposition": disp})
 
     def _serve_download(self):
         qs = parse_qs(urlparse(self.path).query)

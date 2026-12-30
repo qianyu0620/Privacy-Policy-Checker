@@ -53,11 +53,16 @@ _KNOWN_PLATFORMS = frozenset({
 
 
 def _items_key(platform: str) -> str:
-    """平台 id → 数据文件名后缀。
+    """平台 id → 数据文件名后缀（支持自定义基座 base_*）。
 
     只在这一个地方做归一，新增平台口径时改这里就够，
     不用去改 load_items / load_overlay 的调用方。
     """
+    if isinstance(platform, str) and platform.startswith("base_"):
+        from . import custom_templates as _ct_mod
+        b = _ct_mod.get_base(platform)
+        ref = str((b or {}).get("defaultRulePlatform") or "android")
+        return _items_key(ref)
     if not isinstance(platform, str) or platform not in _KNOWN_PLATFORMS:
         raise ValueError("不支持的平台口径：%r" % (platform,))
     if platform == "ios":
@@ -153,15 +158,36 @@ def _compile_check(chk: Check) -> Check:
     return chk
 
 
-def load_rules(platform: str) -> List[Rule]:
-    """加载 97 项规则。**结果按平台缓存**。
+def load_rules(platform: str, template_id: Optional[str] = None) -> List[Rule]:
+    """加载规则列表。**结果按平台（或自定义模板）+ 文件指纹缓存**。
 
     每项要构造 Rule + 若干 Check 对象，实测单次约 9ms；并发时每个请求都重做一遍，
     既是纯浪费也增加 GC 压力。返回的列表必须当作**只读**用（eval_rule 不改 rule，
     只改它产出的 Finding），需要改动请 deepcopy。
 
-    缓存按「平台 + 数据文件指纹」失效，所以改完 JSON 不用重启进程。
+    缓存按「平台/模板 + 数据文件指纹」失效，所以改完 JSON 不用重启进程。
     """
+    tid = str(template_id or "").strip()
+    if tid:
+        from . import custom_templates as _ct_mod
+        cache_key = (platform, tid)
+        stamp = _ct_mod.template_stamp(tid)
+        with _CACHE_LOCK:
+            cached = _RULES_CACHE.get(cache_key)
+            if cached is not None and _RULES_STAMP.get(cache_key) == stamp:
+                return cached
+        tpl = _ct_mod.get_template(tid)
+        if tpl is None:
+            raise ValueError("自定义模板不存在或已被删除：%s" % tid)
+        raw_items = [it for it in (tpl.get("items") or []) if isinstance(it, dict) and it.get("enabled", True) is not False]
+        if not raw_items:
+            raise ValueError("自定义模板「%s」没有启用的检测项" % (tpl.get("name") or tid))
+        rules = _build_rules_from_custom_items(raw_items)
+        with _CACHE_LOCK:
+            _RULES_CACHE[cache_key] = rules
+            _RULES_STAMP[cache_key] = stamp
+        return rules
+
     stamp = _data_stamp(platform)
     with _CACHE_LOCK:
         cached = _RULES_CACHE.get(platform)
@@ -205,6 +231,48 @@ def load_rules(platform: str) -> List[Rule]:
     with _CACHE_LOCK:
         _RULES_CACHE[platform] = rules
         _RULES_STAMP[platform] = stamp
+    return rules
+
+
+def _build_rules_from_custom_items(raw_items: List[Dict]) -> List[Rule]:
+    from .lenient_rules import alternatives
+    rules: List[Rule] = []
+    for it in raw_items:
+        checks = []
+        for c in it.get("checks") or []:
+            if not isinstance(c, dict):
+                continue
+            checks.append(_compile_check(Check(
+                type=c.get("type", "kw_any"),
+                keywords=c.get("keywords", []),
+                regex=c.get("regex", ""),
+                weight=c.get("weight", 1.0),
+                hint=c.get("hint", ""),
+            )))
+        r = Rule(
+            no=it["no"],
+            title=it["title"],
+            section=it.get("section") or "",
+            group=it.get("group") or "",
+            requirement=it.get("requirement") or "",
+            classification=it.get("classification") or "",
+            standard=it.get("standard") or "",
+            priority=it.get("priority") or PRIO_ISSUE,
+            category=it.get("category") or _default_category(it),
+            source=it.get("source") or SRC_POLICY,
+            checks=checks,
+            topic=list(it.get("topic") or []),
+            pass_note=it.get("pass_note") or "",
+            fail_note=it.get("fail_note") or "",
+            advice=it.get("advice") or "",
+            advice_pass=it.get("advice_pass") or "无",
+        )
+        r.mode = it.get("mode") or MODE_POLICY
+        r.required = True
+        r.capture = bool(it.get("capture", False))
+        r.lenient = _parse_lenient(it.get("lenient"))
+        r.equivalents = [_compile_check(Check(**c)) for c in alternatives(r.title)]
+        rules.append(r)
     return rules
 
 
@@ -434,10 +502,11 @@ def _default_advice(rule: Rule) -> str:
 # ---------------------------------------------------------------------------
 
 def analyze(policy: Policy, platform: str,
-            standard: str = STANDARD_DEFAULT) -> List[Finding]:
-    """跑全量 97 项。standard 决定用严格档还是宽松档判据。"""
+            standard: str = STANDARD_DEFAULT,
+            template_id: Optional[str] = None) -> List[Finding]:
+    """跑全量检测项。standard 决定用严格档还是宽松档判据；template_id 指定自定义模板。"""
     standard = normalize_standard(standard)
-    rules = load_rules(platform)
+    rules = load_rules(platform, template_id=template_id)
     return [eval_rule(r, policy, standard) for r in rules]
 
 
@@ -526,8 +595,7 @@ def apply_pair_rules(findings: List[Finding], service_type: str = SVC_AUTO,
     if rules:
         a = _pair_by_title(rules, PAIR_STD_TITLE)
         b = _pair_by_title(rules, PAIR_NONSTD_TITLE)
-        if a and b:
-            pairs = [(a, b)]
+        pairs = [(a, b)] if (a and b) else []
     elif "5.3.1.8" in by_no and "5.3.1.9" in by_no and len(by_no) > 100:
         pairs = [("5.3.1.8", "5.3.1.9")]
 

@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "updated": "2026-12-29",
+  "updated": "2026-12-30",
   "sdks": [
     {
       "id": "com.umeng",
@@ -907,6 +907,10 @@
       "confidence": 0.9,
       "frameworks": [
         "HMSAnalytics"
+      ],
+      "ohpmPackages": [
+        "@hw-agconnect/core",
+        "@hw-agconnect/ui-skeleton"
       ]
     },
     {
@@ -6258,7 +6262,14 @@
       ],
       "sdkType": "第三方SDK",
       "notes": "需核查加载的第三方 H5 页面及 JS 交互通道是否收集个人信息。",
-      "confidence": 0.9
+      "confidence": 0.9,
+      "bundles": [
+        "flutter_inappwebview_ios_privacy.bundle"
+      ],
+      "ohpmPackages": [
+        "flutter_inappwebview_ohos",
+        "@flutter_inappwebview_ohos/ets"
+      ]
     },
     {
       "id": "com.beizi.ad",
@@ -7320,6 +7331,397 @@
       "frameworks": [
         "GoogleMobileAds"
       ]
+    },
+    {
+      "id": "io.sentry",
+      "name": "Sentry 崩溃与性能监控 SDK",
+      "vendor": "Functional Software (Sentry)",
+      "category": "崩溃监控",
+      "platforms": [
+        "android",
+        "ios",
+        "harmony"
+      ],
+      "packages": [
+        "io.sentry"
+      ],
+      "classes": [
+        "io.sentry.Sentry"
+      ],
+      "assets": [],
+      "so": [
+        "libsentry.so",
+        "libsentry-android.so"
+      ],
+      "frameworks": [
+        "Sentry"
+      ],
+      "bundles": [
+        "Sentry.bundle"
+      ],
+      "iosClasses": [
+        "SentrySDK"
+      ],
+      "ohpmPackages": [
+        "@sentry/harmonyos",
+        "sentry_flutter"
+      ],
+      "collects": [
+        "崩溃与异常日志",
+        "设备型号与系统版本",
+        "操作面包屑轨迹",
+        "IP 地址（可选）"
+      ],
+      "permissions": [
+        "android.permission.INTERNET"
+      ],
+      "purposes": [
+        "崩溃监控",
+        "性能分析"
+      ],
+      "sdkType": "第三方SDK",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.onesignal",
+      "name": "OneSignal 消息推送 SDK",
+      "vendor": "OneSignal",
+      "category": "推送通知",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.onesignal"
+      ],
+      "classes": [
+        "com.onesignal.OneSignal"
+      ],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "OneSignal",
+        "OneSignalFramework",
+        "OneSignalCore"
+      ],
+      "bundles": [
+        "OneSignal_privacy.bundle"
+      ],
+      "iosClasses": [
+        "OneSignal"
+      ],
+      "collects": [
+        "推送令牌（Token）",
+        "设备信息与语言时区",
+        "通知交互行为"
+      ],
+      "permissions": [],
+      "purposes": [
+        "消息推送"
+      ],
+      "sdkType": "第三方SDK",
+      "confidence": 0.9
+    },
+    {
+      "id": "com.amplitude",
+      "name": "Amplitude 统计分析 SDK",
+      "vendor": "Amplitude",
+      "category": "统计分析",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.amplitude"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "Amplitude",
+        "AmplitudeSwift"
+      ],
+      "iosClasses": [
+        "Amplitude"
+      ],
+      "collects": [
+        "设备标识（IDFV/Android ID）",
+        "用户行为事件",
+        "网络与位置（粗略IP）"
+      ],
+      "permissions": [],
+      "purposes": [
+        "应用统计分析"
+      ],
+      "sdkType": "第三方SDK",
+      "confidence": 0.85
+    },
+    {
+      "id": "com.mixpanel",
+      "name": "Mixpanel 统计分析 SDK",
+      "vendor": "Mixpanel",
+      "category": "统计分析",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "com.mixpanel"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "Mixpanel"
+      ],
+      "iosClasses": [
+        "Mixpanel"
+      ],
+      "collects": [
+        "设备标识",
+        "页面与按钮点击事件",
+        "IP 地址与地理位置推断"
+      ],
+      "permissions": [],
+      "purposes": [
+        "应用统计分析"
+      ],
+      "sdkType": "第三方SDK",
+      "confidence": 0.85
+    },
+    {
+      "id": "com.twitter.periscope",
+      "name": "Periscope 直播推流框架",
+      "vendor": "X Corp. / Periscope",
+      "category": "音视频",
+      "platforms": [
+        "ios"
+      ],
+      "packages": [],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "PeriscopeSDK"
+      ],
+      "collects": [
+        "摄像头视频流",
+        "麦克风音频",
+        "直播互动记录"
+      ],
+      "permissions": [],
+      "purposes": [
+        "实时直播推流"
+      ],
+      "sdkType": "第三方SDK",
+      "confidence": 0.8
+    },
+    {
+      "id": "dev.flutter.device_info_plus",
+      "name": "Flutter device_info_plus 设备信息插件",
+      "vendor": "Flutter Community",
+      "category": "工具插件",
+      "platforms": [
+        "android",
+        "ios",
+        "harmony"
+      ],
+      "packages": [
+        "dev.fluttercommunity.plus.deviceinfo"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "device_info_plus"
+      ],
+      "bundles": [
+        "device_info_plus_device_info_plus.bundle",
+        "device_info_plus_privacy.bundle"
+      ],
+      "ohpmPackages": [
+        "device_info_plus",
+        "device_info_plus_ohos"
+      ],
+      "collects": [
+        "设备型号",
+        "系统版本",
+        "IDFV/Android ID/设备标识"
+      ],
+      "permissions": [],
+      "purposes": [
+        "设备信息读取"
+      ],
+      "sdkType": "跨端插件",
+      "confidence": 0.8
+    },
+    {
+      "id": "dev.flutter.connectivity_plus",
+      "name": "Flutter connectivity_plus 网络状态插件",
+      "vendor": "Flutter Community",
+      "category": "工具插件",
+      "platforms": [
+        "android",
+        "ios",
+        "harmony"
+      ],
+      "packages": [
+        "dev.fluttercommunity.plus.connectivity"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "connectivity_plus"
+      ],
+      "bundles": [
+        "connectivity_plus_connectivity_plus.bundle",
+        "connectivity_plus_privacy.bundle"
+      ],
+      "ohpmPackages": [
+        "connectivity_plus",
+        "connectivity_plus_ohos"
+      ],
+      "collects": [
+        "网络连接类型（WiFi/蜂窝）"
+      ],
+      "permissions": [],
+      "purposes": [
+        "网络状态检测"
+      ],
+      "sdkType": "跨端插件",
+      "confidence": 0.75
+    },
+    {
+      "id": "dev.flutter.battery_plus",
+      "name": "Flutter battery_plus 电量信息插件",
+      "vendor": "Flutter Community",
+      "category": "工具插件",
+      "platforms": [
+        "android",
+        "ios",
+        "harmony"
+      ],
+      "packages": [
+        "dev.fluttercommunity.plus.battery"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "battery_plus"
+      ],
+      "bundles": [
+        "battery_plus_battery_plus.bundle",
+        "battery_plus_privacy.bundle"
+      ],
+      "ohpmPackages": [
+        "battery_plus",
+        "battery_plus_ohos"
+      ],
+      "collects": [
+        "设备电量与充电状态"
+      ],
+      "permissions": [],
+      "purposes": [
+        "设备状态读取"
+      ],
+      "sdkType": "跨端插件",
+      "confidence": 0.75
+    },
+    {
+      "id": "io.flutter.image_picker",
+      "name": "Flutter image_picker 相册与相机插件",
+      "vendor": "Flutter Team",
+      "category": "媒体选择",
+      "platforms": [
+        "android",
+        "ios",
+        "harmony"
+      ],
+      "packages": [
+        "io.flutter.plugins.imagepicker"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "image_picker_ios"
+      ],
+      "bundles": [
+        "image_picker_ios_image_picker_ios.bundle",
+        "image_picker_ios_privacy.bundle"
+      ],
+      "ohpmPackages": [
+        "image_picker_ohos"
+      ],
+      "collects": [
+        "相册图片/视频",
+        "摄像头拍摄画面"
+      ],
+      "permissions": [],
+      "purposes": [
+        "选择图片或拍照"
+      ],
+      "sdkType": "跨端插件",
+      "confidence": 0.85
+    },
+    {
+      "id": "dev.steenbakker.mobile_scanner",
+      "name": "Flutter mobile_scanner 扫码插件",
+      "vendor": "Julian Steenbakker",
+      "category": "音视频",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "packages": [
+        "dev.steenbakker.mobile_scanner"
+      ],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "frameworks": [
+        "mobile_scanner"
+      ],
+      "bundles": [
+        "mobile_scanner_privacy.bundle"
+      ],
+      "collects": [
+        "摄像头画面（二维码/条码扫描）"
+      ],
+      "permissions": [],
+      "purposes": [
+        "扫码识别"
+      ],
+      "sdkType": "跨端插件",
+      "confidence": 0.85
+    },
+    {
+      "id": "com.pura.harmony_utils",
+      "name": "harmony-utils（鸿蒙通用工具库）",
+      "vendor": "开源社区",
+      "category": "基础工具",
+      "platforms": [
+        "harmony"
+      ],
+      "packages": [],
+      "classes": [],
+      "assets": [],
+      "so": [],
+      "ohpmPackages": [
+        "@pura/harmony-utils",
+        "@pura/picker_utils"
+      ],
+      "collects": [
+        "本身不采集个人信息（封装系统 API，需按实际调用核查）"
+      ],
+      "permissions": [],
+      "purposes": [
+        "ArkTS 开发工具封装"
+      ],
+      "sdkType": "开源库",
+      "confidence": 0.8
     }
   ]
 }

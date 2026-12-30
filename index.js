@@ -1426,6 +1426,120 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
     writeJson(res, 200, await betaState(cfg));
   });
 
+  const templatesRoute = guard(async (req, res) => {
+    if (!requireGetOrHead(req, res)) return;
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const id = (url.searchParams.get("id") ?? "").trim();
+    const builtin = (url.searchParams.get("builtin") ?? "").trim();
+    const cfg = runtimeConfig({});
+    if (id) {
+      const result = await runCli("template_get", { id }, cfg, { timeoutMs: 30000 });
+      writeJson(res, statusForResult(result, true), result);
+      return;
+    }
+    if (builtin) {
+      const result = await runCli("template_get", { builtin }, cfg, { timeoutMs: 30000 });
+      writeJson(res, statusForResult(result), result);
+      return;
+    }
+    const result = await runCli("templates", {}, cfg, { timeoutMs: 30000 });
+    writeJson(res, statusForResult(result), result);
+  });
+
+  const templateSave = guard(async (req, res) => {
+    if (!requirePost(req, res)) return;
+    const body = sanitizeHttpPayload(await readBody(req));
+    const cfg = runtimeConfig({});
+    const result = await runCli("template_save", body, cfg, { timeoutMs: 60000 });
+    writeJson(res, result?.code === "not-found" ? 404 : statusForResult(result), result);
+  });
+
+  const templateDelete = guard(async (req, res) => {
+    if (!requirePost(req, res)) return;
+    const body = sanitizeHttpPayload(await readBody(req));
+    const cfg = runtimeConfig({});
+    const result = await runCli("template_delete", body, cfg, { timeoutMs: 30000 });
+    writeJson(res, statusForResult(result), result);
+  });
+
+  const templateBaseSave = guard(async (req, res) => {
+    if (!requirePost(req, res)) return;
+    const body = sanitizeHttpPayload(await readBody(req));
+    const cfg = runtimeConfig({});
+    const result = await runCli("template_base_save", body, cfg, { timeoutMs: 30000 });
+    writeJson(res, result?.code === "not-found" ? 404 : statusForResult(result), result);
+  });
+
+  const templateBaseDelete = guard(async (req, res) => {
+    if (!requirePost(req, res)) return;
+    const body = sanitizeHttpPayload(await readBody(req));
+    const cfg = runtimeConfig({});
+    const result = await runCli("template_base_delete", body, cfg, { timeoutMs: 30000 });
+    writeJson(res, statusForResult(result), result);
+  });
+
+  const templateUploadFile = guard(async (req, res) => {
+    if (!requirePost(req, res)) return;
+    const body = sanitizeHttpPayload(await readBody(req));
+    const cfg = runtimeConfig({});
+    const result = await runCli("template_upload_file", body, cfg, { timeoutMs: 120000 });
+    writeJson(res, result?.code === "not-found" ? 404 : statusForResult(result), result);
+  });
+
+  const templateResetFile = guard(async (req, res) => {
+    if (!requirePost(req, res)) return;
+    const body = sanitizeHttpPayload(await readBody(req));
+    const cfg = runtimeConfig({});
+    const result = await runCli("template_reset_file", body, cfg, { timeoutMs: 30000 });
+    writeJson(res, result?.code === "not-found" ? 404 : statusForResult(result), result);
+  });
+
+  const templateDownload = guard(async (req, res) => {
+    if (!requireGetOrHead(req, res)) return;
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const id = (url.searchParams.get("id") ?? "").trim();
+    const platform = (url.searchParams.get("platform") ?? "").trim();
+    const kind = (url.searchParams.get("kind") ?? "docx").trim().toLowerCase();
+    const cfg = runtimeConfig({});
+    const result = await runCli("template_export", { id, platform, kind }, cfg, { timeoutMs: 30000 });
+    if (!result || result.ok === false) {
+      const code = result?.code === "not-found" ? 404 : (result?.code === "forbidden" ? 403 : 400);
+      writeJson(res, code, result || { ok: false, error: "导出模板失败" });
+      return;
+    }
+    const fn = result.fileName || `template.${kind}`;
+    if (result.kind === "json") {
+      const buf = Buffer.from(JSON.stringify(result.data || {}, null, 1), "utf8");
+      res.writeHead(200, {
+        "content-type": "application/json; charset=utf-8",
+        "content-length": String(buf.length),
+        "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(fn)}`,
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      });
+      if (req.method === "HEAD") { res.end(); return; }
+      res.end(buf);
+      return;
+    }
+    const p = result.path || "";
+    if (!p || !existsSync(p)) {
+      writeJson(res, 404, { ok: false, error: "模板文件不存在" });
+      return;
+    }
+    const buf = readFileSync(p);
+    res.writeHead(200, {
+      "content-type": kind === "docx"
+        ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "content-length": String(buf.length),
+      "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(fn)}`,
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+    });
+    if (req.method === "HEAD") { res.end(); return; }
+    res.end(buf);
+  });
+
   const checkUpdate = guard(async (req, res) => {
     if (!requireGetOrHead(req, res)) return;
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -1473,6 +1587,14 @@ function makeRoutes(ctx, logger, pluginConfig = {}) {
     { kind: "exact", path: `${API_PREFIX}/projects/delete`, handler: projectDelete },
     { kind: "exact", path: `${API_PREFIX}/projects/batch-delete`, handler: projectBatchDelete },
     { kind: "exact", path: `${API_PREFIX}/projects/batch-move`, handler: projectBatchMove },
+    { kind: "exact", path: `${API_PREFIX}/templates`, handler: templatesRoute },
+    { kind: "exact", path: `${API_PREFIX}/templates/download`, handler: templateDownload },
+    { kind: "exact", path: `${API_PREFIX}/templates/save`, handler: templateSave },
+    { kind: "exact", path: `${API_PREFIX}/templates/delete`, handler: templateDelete },
+    { kind: "exact", path: `${API_PREFIX}/templates/base-save`, handler: templateBaseSave },
+    { kind: "exact", path: `${API_PREFIX}/templates/base-delete`, handler: templateBaseDelete },
+    { kind: "exact", path: `${API_PREFIX}/templates/upload-file`, handler: templateUploadFile },
+    { kind: "exact", path: `${API_PREFIX}/templates/reset-file`, handler: templateResetFile },
     { kind: "exact", path: `${API_PREFIX}/ui`, handler: uiIndex },
     { kind: "exact", path: `${API_PREFIX}/ui/`, handler: uiIndex },
     { kind: "exact", path: `${API_PREFIX}/ui/app.js`, handler: uiApp },

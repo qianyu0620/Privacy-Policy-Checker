@@ -401,5 +401,56 @@ check("概览展示微信小程序调用行为风险并标红高危项", () => {
   assert.ok(sum.findAll("bad").some((n) => n.textContent.includes("调用行为风险")), "高危行为风险应标红");
 });
 
+check("概览展示鸿蒙 HAP / .app 模块数、探测 Scheme、权限数与合规门禁", () => {
+  reset();
+  paintBetaResult(mkRes({
+    format: "hap",
+    platform: "harmony",
+    bundleId: "com.demo.hm",
+    manifest: {},
+    appName: "示例鸿蒙应用",
+    moduleCount: 3,
+    permissions: ["ohos.permission.INTERNET", "ohos.permission.LOCATION"],
+    querySchemes: ["weixin", "alipays"],
+    sdkComplianceGates: [
+      { sdkId: "amap", sdkName: "高德定位鸿蒙 SDK", status: "missing", suggested: "倾向不符合" },
+    ],
+  }));
+  const sum = nodes.betaSummary;
+  const t = sum.allText();
+  assert.ok(t.includes("应用 示例鸿蒙应用"), "缺鸿蒙应用名：" + t);
+  assert.ok(t.includes("模块 3 个"), "缺模块数：" + t);
+  assert.ok(t.includes("探测 Scheme 2 个"), "缺探测 Scheme：" + t);
+  assert.ok(t.includes("权限 2 项"), "缺顶层权限数：" + t);
+  assert.ok(t.includes("未见前置 1 项（高德定位鸿蒙 SDK）"), "缺鸿蒙门禁：" + t);
+  assert.ok(sum.findAll("bad").some((n) => n.textContent.includes("SDK 合规门禁")), "鸿蒙门禁缺失应标红");
+
+  reset();
+  paintBetaResult(mkRes({
+    format: "hap",
+    platform: "harmony",
+    manifest: {},
+    appName: "$string:app_name",
+  }));
+  assert.ok(!nodes.betaSummary.allText().includes("$string:app_name"), "不应直接暴露 $string: 资源引用");
+});
+
+check("概览展示 iOS IPA 应用名、探测 Scheme 与后台模式", () => {
+  reset();
+  paintBetaResult(mkRes({
+    format: "ipa",
+    platform: "ios",
+    bundleId: "com.demo.ios",
+    manifest: {},
+    appName: "示例苹果应用",
+    querySchemes: ["weixin"],
+    backgroundModes: ["location", "audio"],
+  }));
+  const t = nodes.betaSummary.allText();
+  assert.ok(t.includes("应用 示例苹果应用"), "缺 iOS 应用名：" + t);
+  assert.ok(t.includes("探测 Scheme 1 个"), "缺探测 Scheme：" + t);
+  assert.ok(t.includes("后台模式 location/audio"), "缺后台模式：" + t);
+});
+
 console.log("\n" + pass + " passed, " + fail + " failed");
 process.exit(fail ? 1 : 0);

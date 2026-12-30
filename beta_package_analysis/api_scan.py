@@ -282,6 +282,15 @@ IOS_MARKERS: List[tuple] = [
     ("TXCommonHandler", "阿里云号码认证 iOS 一键登录", "手机号与运营商信息", ["5.7.3.1", "5.1.3.1"], "需实测"),
     ("JVERIFICATIONService", "极光认证 iOS 一键登录", "手机号与运营商信息", ["5.7.3.1", "5.1.3.1"], "需实测"),
     ("WBFaceVerifyCustomerService", "腾讯云慧眼 iOS 人脸核身", "人脸生物特征与活体视频", ["5.7.8.1", "5.2.2.1"], "需实测"),
+    # --- v2.9 真实 IPA 语料补强 ---
+    ("NEPacketTunnelProvider", "VPN 网络隧道扩展", "全局网络流量接管与代理", ["5.8.6.1", "5.1.3.1"], "需实测"),
+    ("NETunnelProviderManager", "配置系统 VPN/隧道", "全局网络流量接管", ["5.8.6.1", "5.1.3.1"], "需实测"),
+    ("requestAlwaysAuthorization", "申请前后台始终定位授权", "后台持续位置信息", ["5.7.7.1", "5.3.3.2"], "需实测"),
+    ("allowsBackgroundLocationUpdates", "启用后台持续定位更新", "后台持续位置轨迹", ["5.7.7.1", "5.3.3.2"], "需实测"),
+    ("ASAuthorizationAppleIDProvider", "Sign in with Apple 登录", "Apple 账号标识/邮箱", ["5.1.3.1", "5.1.3.3"], "需实测"),
+    ("UNUserNotificationCenter", "注册/管理推送通知", "通知授权与推送令牌", ["5.2.4.3"], "需实测"),
+    ("WKWebView", "内嵌 WKWebView 网页", "内嵌 H5 与 Cookie/JS 交互", ["5.5.1.3", "5.8.6.1"], "需实测"),
+    ("NWPathMonitor", "监听网络路径变化", "网络状态与连接类型", ["5.7.3.1"], "需实测"),
 ]
 
 # 只扫这些扩展名的条目：Mach-O 主二进制没有扩展名，所以要靠「不在已知

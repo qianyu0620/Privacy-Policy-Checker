@@ -34,7 +34,7 @@ _ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,40}$")
 _STORE_LOCK = threading.RLock()
 
 # 项目里允许持久化的字段（白名单，防止将来误把 apiKey 之类写进去）
-FIELDS = ("id", "name", "platform", "standard", "productName", "info",
+FIELDS = ("id", "name", "platform", "templateId", "standard", "productName", "info",
           "serviceType", "sdkUrl", "sdkText", "betaWxid",
           "policyText", "policyName", "policySummary", "policyHyperlinks", "overrides",
           "exported", "stats", "createdAt", "updatedAt", "aiUsed",
@@ -179,14 +179,19 @@ def patch(pid: str, changes: Dict) -> Dict:
             and rec.get("platform")
             and _catalog_group(new_plat) != _catalog_group(rec.get("platform"))
         )
+        new_tpl = changes.get("templateId")
+        tpl_changed = bool(
+            "templateId" in changes
+            and str(new_tpl or "").strip() != str(rec.get("templateId") or "").strip()
+        )
         replace_overrides = bool(changes.get("replaceOverrides"))
-        if plat_changed and "overrides" not in changes:
+        if (plat_changed or tpl_changed) and "overrides" not in changes:
             rec["overrides"] = {}
         for k, v in changes.items():
             if k not in FIELDS or k in ("id", "createdAt"):
                 continue
             if k == "overrides" and isinstance(v, dict):
-                if plat_changed or len(v) == 0 or replace_overrides:
+                if plat_changed or tpl_changed or len(v) == 0 or replace_overrides:
                     rec[k] = {ok: ov for ok, ov in v.items() if ov is not None}
                 else:
                     merged = dict(rec.get("overrides") or {})
@@ -342,6 +347,7 @@ def list_projects(limit: int = 200) -> List[Dict]:
             "id": rec.get("id") if isinstance(rec.get("id"), str) else "",
             "name": _opt_str_field(rec.get("name")),
             "platform": _opt_str_field(rec.get("platform")),
+            "templateId": _opt_str_field(rec.get("templateId")),
             "standard": _opt_str_field(rec.get("standard")) or "strict",
             "productName": _opt_str_field(rec.get("productName")),
             "policyName": _opt_str_field(rec.get("policyName")),

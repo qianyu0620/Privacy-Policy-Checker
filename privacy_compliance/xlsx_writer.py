@@ -16,7 +16,7 @@ from openpyxl.styles import Alignment, Font
 from openpyxl.utils import get_column_letter
 
 from .model import NONCONFORM, PRIO_ISSUE, PRIO_SUGGEST
-from .docx_writer import TEMPLATE_XLSX, _xml_safe, get_profile, template_paths
+from .docx_writer import TEMPLATE_XLSX, _apply_profile_overrides, _xml_safe, get_profile, template_paths
 
 HEADERS = ["序号", "检测对象", "应用类型", "问题类型", "检测项", "检测要求",
            "检测标准规范", "检测结果", "整改优先级", "问题描述", "整改建议"]
@@ -26,35 +26,63 @@ HEADERS = ["序号", "检测对象", "应用类型", "问题类型", "检测项"
 # 「整改优先级」的值会落进「系统」列，「问题描述」落进「版本」列。
 HEADER_VALUE_KEYS = {
     "序号": "_index",
+    "编号": "_no",
+    "检测编号": "_no",
     "检测对象": "_product",
     "应用类型": "_app_type",
     "问题类型": "_problem_type",
+    "分类": "_classification",
     "检测项": "_item",
+    "检测项名称": "_title",
+    "检测内容": "_title",
+    "标题": "_title",
     "检测要求": "_requirement",
+    "要求": "_requirement",
     "检测标准规范": "_standard",
+    "标准规范": "_standard",
+    "法规依据": "_standard",
     "检测结果": "_result",
+    "结论": "_result",
     "系统": "_system",
     "版本": "_version",
     "整改优先级": "_priority",
+    "优先级": "_priority",
     "问题描述": "_process",
+    "测试过程": "_process",
+    "检测过程": "_process",
     "整改建议": "_advice",
+    "建议": "_advice",
 }
 
 # 按表头名映射列宽，兼容 11 列号类模板与 13 列 APP 类模板
 HEADER_COL_WIDTHS = {
     "序号": 12.3,
+    "编号": 12.3,
+    "检测编号": 12.3,
     "检测对象": 17.6,
     "应用类型": 14.3,
     "问题类型": 18.6,
+    "分类": 16.0,
     "检测项": 27.4,
+    "检测项名称": 27.4,
+    "检测内容": 27.4,
+    "标题": 27.4,
     "检测要求": 45.2,
+    "要求": 45.2,
     "检测标准规范": 43.0,
+    "标准规范": 43.0,
+    "法规依据": 43.0,
     "检测结果": 17.0,
+    "结论": 14.0,
     "系统": 13.0,
     "版本": 13.0,
     "整改优先级": 20.6,
+    "优先级": 14.0,
     "问题描述": 64.1,
+    "测试过程": 64.1,
+    "检测过程": 64.1,
     "整改建议": 65.2,
+    "建议": 65.2,
 }
 
 
@@ -65,9 +93,10 @@ def _guard_formula_cell(cell, val):
 
 
 class XlsxBuilder:
-    def __init__(self, platform: str = "weixin", template: str = None):
+    def __init__(self, platform: str = "weixin", template: str = None, *,
+                 profile_overrides: Dict = None):
         self.platform = platform
-        self.profile = get_profile(platform)
+        self.profile = _apply_profile_overrides(get_profile(platform), profile_overrides)
         # 平台专属汇总表模板优先（公众号/生活号 vs APP/小程序 表头不同）
         self.template = template or template_paths(platform)[1]
         if not os.path.exists(self.template):
@@ -111,10 +140,17 @@ class XlsxBuilder:
                     continue
                 rule = rules_by_no[f.no]
                 rows.append((rule, f))
-            # 排序：按编号自然序
-            rows.sort(key=lambda x: [int(p) for p in x[0].no.split(".") if x[0].no and p.isdigit()])
+            # 排序：按编号自然序（兼容字母数字自定义编号）
+            rows.sort(key=lambda x: [
+                (0, int(seg)) if seg.isdigit() else (1, seg)
+                for seg in (x[0].no or "").split(".")
+            ])
 
             headers = self._read_headers(ws)
+            if not headers:
+                headers = [(i + 1, h) for i, h in enumerate(HEADERS)]
+                for c, h in headers:
+                    ws.cell(row=2, column=c, value=h)
             # 模板里没见过的表头不写（宁可留空，也不要写错列）。
             width = max([c for c, _ in headers], default=len(HEADERS))
 
@@ -143,13 +179,16 @@ class XlsxBuilder:
                 item = "%s%s" % (rule.no, rule.title)
                 values = {
                     "_index": i + 1,
+                    "_no": rule.no,
                     # B 列「检测对象」写用户填的检测对象名称；C 列「应用类型」由平台档案决定。
                     # 参考产出里 B 列写的是用户填的检测对象名称，不是应用类型，
                     # 所以这里不能用 app_name。
                     "_product": product_name,
                     "_app_type": p["app_type"],
                     "_problem_type": problem_type,
+                    "_classification": rule.classification,
                     "_item": item,
+                    "_title": rule.title,
                     "_requirement": rule.requirement,
                     "_standard": rule.standard,
                     "_result": NONCONFORM,

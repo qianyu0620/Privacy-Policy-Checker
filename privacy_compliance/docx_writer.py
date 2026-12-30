@@ -67,10 +67,17 @@ PLATFORM_TEMPLATES = {
 
 
 def template_paths(platform: str):
-    """返回 (docx 模板, xlsx 模板) 的绝对路径，显式设置的环境变量优先。"""
+    """返回 (docx 模板, xlsx 模板) 的绝对路径，显式设置的环境变量优先。支持自定义基座 base_*。"""
     env_docx = os.environ.get("PRIVACY_TEMPLATE_DOCX", "").strip()
     env_xlsx = os.environ.get("PRIVACY_TEMPLATE_XLSX", "").strip()
     names = PLATFORM_TEMPLATES.get(platform)
+    if not names and isinstance(platform, str) and platform.startswith("base_"):
+        from . import custom_templates as _ct_mod
+        b = _ct_mod.get_base(platform)
+        if b and b.get("layoutStyle") == "sns":
+            names = ("tpl_weixin_service.docx", "tpl_summary_sns.xlsx")
+        else:
+            names = ("tpl_app.docx", "tpl_summary_app.xlsx")
     docx_p = env_docx or TEMPLATE_DOCX
     xlsx_p = env_xlsx or TEMPLATE_XLSX
     if names:
@@ -355,8 +362,32 @@ PLATFORM_PROFILES = {
 
 
 def get_profile(platform: str) -> Dict:
-    # "app" 之外还有一批历史平台名可能从旧项目存档里读出来，
-    # 给个明确报错比 KeyError 好定位。
+    # 支持自定义基座 base_*；其余未知平台给明确报错。
+    if isinstance(platform, str) and platform.startswith("base_"):
+        from . import custom_templates as _ct_mod
+        b = _ct_mod.get_base(platform)
+        if b is not None:
+            pword = str(b.get("platformWord") or b.get("name") or "应用")
+            rows_raw = b.get("infoRows") or []
+            info_rows = [(str(r[0]), str(r[1])) for r in rows_raw if isinstance(r, (list, tuple)) and len(r) >= 2]
+            if not info_rows:
+                info_rows = [("软件名称", "name"), ("类型", "type"), ("包名", "package_name"),
+                             ("软件大小", "app_size"), ("软件版本", "version"), ("签名信息", "signature")]
+            return {
+                "platform_word": pword,
+                "app_type": str(b.get("appType") or b.get("name") or pword),
+                "overview_suffix": str(b.get("overviewSuffix") or pword),
+                "cover_placeholders": ("XXX APP", "XXX 应用", "XXX 服务号", "XXX 公众号", "XXX 小程序", "XXX 鸿蒙元服务"),
+                "info_heading": str(b.get("infoHeading") or ("2.1 %s基本信息" % pword)),
+                "info_rows": info_rows,
+                "text_subs": (),
+                "report_title": "{name}个人信息合规报告",
+                "overview_product": "{name}",
+                "xlsx_problem_type_suffix": "",
+                "policies_extra": list(b.get("policiesExtra") or []),
+                "policies_drop": list(b.get("policiesDrop") or []),
+            }
+        return PLATFORM_PROFILES["android"]
     try:
         return PLATFORM_PROFILES[platform]
     except KeyError:
@@ -562,10 +593,38 @@ def _make_overview_item_para(guide_el, doc, text_main, text_suffix):
 # 主流程
 # ---------------------------------------------------------------------------
 
+_ITEM_NO_RE = re.compile(r"^\s*(\d+(?:\.\d+)+)(\s*)")
+_PLACEHOLDER_RE = re.compile(r"\{\{([A-Za-z\u4e00-\u9fff_]+)\}\}")
+
+
+def _apply_profile_overrides(profile: Dict, overrides: Optional[Dict]) -> Dict:
+    out = dict(profile)
+    if not isinstance(overrides, dict):
+        return out
+    mapping = (
+        ("appType", "app_type"),
+        ("platformWord", "platform_word"),
+        ("overviewSuffix", "overview_suffix"),
+        ("infoHeading", "info_heading"),
+    )
+    for src_k, dst_k in mapping:
+        v = str(overrides.get(src_k) or "").strip()
+        if v:
+            out[dst_k] = v
+    if str(overrides.get("platformWord") or "").strip():
+        out["text_subs"] = ()
+    return out
+
+
 class ReportBuilder:
-    def __init__(self, platform: str = "weixin", template: Optional[str] = None):
+    def __init__(self, platform: str = "weixin", template: Optional[str] = None, *,
+                 profile_overrides: Optional[Dict] = None,
+                 is_custom_template: bool = False,
+                 is_custom_docx: bool = False):
         self.platform = platform
-        self.profile = get_profile(platform)
+        self.profile = _apply_profile_overrides(get_profile(platform), profile_overrides)
+        self.is_custom_template = bool(is_custom_template)
+        self.is_custom_docx = bool(is_custom_docx)
         # 平台专属模板优先；显式传 template 时以参数为准
         self.template = template or template_paths(platform)[0]
         if not os.path.exists(self.template):
@@ -573,7 +632,8 @@ class ReportBuilder:
 
     def build(self, out_path: str, findings, rules_by_no: Dict, info: Optional[Dict] = None,
               product_name: str = "", artifact: Optional[Dict] = None) -> str:
-        """findings: List[Finding]（97 项）；rules_by_no: 编号→Rule；info: 2.1 表内容；artifact: 可选包解析静态证据附录。"""
+        """findings: List[Finding]；rules_by_no: 编号→Rule；info: 2.1 表内容；artifact: 可选包解析静态证据附录。"""
+        import datetime
         import tempfile
         info = dict(info) if isinstance(info, dict) else {}
         if not str(info.get("raw_id") or "").strip():
@@ -606,6 +666,33 @@ class ReportBuilder:
             self._build_policies(doc, p)
             self._build_summary_table(doc, findings, rules_by_no)
             self._build_details(doc, findings, rules_by_no)
+            if self.is_custom_docx or self.is_custom_template:
+                offenders = [f for f in findings if f.conclusion == NONCONFORM]
+                n_issue = sum(1 for f in offenders if rules_by_no[f.no].priority == PRIO_ISSUE)
+                n_suggest = sum(1 for f in offenders if rules_by_no[f.no].priority == PRIO_SUGGEST)
+                n_conf = sum(1 for f in findings if f.conclusion == CONFORM)
+                n_pend = sum(1 for f in findings if f.conclusion == PENDING)
+                today_s = datetime.date.today().strftime("%Y-%m-%d")
+                self._apply_placeholders(doc, {
+                    "productName": name,
+                    "检测对象": name,
+                    "appType": str(p.get("app_type") or ""),
+                    "应用类型": str(p.get("app_type") or ""),
+                    "date": today_s,
+                    "检测日期": today_s,
+                    "total": str(len(findings)),
+                    "检测项总数": str(len(findings)),
+                    "nonconform": str(len(offenders)),
+                    "不符合数": str(len(offenders)),
+                    "issueCount": str(n_issue),
+                    "问题项数": str(n_issue),
+                    "suggestCount": str(n_suggest),
+                    "建议项数": str(n_suggest),
+                    "conform": str(n_conf),
+                    "符合数": str(n_conf),
+                    "pending": str(n_pend),
+                    "待核实数": str(n_pend),
+                })
             if isinstance(artifact, dict) and artifact:
                 self._build_package_appendix(doc, artifact, findings, rules_by_no)
 
@@ -619,6 +706,29 @@ class ReportBuilder:
                 except OSError:
                     pass
         return out_path
+
+    def _apply_placeholders(self, doc, ctx: Dict[str, str]) -> None:
+        if not ctx:
+            return
+        def _repl_match(m):
+            key = m.group(1)
+            return ctx[key] if key in ctx else m.group(0)
+        def _visit_p(p_el):
+            par = Paragraph(p_el, doc)
+            txt = par.text
+            if "{{" not in txt:
+                return
+            new_txt = _PLACEHOLDER_RE.sub(_repl_match, txt)
+            if new_txt != txt:
+                _set_runs_text(p_el, doc, new_txt)
+        for el in _body_children(doc):
+            if _is_p(el):
+                _visit_p(el)
+            elif _is_tbl(el):
+                for tr in el.findall(qn("w:tr")):
+                    for tc in tr.findall(qn("w:tc")):
+                        for pel in tc.findall(qn("w:p")):
+                            _visit_p(pel)
 
     def _build_package_appendix(self, doc, artifact: Dict, findings, rules_by_no: Dict):
         """追加《附录：代码侧静态证据核查清单》（仅在用户显式勾选时生成，不影响正文结论）。"""
@@ -844,7 +954,8 @@ class ReportBuilder:
         for el in _body_children(doc)[:40]:
             if _is_p(el):
                 par = Paragraph(el, doc)
-                if par.text.strip() in placeholders:
+                txt = par.text.strip()
+                if txt in placeholders or ((self.is_custom_template or self.is_custom_docx) and re.fullmatch(r"XXX\s*\S{0,12}", txt)):
                     _set_runs_text(el, doc, name)
                     break
 
@@ -855,6 +966,8 @@ class ReportBuilder:
         # 1) 计数段 '本次对XXX公众号进行个人信息合规检测，共发现0个…'
         cnt_idx = _find_para(doc, lambda par: "共发现" in par.text and "问题如下" in par.text)
         if cnt_idx < 0:
+            if self.is_custom_docx:
+                return
             raise RuntimeError("模板里找不到概述计数段")
         offenders = [f for f in findings if f.conclusion == NONCONFORM]
         n_issue = sum(1 for f in offenders if rules_by_no[f.no].priority == PRIO_ISSUE)
@@ -877,6 +990,8 @@ class ReportBuilder:
                     if t.startswith(g):
                         guide_els[cat] = el
         if len(guide_els) != 3:
+            if self.is_custom_docx:
+                return
             raise RuntimeError("模板里概述引导段不完整，找到 %d 个" % len(guide_els))
 
         # 条目格式以「隐私政策文本问题：」引导段为样板（正文样式 + 符号列表），
@@ -885,6 +1000,8 @@ class ReportBuilder:
 
         end_idx = _find_chapter(doc, "info")
         if end_idx < 0:
+            if self.is_custom_docx:
+                return
             raise RuntimeError("模板里找不到「检测信息」章节标题")
         end_el = kids[end_idx]
 
@@ -931,6 +1048,8 @@ class ReportBuilder:
     def _build_info_table(self, doc, info, p):
         idx = _find_para(doc, lambda par: par.text.strip().startswith("2.1"))
         if idx < 0:
+            if self.is_custom_docx:
+                return
             raise RuntimeError("模板里找不到 2.1 标题")
         # 标题文字按平台改
         _set_runs_text(_body_children(doc)[idx], doc, p["info_heading"])
@@ -942,6 +1061,8 @@ class ReportBuilder:
                 tbl_el = kids[i]
                 break
         if tbl_el is None:
+            if self.is_custom_docx:
+                return
             raise RuntimeError("2.1 标题后找不到表格")
         tbl = Table(tbl_el, doc)
 
@@ -1014,7 +1135,7 @@ class ReportBuilder:
                     _set_runs_text(el, doc, t)
                     break
         # 同步 3.1 评估范围汇总表中的「评估层面」「评估项」与合计行
-        if rules_by_no and len(rules_by_no) >= 90:
+        if rules_by_no and (len(rules_by_no) >= 90 or self.is_custom_template or self.is_custom_docx):
             sec_counts = {}
             sec_groups = {}
             for no in rules_by_no:
@@ -1024,7 +1145,7 @@ class ReportBuilder:
                     sec_counts[sec_no] = sec_counts.get(sec_no, 0) + 1
                     if len(parts) >= 3:
                         sec_groups.setdefault(sec_no, set()).add(".".join(parts[:3]))
-            if len(sec_counts) == 8:
+            if len(sec_counts) == 8 or (sec_counts and (self.is_custom_template or self.is_custom_docx)):
                 for i in range(idx + 1, len(kids)):
                     el = kids[i]
                     if _is_p(el) and Paragraph(el, doc).text.strip().startswith("3.2"):
@@ -1040,9 +1161,9 @@ class ReportBuilder:
                         tot_i = 0
                         for row in tbl.rows[1:9]:
                             sno = row.cells[0].text.strip()
-                            if sno in sec_counts:
+                            if sno in sec_counts or self.is_custom_template or self.is_custom_docx:
                                 ng = len(sec_groups.get(sno, set()))
-                                ni = sec_counts[sno]
+                                ni = sec_counts.get(sno, 0)
                                 _set_cell_text(row.cells[2], str(ng))
                                 _set_cell_text(row.cells[3], str(ni))
                                 tot_g += ng
@@ -1110,6 +1231,8 @@ class ReportBuilder:
     def _build_summary_table(self, doc, findings, rules_by_no):
         idx = _find_chapter(doc, "summary")
         if idx < 0:
+            if self.is_custom_docx:
+                return
             raise RuntimeError("模板里找不到「检测结果汇总」标题")
         kids = _body_children(doc)
         tbl_el = None
@@ -1118,6 +1241,8 @@ class ReportBuilder:
                 tbl_el = kids[i]
                 break
         if tbl_el is None:
+            if self.is_custom_docx:
+                return
             raise RuntimeError("「检测结果汇总」后找不到表格")
         tbl = Table(tbl_el, doc)
 
@@ -1162,82 +1287,184 @@ class ReportBuilder:
     def _build_details(self, doc, findings, rules_by_no):
         start = _find_chapter(doc, "details")
         if start < 0:
-            raise RuntimeError("模板里找不到「检测详情」章节标题")
+            if not (self.is_custom_docx or self.is_custom_template):
+                raise RuntimeError("模板里找不到「检测详情」章节标题")
+            h = doc.add_heading(_xml_safe("检测详情"), level=1)
+            start = _body_children(doc).index(h._p)
         kids = _body_children(doc)
 
+        # 找到「检测详情」区域终点（后续 Heading 1/2 或 w:sectPr）
+        end_idx = len(kids)
+        for i in range(start + 1, len(kids)):
+            el = kids[i]
+            if el.tag == qn("w:sectPr"):
+                end_idx = i
+                break
+            if _is_p(el) and _style_name(el, doc) in ("Heading 1", "Heading 2", "标题 1", "标题 2"):
+                end_idx = i
+                break
+
         # 5.8.5 这类组级标题（Heading 3/4）也带平台词，按 profile 统一措辞。
-        for el in kids[start:]:
+        for el in kids[start:end_idx]:
             if not _is_p(el):
                 continue
             st = _style_name(el, doc)
-            if st in ("Heading 3", "Heading 4"):
+            if st in ("Heading 3", "Heading 4", "标题 3", "标题 4"):
                 t = Paragraph(el, doc).text
                 t2 = _sub_platform(self.profile, t)
                 if t2 != t:
                     _set_runs_text(el, doc, t2)
 
-        # 收集 (p_el, tbl_el) 对
+        # 收集 (tpl_no, p_el, tbl_el) 对及样式原型
         items = []
-        i = start
-        while i < len(kids):
+        proto_h3 = None
+        proto_h4 = None
+        proto_h5 = None
+        proto_tbl = None
+        i = start + 1
+        while i < end_idx:
             el = kids[i]
-            if _is_p(el) and _style_name(el, doc) == "Heading 5":
-                # 找随后的表
-                j = i + 1
-                tbl_el = None
-                while j < len(kids):
-                    if _is_tbl(kids[j]):
-                        tbl_el = kids[j]
-                        break
-                    if _is_p(kids[j]) and _style_name(kids[j], doc).startswith("Heading"):
-                        break
-                    j += 1
-                items.append((el, tbl_el))
-                i = j + 1
-            else:
-                i += 1
+            if _is_p(el):
+                st = _style_name(el, doc)
+                txt = Paragraph(el, doc).text
+                if st in ("Heading 3", "标题 3") and proto_h3 is None:
+                    proto_h3 = copy.deepcopy(el)
+                elif st in ("Heading 4", "标题 4") and proto_h4 is None:
+                    proto_h4 = copy.deepcopy(el)
+                is_h5 = st in ("Heading 5", "标题 5")
+                m_no = _ITEM_NO_RE.match(txt)
+                if is_h5 or m_no:
+                    j = i + 1
+                    tbl_el = None
+                    while j < end_idx:
+                        if _is_tbl(kids[j]):
+                            tbl_el = kids[j]
+                            break
+                        if _is_p(kids[j]) and _style_name(kids[j], doc).startswith(("Heading", "标题")):
+                            break
+                        j += 1
+                    is_item_tbl = False
+                    if tbl_el is not None:
+                        t_obj = Table(tbl_el, doc)
+                        if len(t_obj.rows) >= 3 and len(t_obj.rows[0].cells) >= 2:
+                            c0 = t_obj.rows[0].cells[0].text.strip()
+                            if c0 in ("要求", "检测要求", "评估要求", "检测内容及要求"):
+                                is_item_tbl = True
+                    if is_h5 or is_item_tbl:
+                        tpl_no = m_no.group(1) if m_no else ""
+                        if proto_h5 is None:
+                            proto_h5 = copy.deepcopy(el)
+                        if proto_tbl is None and tbl_el is not None:
+                            proto_tbl = copy.deepcopy(tbl_el)
+                        items.append((tpl_no, el, tbl_el))
+                        i = j + 1
+                        continue
+            i += 1
 
-        if len(items) != len(findings):
+        # 快路径：模板项与结果集一一对应（编号唯一且顺序一致）时原位外科手术更新
+        tpl_nos = [t for t, _, _ in items]
+        res_nos = [f.no for f in findings]
+        exact_match = (
+            len(items) == len(findings)
+            and len(set(tpl_nos)) == len(tpl_nos)
+            and tpl_nos == res_nos
+        )
+        same_set = (
+            len(items) == len(findings)
+            and len(set(tpl_nos)) == len(tpl_nos)
+            and set(tpl_nos) == set(res_nos)
+        )
+        if exact_match or (same_set and not (self.is_custom_template or self.is_custom_docx)):
+            findings_by_no = {f.no: f for f in findings}
+            for tpl_no, p_el, tbl_el in items:
+                f = findings_by_no[tpl_no]
+                rule = rules_by_no[f.no]
+                self._set_item_heading(p_el, doc, rule, f)
+                if tbl_el is not None:
+                    self._fill_item_table(Table(tbl_el, doc), rule, f)
+            return
+
+        if not (self.is_custom_template or self.is_custom_docx):
             raise RuntimeError("模板检测项 %d 个，结果 %d 个，不匹配" % (len(items), len(findings)))
 
-        findings_by_no = {f.no: f for f in findings}
-        matched_nos = set()
-        for p_el, tbl_el in items:
-            orig = Paragraph(p_el, doc).text
-            m = re.match(r"^\s*(5(?:\.\d+)+)", orig)
-            tpl_no = m.group(1) if m else ""
-            f = findings_by_no.get(tpl_no)
-            if f is None:
-                raise RuntimeError("模板检测项编号 %r 在结果集中不存在" % (tpl_no or orig[:20],))
-            if tpl_no in matched_nos:
-                raise RuntimeError("模板存在重复检测项编号：%s" % tpl_no)
-            matched_nos.add(tpl_no)
+        # 自适应同步路径：支持增删改与重排检测项，复用已有节点格式
+        existing_by_no = {}
+        for tpl_no, p_el, tbl_el in items:
+            if tpl_no and tpl_no not in existing_by_no:
+                existing_by_no[tpl_no] = (
+                    copy.deepcopy(p_el),
+                    copy.deepcopy(tbl_el) if tbl_el is not None else None,
+                )
+
+        body = doc.element.body
+        anchor = kids[end_idx] if end_idx < len(kids) else body.find(qn("w:sectPr"))
+        for el in list(kids[start + 1:end_idx]):
+            parent = el.getparent()
+            if parent is not None:
+                parent.remove(el)
+
+        def _insert(node):
+            if anchor is not None and anchor.getparent() is body:
+                anchor.addprevious(node)
+            else:
+                body.append(node)
+
+        def _make_heading_el(proto, level, text):
+            if proto is not None:
+                el_n = copy.deepcopy(proto)
+                _set_runs_text(el_n, doc, _sub_platform(self.profile, text))
+                return el_n
+            p_new = doc.add_heading(_xml_safe(_sub_platform(self.profile, text)), level=level)
+            el_n = p_new._p
+            el_n.getparent().remove(el_n)
+            return el_n
+
+        def _make_default_tbl_el():
+            t_new = doc.add_table(rows=5, cols=2)
+            for idx_r, lbl in enumerate(("要求", "分类", "标准规范", "测试过程", "整改建议")):
+                _set_cell_text(t_new.rows[idx_r].cells[0], lbl)
+            el_t = t_new._tbl
+            el_t.getparent().remove(el_t)
+            return el_t
+
+        cur_sec = None
+        cur_grp = None
+        for f in findings:
             rule = rules_by_no[f.no]
-            self._set_item_heading(p_el, doc, rule, f)
+            sec_t = (rule.section or "").strip()
+            grp_t = (rule.group or "").strip()
+            if sec_t and sec_t != cur_sec:
+                _insert(_make_heading_el(proto_h3, 3, sec_t))
+                cur_sec = sec_t
+                cur_grp = None
+            if grp_t and grp_t != cur_grp:
+                _insert(_make_heading_el(proto_h4, 4, grp_t))
+                cur_grp = grp_t
+
+            reused = existing_by_no.get(f.no)
+            if reused is not None:
+                p_el, tbl_el = copy.deepcopy(reused[0]), (
+                    copy.deepcopy(reused[1]) if reused[1] is not None else None
+                )
+            else:
+                p_el = _make_heading_el(proto_h5, 5, f.no + " " + rule.title)
+                tbl_el = copy.deepcopy(proto_tbl) if proto_tbl is not None else _make_default_tbl_el()
+
             if tbl_el is None:
-                continue
-            tbl = Table(tbl_el, doc)
-            self._fill_item_table(tbl, rule, f)
+                tbl_el = copy.deepcopy(proto_tbl) if proto_tbl is not None else _make_default_tbl_el()
+            self._set_item_heading(p_el, doc, rule, f)
+            _insert(p_el)
+            self._fill_item_table(Table(tbl_el, doc), rule, f)
+            _insert(tbl_el)
 
     def _set_item_heading(self, p_el, doc, rule, f):
-        """Heading5 段落整体重写为 '{编号}{空格?}{标题}（结论）（优先级）'。
-
-        模板里 Heading5 的编号不是 Word 自动编号（numId=0），而是**字面文本**，
-        且 run 切分极不均匀（实测 1~13 个），例如：
-          ['5.1.1.', '2', ' 公众号隐私政策无法正常访问', '（', '符合', '）', '（问题项）']       # 7 个
-          ['5.2.', '7', '.1未在用户知情的情况下主动触发敏感功能', '（', '符合', '）（', '建议项', '）']  # 编号被切成 3 段
-          ['5.1.2.1未声明公众号运营者的基本情况（符合）（建议项）']                              # 1 个！
-        所以不能保留「前 N 个 run 作编号」—— 5.2.7 这种会把 '.1' 丢掉。
-        正确做法：整段重写，只保留第一个 run 的 rPr，并沿用模板原有的「编号后有无空格」风格。
-        """
-        # 待核实项按「待人工核实」写进标题（导出的初稿给用户拿着去实测/截图）；
-        # 对立项收口后的「不适用」也如实写。不再把这两种状态兜底成（符合）。
+        """Heading5 段落整体重写为 '{编号}{空格?}{标题}（结论）（优先级）'。"""
         disp = {PENDING: "待人工核实", NA: "不适用"}.get(f.conclusion, f.conclusion)
         tail = "%s（%s）（%s）" % (rule.title, disp, rule.priority)
 
         orig = Paragraph(p_el, doc).text
-        m = re.match(r"^\s*5(?:\.\d+)+(\s*)", orig)
-        lead = m.group(1) if m else ""
+        m = _ITEM_NO_RE.match(orig)
+        lead = m.group(2) if m else ""
         _set_runs_text(p_el, doc, f.no + lead + _sub_platform(self.profile, tail))
 
     def _fill_item_table(self, tbl, rule, f):

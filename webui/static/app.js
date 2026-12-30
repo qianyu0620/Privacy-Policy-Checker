@@ -57,7 +57,14 @@ const PLATFORM_META = {
   app:      { label: "移动应用（旧）", short: "APP",   cls: "gray" },
 };
 function platformMeta(id) {
-  return PLATFORM_META[id] || { label: id || "未知平台", short: id || "?", cls: "gray" };
+  if (PLATFORM_META[id]) return PLATFORM_META[id];
+  const cb = (typeof state !== "undefined" && Array.isArray(state.customBases))
+    ? state.customBases.find((b) => b && b.id === id)
+    : null;
+  if (cb) {
+    return { label: cb.name || id, short: cb.shortLabel || (cb.name || id).slice(0, 6), cls: "ok" };
+  }
+  return { label: id || "未知平台", short: id || "?", cls: "gray" };
 }
 
 // 报告 2.1 表「基本信息」的输入框。docx 各平台要的 key 不同，
@@ -106,6 +113,18 @@ const state = {
     projFolderFilter: "__all__",
     projCollapsedDays: new Set(),
     projMoveOpen: false,
+    templates: [],
+    customBases: [],
+    builtinTemplates: [],
+    tplActive: null,
+    tplDirty: false,
+    tplModalOpen: false,
+    tplItemEditorOpen: false,
+    baseModalOpen: false,
+    baseEditingId: "",
+    baseSelectTarget: "",
+    tplEditingIdx: -1,
+    tplIeChecks: [],
     saveTimer: null,
     saveSeq: 0,
     expandedOnsite: {},
@@ -379,11 +398,17 @@ const state = {
     n.className = "saveflag" + (cls ? " " + cls : "");
   }
 
+  function currentTemplateId() {
+    const n = $("templateId");
+    return n ? String(n.value || "").trim() : "";
+  }
+
   function currentFormState() {
     return {
       name: $("projectName").value.trim(),
       productName: $("productName").value.trim(),
       platform: $("platform").value,
+      templateId: currentTemplateId(),
       standard: $("standard").value,
       policyText: $("policyText").value || (state.policy && state.policy.text) || "",
       policyName: (state.policy && state.policy.fileName) || "",
@@ -402,7 +427,7 @@ const state = {
 
   function hasAnyDraftContent(d) {
     if (!d || typeof d !== "object") return false;
-    if (d.projectId || d.name || d.productName || d.policyText || d.policyName || d.sdkUrl || d.sdkText || d.betaWxid) return true;
+    if (d.projectId || d.name || d.productName || d.policyText || d.policyName || d.sdkUrl || d.sdkText || d.betaWxid || d.templateId) return true;
     if (d.platform && d.platform !== "weixin") return true;
     if (d.standard && d.standard !== "strict") return true;
     if (d.serviceType && d.serviceType !== "auto") return true;
@@ -420,6 +445,7 @@ const state = {
       name: $("projectName").value,
       productName: $("productName").value,
       platform: $("platform").value || "weixin",
+      templateId: currentTemplateId(),
       standard: $("standard").value || "strict",
       info: readInfoFields(),
       serviceType: $("i_svc").value || "auto",
@@ -551,6 +577,13 @@ const state = {
     if ($("projectName")) $("projectName").value = d.name || "";
     if ($("productName")) $("productName").value = d.productName || "";
     if ($("platform") && d.platform) $("platform").value = normalizePlatformUi(d.platform);
+    if ($("templateId") && d.templateId !== undefined) {
+      const tid = String(d.templateId || "").trim();
+      const sel = $("templateId");
+      if (!tid || !sel.options || !sel.options.length || Array.from(sel.options).some((o) => o.value === tid)) {
+        sel.value = tid;
+      }
+    }
     if ($("standard") && d.standard) $("standard").value = d.standard === "lenient" ? "lenient" : "strict";
     if (d.info && typeof d.info === "object") writeInfoFields(d.info);
     if ($("i_svc") && d.serviceType) $("i_svc").value = d.serviceType;
@@ -717,6 +750,9 @@ const state = {
   function normalizePlatformUi(p) {
     let v = String(p || "").trim() || "weixin";
     if (v === "app") v = "android";
+    if (v.startsWith("base_") && (state.customBases || []).some((b) => b && b.id === v)) {
+      return v;
+    }
     const sel = $("platform");
     if (sel && sel.options && sel.options.length) {
       const exists = Array.from(sel.options).some((o) => o.value === v);
@@ -725,17 +761,29 @@ const state = {
     return v;
   }
 
-  let viewGeneration = 0, reviewRevision = 0, overridePlatform = "";
+  let viewGeneration = 0, reviewRevision = 0, overridePlatform = "", overrideTemplateId = "";
   function applyProject(p, opts = {}) {
     abortActiveRequest();
     resetBusyState();
     cancelPendingSave();
     const uiPlat = normalizePlatformUi(p.platform);
-    ++viewGeneration; ++state.saveSeq; invalidateReview(); overridePlatform = uiPlat;
+    const savedTpl = String(p.templateId || "").trim();
+    ++viewGeneration; ++state.saveSeq; invalidateReview(); overridePlatform = uiPlat; overrideTemplateId = savedTpl;
     state.project = { id: p.id, name: p.name || "" };
     $("projectName").value = p.name || "";
     $("productName").value = p.productName || "";
     $("platform").value = uiPlat;
+    if ($("templateId")) {
+      const tSel = $("templateId");
+      const hasTpl = !savedTpl || !tSel.options || !tSel.options.length || Array.from(tSel.options).some((o) => o.value === savedTpl);
+      if (hasTpl) {
+        tSel.value = savedTpl;
+      } else {
+        tSel.value = "";
+        overrideTemplateId = "";
+        toast("该项目关联的自定义模板已不存在，已回退到内置标准模板", true);
+      }
+    }
     // 正式报告口径是严格档；已保存项目若有明确口径则原样恢复
     $("standard").value = p.standard || "strict";
     $("policyText").value = p.policyText || "";
@@ -775,7 +823,7 @@ const state = {
     resetBusyState();
     cancelPendingSave();
     clearLocalDraft();
-    ++viewGeneration; ++state.saveSeq; invalidateReview(); overridePlatform = "";
+    ++viewGeneration; ++state.saveSeq; invalidateReview(); overridePlatform = ""; overrideTemplateId = "";
     state.project = { id: "", name: "" };
     state.result = null;
     state.overrides = {};
@@ -787,6 +835,7 @@ const state = {
       .forEach((id) => { if ($(id)) $(id).value = ""; });
     $("fileName").textContent = "";
     if ($("platform")) $("platform").value = "weixin";
+    if ($("templateId")) $("templateId").value = "";
     $("standard").value = "strict";
     resetArtifactUi("");
     $("i_svc").value = "auto";
@@ -1785,12 +1834,22 @@ const state = {
     const st = res.judgeStats || {};
     const facts = [];
     const man = res.manifest || {};
-    if (man.label && !String(man.label).startsWith("@0x")) facts.push("应用 " + man.label);
+    const appLabel = res.appName || man.label || "";
+    if (appLabel && !String(appLabel).startsWith("@0x") && !String(appLabel).startsWith("$string:")) facts.push("应用 " + appLabel);
     const ident = res.bundleId || man.package || res.appId || "";
     if (ident) facts.push((res.format === "wxapkg" ? "AppID " : "包名 ") + ident);
     const ver = res.versionName || man.versionName || "";
     if (ver) facts.push("版本 " + ver);
     if (res.appSize) facts.push("大小 " + res.appSize);
+    if (res.format === "hap" && Number(res.moduleCount) > 1) {
+      facts.push("模块 " + res.moduleCount + " 个");
+    }
+    if (Array.isArray(res.querySchemes) && res.querySchemes.length) {
+      facts.push("探测 Scheme " + res.querySchemes.length + " 个");
+    }
+    if (Array.isArray(res.backgroundModes) && res.backgroundModes.length) {
+      facts.push("后台模式 " + res.backgroundModes.join("/"));
+    }
     if (res.format === "wxapkg") {
       if (res.packageRole === "plugin") facts.push("小程序插件包");
       else if (res.packageRole === "minigame") facts.push("小游戏包");
@@ -1807,7 +1866,7 @@ const state = {
     if (res.detectedPlatform && res.detectedPlatform !== res.platform) {
       facts.push("识别为 " + (PLATFORM_META[res.detectedPlatform] || { label: res.detectedPlatform }).label);
     }
-    const perms = man.permissions || [];
+    const perms = Array.isArray(man.permissions) ? man.permissions : (Array.isArray(res.permissions) ? res.permissions : []);
     if (perms.length) facts.push("权限 " + perms.length + " 项");
     const fwn = (res.thirdPartyFrameworks || []).length;
     if (fwn) facts.push("第三方框架 " + fwn + " 个");
@@ -1873,7 +1932,8 @@ const state = {
       }
     }
     const gates = ((res.dexGraph && res.dexGraph.sdkComplianceGates) || []).concat(
-      (res.macho && res.macho.sdkComplianceGates) || []
+      (res.macho && res.macho.sdkComplianceGates) || [],
+      res.sdkComplianceGates || []
     );
     if (gates.length) {
       const gMiss = gates.filter((g) => g && g.status === "missing");
@@ -2235,6 +2295,7 @@ const state = {
     invalidateReview();
     $("cardExport").classList.add("hidden");
 
+    const tplId = currentTemplateId();
     const payload = {
       platform: $("platform").value,
       standard: $("standard").value,
@@ -2254,6 +2315,7 @@ const state = {
     // 已解析的安装包事实：政策侧 AI 拿它做交叉核对（政策说不收集而包里有对应
     // 权限/SDK → 标待核实并写清抓什么包），逐项证据挂到结果行上。
     // 静态事实只作证据，不参与结论计算 —— 结论仍以本人抓包实测为准。
+    if (tplId) payload.templateId = tplId;
     if (state.artifact) payload.artifact = state.artifact;
     if (hasFile && !text) {
       payload.fileBase64 = state.policy.fileBase64;
@@ -2281,6 +2343,7 @@ const state = {
         const refreshed = await postJsonStream("/artifact/ai", {
           artifact: state.artifact,
           platform: payload.platform,
+          templateId: tplId || undefined,
           standard: payload.standard,
           probeLinks: payload.probeLinks,
           sdkText: payload.sdkText,
@@ -2375,8 +2438,12 @@ const state = {
         toast("已取消检测");
         return;
       }
-      if (overridePlatform && catalogGroup(overridePlatform) !== catalogGroup(payload.platform) && res.ok) state.overrides = {};
-      if (res.ok) overridePlatform = payload.platform;
+      const resTplId = (res && res.templateId) || "";
+      if ((overridePlatform && catalogGroup(overridePlatform) !== catalogGroup(payload.platform)) ||
+          (overrideTemplateId !== resTplId)) {
+        if (res.ok) state.overrides = {};
+      }
+      if (res.ok) { overridePlatform = payload.platform; overrideTemplateId = resTplId; }
       if (res.ok === false || res.ok === undefined) {
         toast("检测失败：" + (res.error || "未知错误"), true);
         $("analyzeNote").textContent = res.detail ? String(res.detail).slice(-600) : "";
@@ -2468,6 +2535,7 @@ const state = {
     $("resultNote").textContent =
       "展开检测项可查看原文摘录和判定口径。「需人工操作」须补充实测证据；「带复核」须核对初判。" +
       " 平台 " + platformMeta(res.platform).label +
+      (res.templateName ? " · 模板 " + res.templateName : "") +
       " · 口径 " + (res.standard === "lenient" ? "宽松（只报硬伤）" : "严格（正式报告）") +
       (nChars ? " · 政策 " + nChars + " 字" : "") +
       (res.serviceType === "standard" ? " · 服务类型：常见类型（判 5.3.1.4）" : "") +
@@ -3031,8 +3099,10 @@ const state = {
     }
     if (pendingUploads.has(viewGeneration)) { toast("截图处理中，请稍后复核或导出", true); return; }
     if (confirm && !state.review) return;
-    if (!state.result || state.result.standard !== $("standard").value || state.result.platform !== $("platform").value) {
-      toast("平台或判定口径已变更，请重新检测后再导出。", true);
+    const curTplId = currentTemplateId();
+    const resTplId = (state.result && state.result.templateId) || "";
+    if (!state.result || state.result.standard !== $("standard").value || state.result.platform !== $("platform").value || resTplId !== curTplId) {
+      toast("平台、模板或判定口径已变更，请重新检测后再导出。", true);
       return;
     }
     const revision = reviewRevision;
@@ -3051,6 +3121,7 @@ const state = {
         info: Object.assign({ name: $("productName").value.trim() }, readInfoFields()),
         rows: rows,
       };
+      if (curTplId) exportPayload.templateId = curTplId;
       if (confirm && state.artifact && $("includePkgAppendix") && $("includePkgAppendix").checked) {
         exportPayload.includePkgAppendix = true;
         exportPayload.artifact = state.artifact;
@@ -3451,6 +3522,18 @@ const state = {
     }
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
+        if (state.baseModalOpen) {
+          closeBaseEditor();
+          return;
+        }
+        if (state.tplItemEditorOpen) {
+          closeTplItemEditor();
+          return;
+        }
+        if (state.tplModalOpen) {
+          closeTplModal();
+          return;
+        }
         if (state.projMoveOpen) {
           resetMovePanelState();
           syncBatchUi();
@@ -3539,11 +3622,891 @@ const state = {
       };
     }
     $("onlyEdited").onchange = (e) => { state.onlyEdited = e.target.checked; renderItems(); };
+    bindTemplateStudio();
+    await loadTemplatesList();
     updatePolicyMeta();
     syncSearchClear();
     await restoreLocalDraft();
     // 异步静默检查 GitHub 仓库新版本（带 6 小时本地缓存，绝不阻塞启动）
     checkForUpdate(false);
+  }
+
+  /* ── 自定义模板与检测项工作台 ─────────────────────── */
+
+  function readFileAsBase64(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result || ""));
+      r.onerror = () => reject(new Error("读取文件失败"));
+      r.readAsDataURL(file);
+    });
+  }
+
+  function triggerTplDownload(query) {
+    const url = API + "/templates/download?" + query;
+    const a = document.createElement("a");
+    a.href = url;
+    a.target = "_blank";
+    a.rel = "noopener";
+    if (document.body && document.body.appendChild) {
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } else {
+      window.open(url, "_blank");
+    }
+  }
+
+  function populateTemplateSelect() {
+    const sel = $("templateId");
+    if (!sel) return;
+    const prev = sel.value || "";
+    sel.innerHTML = "";
+    const defOpt = el("option", null, "内置标准模板（跟随上方平台口径）");
+    defOpt.value = "";
+    sel.appendChild(defOpt);
+    (state.templates || []).forEach((t) => {
+      const flags = [];
+      if (t.hasCustomDocx) flags.push("Word");
+      if (t.hasCustomXlsx) flags.push("Excel");
+      const label = t.name + "（" + (t.basePlatformLabel || t.basePlatform) + " · " + (t.enabledCount || t.itemCount || 0) + "项" + (flags.length ? " · 自定义" + flags.join("/") : "") + "）";
+      const opt = el("option", null, label);
+      opt.value = t.id;
+      sel.appendChild(opt);
+    });
+    if (prev && (state.templates || []).some((t) => t.id === prev)) {
+      sel.value = prev;
+    } else {
+      sel.value = "";
+    }
+  }
+
+  const BUILTIN_PLAT_OPTIONS = [
+    ["weixin", "微信服务号（97 项）", "微信服务号"],
+    ["gzghao", "微信公众号（97 项）", "微信公众号"],
+    ["zhifubao", "支付宝生活号（97 项）", "支付宝生活号"],
+    ["miniapp", "微信小程序（182 项）", "微信小程序"],
+    ["harmony", "鸿蒙元服务（182 项）", "鸿蒙元服务"],
+    ["android", "Android 应用（184 项）", "Android 应用"],
+    ["ios", "iOS 应用（184 项）", "iOS 应用"],
+  ];
+
+  function populatePlatformSelects() {
+    const bases = Array.isArray(state.customBases) ? state.customBases : [];
+    const fillOne = (id, withCount) => {
+      const sel = $(id);
+      if (!sel || typeof document.createElement !== "function") return;
+      const prev = sel.value || "";
+      sel.innerHTML = "";
+      const ogBuilt = document.createElement("optgroup");
+      ogBuilt.label = "内置标准平台";
+      BUILTIN_PLAT_OPTIONS.forEach(([val, fullLbl, shortLbl]) => {
+        const o = el("option", null, withCount ? fullLbl : shortLbl);
+        o.value = val;
+        ogBuilt.appendChild(o);
+      });
+      sel.appendChild(ogBuilt);
+      if (bases.length) {
+        const ogCustom = document.createElement("optgroup");
+        ogCustom.label = "自定义基座";
+        bases.forEach((b) => {
+          const o = el("option", null, b.name + (withCount ? "（自定义基座）" : ""));
+          o.value = b.id;
+          ogCustom.appendChild(o);
+        });
+        sel.appendChild(ogCustom);
+      }
+      const hasPrev = BUILTIN_PLAT_OPTIONS.some(([v]) => v === prev) || bases.some((b) => b && b.id === prev);
+      sel.value = hasPrev ? prev : "weixin";
+    };
+    fillOne("platform", true);
+    fillOne("tplNewPlatform", true);
+    fillOne("tplEditPlatform", false);
+  }
+
+  async function loadTemplatesList() {
+    try {
+      const res = await getJson("/templates");
+      if (!res || res.ok === false) return;
+      state.templates = Array.isArray(res.templates) ? res.templates : [];
+      state.customBases = Array.isArray(res.bases) ? res.bases : [];
+      state.builtinTemplates = Array.isArray(res.builtins) ? res.builtins : [];
+      populatePlatformSelects();
+      populateTemplateSelect();
+      renderTplSidebar();
+    } catch (err) {
+      console.warn("[templates] load failed:", err);
+    }
+  }
+
+  function setTplDirty(dirty) {
+    state.tplDirty = Boolean(dirty);
+    const b = $("tplDirtyBadge");
+    if (b && b.classList) b.classList.toggle("hidden", !state.tplDirty);
+  }
+
+  function confirmDiscardTplDirty() {
+    if (!state.tplDirty) return true;
+    return typeof confirm === "function" ? confirm("当前自定义模板有未保存的修改，确定放弃吗？") : true;
+  }
+
+  function renderTplSidebar() {
+    const list = $("tplList");
+    if (list) {
+      list.innerHTML = "";
+      if (!(state.templates || []).length) {
+        list.appendChild(el("p", "mini", "暂无自定义模板，点击上方按钮新建。"));
+      } else {
+        state.templates.forEach((t) => {
+          const isOn = Boolean(state.tplActive && state.tplActive.id === t.id);
+          const btn = el("button", "tpl-row" + (isOn ? " on" : ""));
+          btn.type = "button";
+          btn.appendChild(el("span", "tpl-row-name", t.name));
+          const meta = el("span", "tpl-row-meta");
+          meta.appendChild(el("span", "tag gray", t.basePlatformLabel || t.basePlatform));
+          meta.appendChild(el("span", null, (t.enabledCount || 0) + "/" + (t.itemCount || 0) + "项"));
+          if (t.hasCustomDocx) meta.appendChild(el("span", "tag ok", "Word"));
+          if (t.hasCustomXlsx) meta.appendChild(el("span", "tag ok", "Excel"));
+          btn.appendChild(meta);
+          btn.onclick = () => selectCustomTemplate(t.id);
+          list.appendChild(btn);
+        });
+      }
+    }
+    const baseList = $("tplBaseList");
+    if (baseList) {
+      baseList.innerHTML = "";
+      if (!(state.customBases || []).length) {
+        baseList.appendChild(el("p", "mini", "可自建如「Web网站」「车机应用」等新基座。"));
+      } else {
+        state.customBases.forEach((b) => {
+          const row = el("div", "tpl-base-row");
+          const info = el("div", "tpl-base-info");
+          info.appendChild(el("strong", null, b.name));
+          info.appendChild(el("span", null, (b.layoutStyle === "sns" ? "号类版式" : "应用版式") + " · " + (b.platformWord || b.name)));
+          row.appendChild(info);
+          const acts = el("div", "tpl-base-acts");
+          const useBtn = el("button", "btn subtle sm", "建模板");
+          useBtn.type = "button";
+          useBtn.title = "以此基座创建自定义模板";
+          useBtn.onclick = () => createCustomTemplate({ name: b.name + " 标准模板", basePlatform: b.id, initFrom: "builtin" });
+          const editBtn = el("button", "btn ghost sm", "改");
+          editBtn.type = "button";
+          editBtn.title = "编辑基座";
+          editBtn.onclick = () => openBaseEditor(b, "");
+          const delBtn = el("button", "btn ghost sm danger", "删");
+          delBtn.type = "button";
+          delBtn.title = "删除基座";
+          delBtn.onclick = () => deleteCustomBase(b);
+          acts.appendChild(useBtn);
+          acts.appendChild(editBtn);
+          acts.appendChild(delBtn);
+          row.appendChild(acts);
+          baseList.appendChild(row);
+        });
+      }
+    }
+    const bl = $("tplBuiltinList");
+    if (bl) {
+      bl.innerHTML = "";
+      (state.builtinTemplates || []).forEach((b) => {
+        const row = el("div", "tpl-builtin-row");
+        const info = el("div", "tpl-builtin-info");
+        info.appendChild(el("strong", null, b.label));
+        info.appendChild(el("span", null, b.itemCount + "项 · 含判据" + b.withChecksCount));
+        row.appendChild(info);
+        const acts = el("div", "tpl-builtin-acts");
+        const dlBtn = el("button", "btn ghost sm", "Word");
+        dlBtn.type = "button";
+        dlBtn.title = "下载默认 Word 模板";
+        dlBtn.onclick = () => triggerTplDownload("platform=" + encodeURIComponent(b.platform) + "&kind=docx");
+        const cloneBtn = el("button", "btn subtle sm", "复制");
+        cloneBtn.type = "button";
+        cloneBtn.title = "以此为基础创建自定义模板";
+        cloneBtn.onclick = () => createCustomTemplate({ name: b.label + " 自定义版", basePlatform: b.platform, initFrom: "builtin" });
+        acts.appendChild(dlBtn);
+        acts.appendChild(cloneBtn);
+        row.appendChild(acts);
+        bl.appendChild(row);
+      });
+    }
+  }
+
+  function renderTplWorkspace() {
+    const empty = $("tplEmpty");
+    const ws = $("tplWorkspace");
+    const tpl = state.tplActive;
+    if (!tpl) {
+      if (empty) empty.classList.remove("hidden");
+      if (ws) ws.classList.add("hidden");
+      return;
+    }
+    if (empty) empty.classList.add("hidden");
+    if (ws) ws.classList.remove("hidden");
+    $("tplEditName").value = tpl.name || "";
+    $("tplEditPlatform").value = tpl.basePlatform || "weixin";
+    $("tplEditDesc").value = tpl.description || "";
+    const pov = tpl.profileOverrides || {};
+    $("tplAppType").value = pov.appType || "";
+    $("tplPlatformWord").value = pov.platformWord || "";
+    $("tplOverviewSuffix").value = pov.overviewSuffix || "";
+    $("tplInfoHeading").value = pov.infoHeading || "";
+
+    const dxSt = $("tplDocxStatus");
+    if (dxSt) {
+      dxSt.className = "tag " + (tpl.hasCustomDocx ? "ok" : "gray");
+      dxSt.textContent = tpl.hasCustomDocx ? ("已自定义：" + (tpl.customDocxName || "report_template.docx")) : "使用内置默认模板";
+    }
+    if ($("btnResetTplDocx")) $("btnResetTplDocx").classList.toggle("hidden", !tpl.hasCustomDocx);
+
+    const xlSt = $("tplXlsxStatus");
+    if (xlSt) {
+      xlSt.className = "tag " + (tpl.hasCustomXlsx ? "ok" : "gray");
+      xlSt.textContent = tpl.hasCustomXlsx ? ("已自定义：" + (tpl.customXlsxName || "summary_template.xlsx")) : "使用内置默认模板";
+    }
+    if ($("btnResetTplXlsx")) $("btnResetTplXlsx").classList.toggle("hidden", !tpl.hasCustomXlsx);
+
+    renderTplItems();
+  }
+
+  function renderTplItems() {
+    const tpl = state.tplActive;
+    const list = $("tplItemsList");
+    const stat = $("tplItemsStat");
+    if (!tpl || !list) return;
+    const items = Array.isArray(tpl.items) ? tpl.items : [];
+    const q = ($("tplSearch") ? $("tplSearch").value : "").trim().toLowerCase();
+    const flt = $("tplFilter") ? $("tplFilter").value : "all";
+    const enabledCount = items.filter((it) => it.enabled !== false).length;
+    const checksCount = items.filter((it) => it.enabled !== false && Array.isArray(it.checks) && it.checks.length > 0).length;
+    if (stat) {
+      stat.textContent = "共 " + items.length + " 项 · 已启用 " + enabledCount + " 项 · 含自动判据 " + checksCount + " 项";
+    }
+
+    const visible = [];
+    items.forEach((it, idx) => {
+      if (flt === "enabled" && it.enabled === false) return;
+      if (flt === "disabled" && it.enabled !== false) return;
+      if (flt === "has_checks" && !(Array.isArray(it.checks) && it.checks.length > 0)) return;
+      if (flt === "manual" && it.mode !== "manual") return;
+      if (flt === "issue" && it.priority !== "问题项") return;
+      if (flt === "suggest" && it.priority !== "建议项") return;
+      if (q) {
+        const hay = [it.no, it.title, it.section, it.group, it.requirement, it.standard].join(" ").toLowerCase();
+        if (!hay.includes(q)) return;
+      }
+      visible.push({ it, idx });
+    });
+
+    list.innerHTML = "";
+    if (!visible.length) {
+      list.appendChild(el("p", "mini", "没有符合筛选条件的检测项。"));
+      return;
+    }
+    visible.forEach(({ it, idx }) => {
+      const row = el("div", "tpl-item-row" + (it.enabled === false ? " off" : ""));
+      const chk = document.createElement("input");
+      chk.type = "checkbox";
+      chk.className = "tpl-item-chk";
+      chk.checked = it.enabled !== false;
+      chk.title = "启用或停用该检测项";
+      chk.onchange = () => {
+        tpl.items[idx].enabled = Boolean(chk.checked);
+        setTplDirty(true);
+        renderTplItems();
+      };
+      row.appendChild(chk);
+
+      const main = el("div", "tpl-item-main");
+      const top = el("div", "tpl-item-top");
+      top.appendChild(el("span", "tpl-item-no", it.no));
+      top.appendChild(el("span", "tpl-item-title", it.title));
+      main.appendChild(top);
+
+      const tags = el("div", "tpl-item-tags");
+      tags.appendChild(el("span", "tag " + (it.priority === "问题项" ? "bad" : "warn"), it.priority || "问题项"));
+      tags.appendChild(el("span", "tag gray", it.category || "应用功能设计"));
+      const mLabel = it.mode === "manual" ? "人工实测" : (it.mode === "hybrid" ? "混合判定" : "自动判定");
+      tags.appendChild(el("span", "tag " + (it.mode === "manual" ? "gray" : "ok"), mLabel));
+      const cLen = Array.isArray(it.checks) ? it.checks.length : 0;
+      tags.appendChild(el("span", "tag " + (cLen ? "ok" : "warn"), cLen ? ("判据 " + cLen) : "无判据"));
+      main.appendChild(tags);
+      if (it.requirement) main.appendChild(el("div", "tpl-item-req", it.requirement));
+      row.appendChild(main);
+
+      const acts = el("div", "tpl-item-acts");
+      const editBtn = el("button", "btn subtle sm", "编辑");
+      editBtn.type = "button";
+      editBtn.onclick = () => openTplItemEditor(idx);
+      const upBtn = el("button", "btn ghost sm", "↑");
+      upBtn.type = "button";
+      upBtn.disabled = idx === 0;
+      upBtn.onclick = () => {
+        if (idx <= 0) return;
+        const arr = tpl.items;
+        const tmp = arr[idx - 1]; arr[idx - 1] = arr[idx]; arr[idx] = tmp;
+        setTplDirty(true);
+        renderTplItems();
+      };
+      const dnBtn = el("button", "btn ghost sm", "↓");
+      dnBtn.type = "button";
+      dnBtn.disabled = idx === items.length - 1;
+      dnBtn.onclick = () => {
+        if (idx >= items.length - 1) return;
+        const arr = tpl.items;
+        const tmp = arr[idx + 1]; arr[idx + 1] = arr[idx]; arr[idx] = tmp;
+        setTplDirty(true);
+        renderTplItems();
+      };
+      const dupBtn = el("button", "btn ghost sm", "复制");
+      dupBtn.type = "button";
+      dupBtn.onclick = () => {
+        const copy = JSON.parse(JSON.stringify(it));
+        copy.no = it.no + "_copy";
+        tpl.items.splice(idx + 1, 0, copy);
+        setTplDirty(true);
+        renderTplItems();
+        openTplItemEditor(idx + 1);
+      };
+      const delBtn = el("button", "btn ghost sm danger", "删");
+      delBtn.type = "button";
+      delBtn.onclick = () => {
+        if (items.length <= 1) { toast("至少需要保留 1 个检测项", true); return; }
+        tpl.items.splice(idx, 1);
+        setTplDirty(true);
+        renderTplItems();
+      };
+      acts.appendChild(editBtn);
+      acts.appendChild(upBtn);
+      acts.appendChild(dnBtn);
+      acts.appendChild(dupBtn);
+      acts.appendChild(delBtn);
+      row.appendChild(acts);
+      list.appendChild(row);
+    });
+  }
+
+  function renderIeChecks() {
+    const wrap = $("ieChecksList");
+    if (!wrap) return;
+    wrap.innerHTML = "";
+    const checks = state.tplIeChecks || [];
+    if (!checks.length) {
+      wrap.appendChild(el("p", "mini", "暂无自动判据。未配置判据的策略项会标为「规则库缺口」，或改为人工实测模式。"));
+      return;
+    }
+    checks.forEach((chk, i) => {
+      const row = el("div", "tpl-check-row");
+      const typeSel = document.createElement("select");
+      [["kw_any", "包含任一词 (kw_any)"], ["kw_all", "包含全部词 (kw_all)"],
+       ["kw_none", "不得出现词 (kw_none)"], ["section", "章节标题包含 (section)"],
+       ["regex", "正则匹配 (regex)"]].forEach(([val, lbl]) => {
+        const o = el("option", null, lbl);
+        o.value = val;
+        if (val === (chk.type || "kw_any")) o.selected = true;
+        typeSel.appendChild(o);
+      });
+      const valInp = document.createElement("input");
+      valInp.placeholder = chk.type === "regex" ? "正则表达式" : "关键词（逗号分隔）";
+      valInp.value = chk.type === "regex" ? (chk.regex || "") : (Array.isArray(chk.keywords) ? chk.keywords.join(", ") : "");
+      const hintInp = document.createElement("input");
+      hintInp.placeholder = "缺失时提示（如：未说明收集目的）";
+      hintInp.value = chk.hint || "";
+      const rmBtn = el("button", "btn ghost sm danger", "移除");
+      rmBtn.type = "button";
+      rmBtn.onclick = () => {
+        state.tplIeChecks.splice(i, 1);
+        renderIeChecks();
+      };
+      typeSel.onchange = () => {
+        chk.type = typeSel.value;
+        valInp.placeholder = chk.type === "regex" ? "正则表达式" : "关键词（逗号分隔）";
+      };
+      valInp.oninput = () => {
+        if (chk.type === "regex") {
+          chk.regex = valInp.value;
+          chk.keywords = [];
+        } else {
+          chk.keywords = valInp.value.split(/[,，;\n；]+/).map((s) => s.trim()).filter(Boolean);
+          chk.regex = "";
+        }
+      };
+      hintInp.oninput = () => { chk.hint = hintInp.value; };
+      row.appendChild(typeSel);
+      row.appendChild(valInp);
+      row.appendChild(hintInp);
+      row.appendChild(rmBtn);
+      wrap.appendChild(row);
+    });
+  }
+
+  function openTplItemEditor(idx) {
+    const tpl = state.tplActive;
+    if (!tpl) return;
+    state.tplEditingIdx = idx;
+    const isNew = idx < 0;
+    const it = isNew ? {
+      no: "", title: "", section: "", group: "", classification: "",
+      priority: "问题项", category: "隐私政策文本", source: "政策文本", mode: "policy",
+      enabled: true, capture: false, requirement: "", standard: "",
+      advice: "", topic: [], pass_note: "", fail_note: "", checks: [], lenient: null,
+    } : JSON.parse(JSON.stringify(tpl.items[idx]));
+
+    $("tplIeTitle").textContent = isNew ? "新增检测项" : ("编辑检测项：" + it.no);
+    $("ieNo").value = it.no || "";
+    $("ieTitle").value = it.title || "";
+    $("ieSection").value = it.section || "";
+    $("ieGroup").value = it.group || "";
+    $("ieClassification").value = it.classification || "";
+    $("iePriority").value = it.priority || "问题项";
+    $("ieCategory").value = it.category || "隐私政策文本";
+    $("ieSource").value = it.source || "政策文本";
+    $("ieMode").value = it.mode || "policy";
+    $("ieEnabled").checked = it.enabled !== false;
+    $("ieCapture").checked = Boolean(it.capture);
+    $("ieRequirement").value = it.requirement || "";
+    $("ieStandard").value = it.standard || "";
+    $("ieAdvice").value = it.advice || "";
+    $("ieTopic").value = Array.isArray(it.topic) ? it.topic.join(", ") : "";
+    $("iePassNote").value = it.pass_note || "";
+    $("ieFailNote").value = it.fail_note || "";
+    $("ieLenientJson").value = it.lenient ? JSON.stringify(it.lenient, null, 2) : "";
+    state.tplIeChecks = Array.isArray(it.checks) ? it.checks.map((c) => Object.assign({}, c)) : [];
+    renderIeChecks();
+    state.tplItemEditorOpen = true;
+    $("tplItemOverlay").classList.remove("hidden");
+  }
+
+  function closeTplItemEditor() {
+    state.tplItemEditorOpen = false;
+    $("tplItemOverlay").classList.add("hidden");
+    state.tplEditingIdx = -1;
+  }
+
+  function applyTplItemEditor() {
+    const tpl = state.tplActive;
+    if (!tpl) return;
+    const no = $("ieNo").value.trim();
+    const title = $("ieTitle").value.trim();
+    if (!no || !title) {
+      toast("编号与检测内容/标题为必填项", true);
+      return;
+    }
+    const idx = state.tplEditingIdx;
+    const isEnabled = Boolean($("ieEnabled").checked);
+    if (isEnabled && tpl.items.some((x, i) => i !== idx && x.enabled !== false && x.no === no)) {
+      toast("已存在相同编号的启用检测项：" + no, true);
+      return;
+    }
+    let lenientObj = null;
+    const rawLen = $("ieLenientJson").value.trim();
+    if (rawLen) {
+      try { lenientObj = JSON.parse(rawLen); }
+      catch (err) { toast("宽松档 JSON 格式错误：" + err.message, true); return; }
+    }
+    const checks = (state.tplIeChecks || []).filter((c) => (
+      c.type === "regex" ? Boolean((c.regex || "").trim()) : (Array.isArray(c.keywords) && c.keywords.length > 0)
+    ));
+    const item = {
+      no,
+      title,
+      section: $("ieSection").value.trim(),
+      group: $("ieGroup").value.trim(),
+      classification: $("ieClassification").value.trim(),
+      priority: $("iePriority").value,
+      category: $("ieCategory").value,
+      source: $("ieSource").value,
+      mode: $("ieMode").value,
+      enabled: isEnabled,
+      capture: Boolean($("ieCapture").checked),
+      requirement: $("ieRequirement").value.trim(),
+      standard: $("ieStandard").value.trim(),
+      advice: $("ieAdvice").value.trim(),
+      advice_pass: "无",
+      topic: $("ieTopic").value.split(/[,，;\n；]+/).map((s) => s.trim()).filter(Boolean),
+      pass_note: $("iePassNote").value.trim(),
+      fail_note: $("ieFailNote").value.trim(),
+      checks,
+      lenient: lenientObj,
+    };
+    if (idx < 0) tpl.items.push(item);
+    else tpl.items[idx] = item;
+    setTplDirty(true);
+    closeTplItemEditor();
+    renderTplItems();
+    toast("已更新检测项「" + no + "」，记得点击「保存模板」落盘");
+  }
+
+  async function selectCustomTemplate(id) {
+    if (!id) return;
+    if (state.tplActive && state.tplActive.id === id) return;
+    if (!confirmDiscardTplDirty()) return;
+    try {
+      const res = await getJson("/templates?id=" + encodeURIComponent(id));
+      if (!res || !res.ok || !res.template) throw new Error((res && res.error) || "读取模板失败");
+      state.tplActive = res.template;
+      setTplDirty(false);
+      renderTplSidebar();
+      renderTplWorkspace();
+    } catch (err) {
+      toast("加载模板失败：" + err.message, true);
+    }
+  }
+
+  async function createCustomTemplate(opts) {
+    if (!confirmDiscardTplDirty()) return;
+    try {
+      const res = await postJson("/templates/save", {
+        name: (opts.name || "").trim(),
+        basePlatform: opts.basePlatform || $("platform").value || "weixin",
+        initFrom: opts.initFrom || "builtin",
+        cloneFromId: opts.cloneFromId || "",
+      });
+      if (!res || !res.ok || !res.template) throw new Error((res && res.error) || "创建失败");
+      state.tplActive = res.template;
+      setTplDirty(false);
+      $("tplCreateBox").classList.add("hidden");
+      await loadTemplatesList();
+      renderTplWorkspace();
+      toast("已创建自定义模板「" + res.template.name + "」");
+    } catch (err) {
+      toast("创建模板失败：" + err.message, true);
+    }
+  }
+
+  async function saveActiveTemplate() {
+    const tpl = state.tplActive;
+    if (!tpl) return;
+    const payload = {
+      id: tpl.id,
+      name: $("tplEditName").value.trim(),
+      description: $("tplEditDesc").value.trim(),
+      basePlatform: $("tplEditPlatform").value,
+      profileOverrides: {
+        appType: $("tplAppType").value.trim(),
+        platformWord: $("tplPlatformWord").value.trim(),
+        overviewSuffix: $("tplOverviewSuffix").value.trim(),
+        infoHeading: $("tplInfoHeading").value.trim(),
+      },
+      items: tpl.items,
+    };
+    try {
+      const res = await postJson("/templates/save", payload);
+      if (!res || !res.ok || !res.template) throw new Error((res && res.error) || "保存失败");
+      state.tplActive = res.template;
+      setTplDirty(false);
+      await loadTemplatesList();
+      renderTplWorkspace();
+      toast("模板已保存");
+    } catch (err) {
+      toast("保存模板失败：" + err.message, true);
+    }
+  }
+
+  async function uploadTplFile(kind, file, syncItems) {
+    const tpl = state.tplActive;
+    if (!tpl || !file) return;
+    try {
+      const b64 = await readFileAsBase64(file);
+      const res = await postJson("/templates/upload-file", {
+        id: tpl.id,
+        kind,
+        fileName: file.name,
+        fileBase64: b64,
+        syncItems: Boolean(syncItems),
+        mergeRules: true,
+        previewOnly: kind === "items",
+      }, 120000);
+      if (!res || !res.ok) throw new Error((res && res.error) || "上传失败");
+      if (kind === "items") {
+        tpl.items = res.items || [];
+        setTplDirty(true);
+        renderTplItems();
+        const st = res.stats || {};
+        toast("已导入 " + (st.total || tpl.items.length) + " 项（继承判据 " + (st.inheritedRules || 0) + " 项），请点击「保存模板」生效");
+      } else {
+        state.tplActive = res.template;
+        if (syncItems) setTplDirty(false);
+        await loadTemplatesList();
+        renderTplWorkspace();
+        const st = res.importStats;
+        toast("已替换模板文件「" + file.name + "」" + (st ? ("，提取 " + st.total + " 项检测项（继承规则 " + st.inheritedRules + " 项）") : ""));
+      }
+    } catch (err) {
+      toast("上传失败：" + err.message, true);
+    }
+  }
+
+  async function openTplModal() {
+    state.tplModalOpen = true;
+    $("tplModal").classList.remove("hidden");
+    await loadTemplatesList();
+    const curId = currentTemplateId();
+    if (curId && (state.templates || []).some((t) => t.id === curId)) {
+      await selectCustomTemplate(curId);
+    } else if (!state.tplActive && (state.templates || []).length) {
+      await selectCustomTemplate(state.templates[0].id);
+    } else {
+      renderTplWorkspace();
+    }
+  }
+
+  function defaultInfoRowsText(layoutStyle) {
+    if (layoutStyle === "sns") {
+      return ["名称:name", "类型:type", "微信号:wechat_id", "原始ID:raw_id", "认证主题:cert_subject", "账号类型:account_type"].join("\n");
+    }
+    return ["软件名称:name", "类型:type", "包名:package_name", "软件大小:app_size", "软件版本:version", "签名信息:signature"].join("\n");
+  }
+
+  function openBaseEditor(base, selectTarget) {
+    const isEdit = Boolean(base && base.id);
+    state.baseEditingId = isEdit ? base.id : "";
+    state.baseSelectTarget = selectTarget || "";
+    $("tplBaseTitle").textContent = isEdit ? ("编辑自定义基座：" + base.name) : "新建自定义基座";
+    $("baseName").value = isEdit ? (base.name || "") : "";
+    $("baseShort").value = isEdit ? (base.shortLabel || "") : "";
+    $("baseAppType").value = isEdit ? (base.appType || "") : "";
+    $("basePlatformWord").value = isEdit ? (base.platformWord || "") : "";
+    const layout = isEdit ? (base.layoutStyle || "app") : "app";
+    $("baseLayoutStyle").value = layout;
+    $("baseDefaultRulePlatform").value = isEdit ? (base.defaultRulePlatform || "android") : "android";
+    $("baseInfoHeading").value = isEdit ? (base.infoHeading || "") : "";
+    $("baseInfoRows").value = (isEdit && Array.isArray(base.infoRows) && base.infoRows.length)
+      ? base.infoRows.map((r) => (r[0] || "") + ":" + (r[1] || "name")).join("\n")
+      : defaultInfoRowsText(layout);
+    $("basePoliciesExtra").value = (isEdit && Array.isArray(base.policiesExtra)) ? base.policiesExtra.join("\n") : "";
+    $("baseDesc").value = isEdit ? (base.description || "") : "";
+    state.baseModalOpen = true;
+    $("tplBaseOverlay").classList.remove("hidden");
+    $("baseName").focus();
+  }
+
+  function closeBaseEditor() {
+    state.baseModalOpen = false;
+    state.baseEditingId = "";
+    state.baseSelectTarget = "";
+    if ($("tplBaseOverlay")) $("tplBaseOverlay").classList.add("hidden");
+  }
+
+  async function saveCustomBase() {
+    const name = $("baseName").value.trim();
+    if (!name) {
+      toast("请填写基座名称", true);
+      return;
+    }
+    const payload = {
+      id: state.baseEditingId || "",
+      name,
+      shortLabel: $("baseShort").value.trim(),
+      appType: $("baseAppType").value.trim(),
+      platformWord: $("basePlatformWord").value.trim(),
+      overviewSuffix: $("basePlatformWord").value.trim(),
+      layoutStyle: $("baseLayoutStyle").value,
+      defaultRulePlatform: $("baseDefaultRulePlatform").value,
+      infoHeading: $("baseInfoHeading").value.trim(),
+      infoRows: $("baseInfoRows").value,
+      policiesExtra: $("basePoliciesExtra").value,
+      description: $("baseDesc").value.trim(),
+    };
+    const targetSel = state.baseSelectTarget;
+    try {
+      const res = await postJson("/templates/base-save", payload);
+      if (!res || !res.ok || !res.base) throw new Error((res && res.error) || "保存基座失败");
+      await loadTemplatesList();
+      if (targetSel && $(targetSel)) {
+        $(targetSel).value = res.base.id;
+        if (targetSel === "tplEditPlatform" && state.tplActive) {
+          state.tplActive.basePlatform = res.base.id;
+          setTplDirty(true);
+        }
+      }
+      closeBaseEditor();
+      toast("已保存自定义基座「" + res.base.name + "」");
+    } catch (err) {
+      toast("保存基座失败：" + err.message, true);
+    }
+  }
+
+  async function deleteCustomBase(base) {
+    if (!base || !base.id) return;
+    if (!confirm("删除自定义基座「" + base.name + "」？已引用该基座的模板会回退至默认版式。")) return;
+    try {
+      const res = await postJson("/templates/base-delete", { id: base.id });
+      if (!res || res.ok === false) throw new Error((res && res.error) || "删除基座失败");
+      await loadTemplatesList();
+      renderTplWorkspace();
+      toast("已删除自定义基座");
+    } catch (err) {
+      toast("删除基座失败：" + err.message, true);
+    }
+  }
+
+  function closeTplModal() {
+    if (!confirmDiscardTplDirty()) return;
+    closeBaseEditor();
+    closeTplItemEditor();
+    state.tplModalOpen = false;
+    $("tplModal").classList.add("hidden");
+  }
+
+  function bindTemplateStudio() {
+    const openBtns = [$("btnTopTemplates"), $("btnManageTemplates")].filter(Boolean);
+    openBtns.forEach((b) => { b.onclick = openTplModal; });
+    if ($("btnCloseTplModal")) $("btnCloseTplModal").onclick = closeTplModal;
+    if ($("tplModal")) {
+      $("tplModal").addEventListener("click", (e) => {
+        if (e.target === $("tplModal")) closeTplModal();
+      });
+    }
+    if ($("templateId")) {
+      $("templateId").onchange = () => {
+        const tid = currentTemplateId();
+        const found = (state.templates || []).find((t) => t.id === tid);
+        if (found && $("platform") && found.basePlatform) {
+          $("platform").value = normalizePlatformUi(found.basePlatform);
+        }
+        if (overrideTemplateId !== tid) {
+          state.overrides = {};
+          overrideTemplateId = tid;
+        }
+        if (state.result && !state.busy && ((state.result.templateId || "") !== tid)) {
+          $("analyzeNote").textContent = "检测模板已变更，请点击「开始检测」重新研判";
+        }
+        scheduleSave("form");
+      };
+    }
+    if ($("btnNewTplToggle")) {
+      $("btnNewTplToggle").onclick = () => {
+        const box = $("tplCreateBox");
+        if (!box) return;
+        $("tplNewPlatform").value = $("platform").value || "weixin";
+        box.classList.toggle("hidden");
+        if (!box.classList.contains("hidden")) $("tplNewName").focus();
+      };
+    }
+    if ($("btnCancelNewTpl")) $("btnCancelNewTpl").onclick = () => $("tplCreateBox").classList.add("hidden");
+    if ($("btnConfirmNewTpl")) {
+      $("btnConfirmNewTpl").onclick = () => createCustomTemplate({
+        name: $("tplNewName").value,
+        basePlatform: $("tplNewPlatform").value,
+        initFrom: $("tplNewInit").value,
+      });
+    }
+    if ($("btnEmptyCreateTpl")) {
+      $("btnEmptyCreateTpl").onclick = () => {
+        const plat = $("platform").value || "weixin";
+        createCustomTemplate({ name: platformMeta(plat).label + " 自定义模板", basePlatform: plat, initFrom: "builtin" });
+      };
+    }
+    ["tplEditName", "tplEditPlatform", "tplEditDesc", "tplAppType", "tplPlatformWord", "tplOverviewSuffix", "tplInfoHeading"].forEach((id) => {
+      const n = $(id);
+      if (n) n.addEventListener("input", () => setTplDirty(true));
+      if (n) n.addEventListener("change", () => setTplDirty(true));
+    });
+    if ($("btnSaveTpl")) $("btnSaveTpl").onclick = saveActiveTemplate;
+    if ($("btnUseTpl")) {
+      $("btnUseTpl").onclick = () => {
+        if (!state.tplActive) return;
+        if (state.tplDirty) {
+          toast("请先点击「保存模板」再设为当前模板", true);
+          return;
+        }
+        const sel = $("templateId");
+        if (sel) sel.value = state.tplActive.id;
+        if ($("platform") && state.tplActive.basePlatform) {
+          $("platform").value = normalizePlatformUi(state.tplActive.basePlatform);
+        }
+        state.overrides = {};
+        overrideTemplateId = state.tplActive.id;
+        scheduleSave("form");
+        closeTplModal();
+        toast("已切换为模板「" + state.tplActive.name + "」");
+      };
+    }
+    if ($("btnExportTplJson")) {
+      $("btnExportTplJson").onclick = () => {
+        if (!state.tplActive) return;
+        triggerTplDownload("id=" + encodeURIComponent(state.tplActive.id) + "&kind=json");
+      };
+    }
+    if ($("btnCloneTpl")) {
+      $("btnCloneTpl").onclick = () => {
+        if (!state.tplActive) return;
+        createCustomTemplate({
+          name: state.tplActive.name + " 副本",
+          basePlatform: state.tplActive.basePlatform,
+          initFrom: "clone",
+          cloneFromId: state.tplActive.id,
+        });
+      };
+    }
+    if ($("btnDeleteTpl")) {
+      $("btnDeleteTpl").onclick = async () => {
+        if (!state.tplActive) return;
+        if (!confirm("删除自定义模板「" + state.tplActive.name + "」？该操作不可恢复。")) return;
+        try {
+          const delId = state.tplActive.id;
+          const res = await postJson("/templates/delete", { id: delId });
+          if (!res || res.ok === false) throw new Error((res && res.error) || "删除失败");
+          state.tplActive = null;
+          setTplDirty(false);
+          if (currentTemplateId() === delId && $("templateId")) $("templateId").value = "";
+          await loadTemplatesList();
+          renderTplWorkspace();
+          toast("已删除自定义模板");
+        } catch (err) {
+          toast("删除失败：" + err.message, true);
+        }
+      };
+    }
+    if ($("btnUploadTplDocx")) $("btnUploadTplDocx").onclick = () => $("tplDocxInput").click();
+    if ($("tplDocxInput")) $("tplDocxInput").onchange = (e) => { uploadTplFile("docx", e.target.files && e.target.files[0], false); e.target.value = ""; };
+    if ($("btnUploadTplDocxSync")) $("btnUploadTplDocxSync").onclick = () => $("tplDocxSyncInput").click();
+    if ($("tplDocxSyncInput")) $("tplDocxSyncInput").onchange = (e) => { uploadTplFile("docx", e.target.files && e.target.files[0], true); e.target.value = ""; };
+    if ($("btnDownloadTplDocx")) $("btnDownloadTplDocx").onclick = () => { if (state.tplActive) triggerTplDownload("id=" + encodeURIComponent(state.tplActive.id) + "&kind=docx"); };
+    if ($("btnResetTplDocx")) {
+      $("btnResetTplDocx").onclick = async () => {
+        if (!state.tplActive) return;
+        const res = await postJson("/templates/reset-file", { id: state.tplActive.id, kind: "docx" });
+        if (res && res.ok) { state.tplActive = res.template; await loadTemplatesList(); renderTplWorkspace(); toast("已恢复内置默认 Word 模板"); }
+      };
+    }
+    if ($("btnUploadTplXlsx")) $("btnUploadTplXlsx").onclick = () => $("tplXlsxInput").click();
+    if ($("tplXlsxInput")) $("tplXlsxInput").onchange = (e) => { uploadTplFile("xlsx", e.target.files && e.target.files[0], false); e.target.value = ""; };
+    if ($("btnDownloadTplXlsx")) $("btnDownloadTplXlsx").onclick = () => { if (state.tplActive) triggerTplDownload("id=" + encodeURIComponent(state.tplActive.id) + "&kind=xlsx"); };
+    if ($("btnResetTplXlsx")) {
+      $("btnResetTplXlsx").onclick = async () => {
+        if (!state.tplActive) return;
+        const res = await postJson("/templates/reset-file", { id: state.tplActive.id, kind: "xlsx" });
+        if (res && res.ok) { state.tplActive = res.template; await loadTemplatesList(); renderTplWorkspace(); toast("已恢复内置默认 Excel 模板"); }
+      };
+    }
+    if ($("btnImportTplItems")) $("btnImportTplItems").onclick = () => $("tplImportItemsInput").click();
+    if ($("tplImportItemsInput")) $("tplImportItemsInput").onchange = (e) => { uploadTplFile("items", e.target.files && e.target.files[0], false); e.target.value = ""; };
+    if ($("tplSearch")) $("tplSearch").oninput = renderTplItems;
+    if ($("tplFilter")) $("tplFilter").onchange = renderTplItems;
+    if ($("btnAddTplItem")) $("btnAddTplItem").onclick = () => openTplItemEditor(-1);
+    if ($("btnCloseTplIe")) $("btnCloseTplIe").onclick = closeTplItemEditor;
+    if ($("btnCancelTplIe")) $("btnCancelTplIe").onclick = closeTplItemEditor;
+    if ($("btnSaveTplIe")) $("btnSaveTplIe").onclick = applyTplItemEditor;
+    if ($("btnAddIeCheck")) {
+      $("btnAddIeCheck").onclick = () => {
+        state.tplIeChecks.push({ type: "kw_any", keywords: [], regex: "", weight: 1.0, hint: "" });
+        renderIeChecks();
+      };
+    }
+    if ($("btnNewBase")) $("btnNewBase").onclick = () => openBaseEditor(null, "tplNewPlatform");
+    if ($("btnQuickNewBase")) $("btnQuickNewBase").onclick = () => openBaseEditor(null, "tplEditPlatform");
+    if ($("btnCloseBaseOverlay")) $("btnCloseBaseOverlay").onclick = closeBaseEditor;
+    if ($("btnCancelBase")) $("btnCancelBase").onclick = closeBaseEditor;
+    if ($("btnSaveBase")) $("btnSaveBase").onclick = saveCustomBase;
+    if ($("baseLayoutStyle")) {
+      $("baseLayoutStyle").onchange = () => {
+        if (!state.baseEditingId && $("baseInfoRows")) {
+          $("baseInfoRows").value = defaultInfoRowsText($("baseLayoutStyle").value);
+        }
+      };
+    }
   }
 
   document.addEventListener("DOMContentLoaded", boot);

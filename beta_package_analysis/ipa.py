@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import io
 import plistlib
+import re
 import warnings
 import zipfile
 from pathlib import Path
@@ -146,6 +147,81 @@ USAGE_KEYS: Dict[str, Dict[str, str]] = {
         "api": "SensorKit / 传感器研究",
         "info": "传感器与行为研究数据",
         "rule": "5.7.10.1",
+    },
+    "NSLocationTemporaryUsageDescriptionDictionary": {
+        "api": "CLLocationManager / 临时精确位置",
+        "info": "临时精确定位说明",
+        "rule": "5.7.7.1",
+    },
+    "NSLocationUsageDescription": {
+        "api": "CLLocationManager / 定位（旧键）",
+        "info": "位置信息",
+        "rule": "5.7.7.1",
+    },
+    "NSRemindersFullAccessUsageDescription": {
+        "api": "EKEventStore / 提醒事项完全访问（iOS 17+）",
+        "info": "提醒事项内容",
+        "rule": "5.7.1.1",
+    },
+    "NSCalendarsWriteOnlyAccessUsageDescription": {
+        "api": "EKEventStore / 写入日历（iOS 17+）",
+        "info": "日历日程写入",
+        "rule": "5.7.1.1",
+    },
+    "NSContactsFullAccessUsageDescription": {
+        "api": "CNContactStore / 通讯录完全访问",
+        "info": "联系人姓名、电话、邮箱",
+        "rule": "5.7.6.1",
+    },
+    "NSHealthClinicalHealthRecordsShareUsageDescription": {
+        "api": "HealthKit / 临床健康记录",
+        "info": "医疗健康记录数据",
+        "rule": "5.2.2.1",
+    },
+    "NSHomeKitUsageDescription": {
+        "api": "HomeKit / 智能家居",
+        "info": "家庭设备与状态信息",
+        "rule": "5.7.3.1",
+    },
+    "NSSiriUsageDescription": {
+        "api": "SiriKit / 语音助理",
+        "info": "Siri 语音指令与快捷方式数据",
+        "rule": "5.7.9.1",
+    },
+    "NSFallDetectionUsageDescription": {
+        "api": "CoreMotion / 跌倒检测",
+        "info": "运动与健康安全传感器数据",
+        "rule": "5.7.10.1",
+    },
+    "NSAlarmKitUsageDescription": {
+        "api": "AlarmKit / 闹钟与提醒",
+        "info": "闹钟与定时提醒数据",
+        "rule": "5.7.1.1",
+    },
+    "NSIdentityUsageDescription": {
+        "api": "PassKit / 身份核验",
+        "info": "身份凭证信息",
+        "rule": "5.2.2.1",
+    },
+    "NSNearbyInteractionAllowOnceUsageDescription": {
+        "api": "NearbyInteraction / 单次超宽带测距",
+        "info": "UWB 相对位置测距",
+        "rule": "5.7.7.1",
+    },
+    "NSGKFriendListUsageDescription": {
+        "api": "GameKit / 游戏好友列表",
+        "info": "社交好友列表",
+        "rule": "5.7.6.1",
+    },
+    "NSWorldSensingUsageDescription": {
+        "api": "ARKit / 空间感知",
+        "info": "环境空间扫描数据",
+        "rule": "5.7.9.1",
+    },
+    "NSHandsTrackingUsageDescription": {
+        "api": "visionOS / 手部追踪",
+        "info": "手部姿态生物运动特征",
+        "rule": "5.7.8.1",
     },
     "NFCReaderUsageDescription": {
         "api": "CoreNFC / NFC 读取",
@@ -464,11 +540,93 @@ def _human_size(n: int) -> str:
     return "%.1fGB" % val
 
 
+_STRINGS_PAIR_RE = re.compile(r'"((?:\\.|[^"\\])+)"\s*=\s*"((?:\\.|[^"\\])*)"\s*;')
+
+
+def _parse_strings_file(blob: bytes) -> Dict[str, str]:
+    """解析 Apple `.strings` 本地化资源（兼容 bplist/XML plist 与文本 `"k" = "v";`）。"""
+    if not blob:
+        return {}
+    pl = _parse_plist(blob)
+    if isinstance(pl, dict):
+        return {str(k): _plist_str(v) for k, v in pl.items() if isinstance(v, str)}
+    if blob[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        txt = blob.decode("utf-16", "ignore")
+    else:
+        try:
+            txt = blob.decode("utf-8")
+        except UnicodeDecodeError:
+            txt = blob.decode("utf-16", "ignore") if b"\x00" in blob[:64] else blob.decode("latin1", "ignore")
+    out: Dict[str, str] = {}
+    for m in _STRINGS_PAIR_RE.finditer(txt):
+        k = m.group(1).replace('\\"', '"').replace("\\n", "\n")
+        v = m.group(2).replace('\\"', '"').replace("\\n", "\n").strip()
+        if k and v:
+            out[k] = v
+    return out
+
+
+def _load_localized_info_plist(zf: zipfile.ZipFile, infos: List[zipfile.ZipInfo], root: str) -> Dict[str, str]:
+    """按 zh-Hans > zh_CN > zh > Base > en 优先级加载 InfoPlist.strings。"""
+    pref = ("zh-hans.lproj/", "zh_cn.lproj/", "zh-cn.lproj/", "zh.lproj/", "base.lproj/", "en.lproj/")
+    cands = []
+    for i in infos:
+        fn = i.filename
+        if not fn.startswith(root) or not fn.lower().endswith(".lproj/infoplist.strings"):
+            continue
+        if i.file_size <= 0 or i.file_size > 2 * 1024 * 1024:
+            continue
+        rel = fn[len(root):].lower()
+        rank = 99
+        for idx, p in enumerate(pref):
+            if rel.startswith(p):
+                rank = idx
+                break
+        if rank < 99:
+            cands.append((rank, i))
+    cands.sort(key=lambda x: x[0])
+    merged: Dict[str, str] = {}
+    for _rank, info in cands:
+        try:
+            parsed = _parse_strings_file(read_zip_member(zf, info, 2 * 1024 * 1024))
+        except Exception:
+            continue
+        for k, v in parsed.items():
+            if k not in merged and v:
+                merged[k] = v
+    return merged
+
+
+def _extract_ats_detail(ats: Any) -> Dict[str, Any]:
+    detail: Dict[str, Any] = {
+        "allowArbitraryLoads": False,
+        "allowArbitraryLoadsInWebContent": False,
+        "allowLocalNetworking": False,
+        "exceptionHttpDomains": [],
+    }
+    if not isinstance(ats, dict):
+        return detail
+    detail["allowArbitraryLoads"] = bool(ats.get("NSAllowsArbitraryLoads"))
+    detail["allowArbitraryLoadsInWebContent"] = bool(ats.get("NSAllowsArbitraryLoadsInWebContent"))
+    detail["allowLocalNetworking"] = bool(ats.get("NSAllowsLocalNetworking"))
+    ex_doms: List[str] = []
+    ex_map = ats.get("NSExceptionDomains")
+    if isinstance(ex_map, dict):
+        for dom, cfg in ex_map.items():
+            if not isinstance(dom, str) or not isinstance(cfg, dict):
+                continue
+            if cfg.get("NSExceptionAllowsInsecureHTTPLoads") or cfg.get("NSThirdPartyExceptionAllowsInsecureHTTPLoads"):
+                ex_doms.append(dom.strip())
+    detail["exceptionHttpDomains"] = sorted(set(ex_doms))[:40]
+    return detail
+
+
 def parse_ipa_zf(zf: zipfile.ZipFile, total_size: int, name: str = "artifact") -> Dict[str, Any]:
     out: Dict[str, Any] = {
         "format": "ipa",
         "size": total_size,
         "name": name,
+        "appName": "",
         "bundleId": "",
         "versionName": "",
         "versionCode": "",
@@ -482,12 +640,17 @@ def parse_ipa_zf(zf: zipfile.ZipFile, total_size: int, name: str = "artifact") -
         "entries": [],
         "usage": [],
         "missingUsage": [],
+        "querySchemes": [],
+        "urlSchemes": [],
+        "backgroundModes": [],
         "frameworks": [],
         "thirdPartyFrameworks": [],
         "bundles": [],
         "plugins": [],
+        "flutterPlugins": [],
         "trackingEnabled": None,
         "atsAllowsArbitraryLoads": None,
+        "atsDetail": None,
         # iOS 17 隐私清单（PrivacyInfo.xcprivacy）：主 App + 各 framework/扩展
         "privacyManifests": [],
         "privacyManifestMissing": False,
@@ -562,10 +725,18 @@ def _parse_ipa_zf_dict(out: Dict[str, Any], zf: zipfile.ZipFile) -> Dict[str, An
                 except Exception as exc:
                     out["error"] = "Info.plist 读取失败：%s" % exc
                 break
+        loc_strings = _load_localized_info_plist(zf, infos, root)
         if plist is None:
             out["error"] = out["error"] or "找不到或无法解析 %s" % plist_path
         else:
             out["bundleId"] = _plist_str(plist.get("CFBundleIdentifier"))
+            out["appName"] = (
+                loc_strings.get("CFBundleDisplayName")
+                or _plist_str(plist.get("CFBundleDisplayName"))
+                or loc_strings.get("CFBundleName")
+                or _plist_str(plist.get("CFBundleName"))
+                or ""
+            )
             out["versionName"] = _plist_str(plist.get("CFBundleShortVersionString"))
             out["versionCode"] = _plist_str(plist.get("CFBundleVersion"))
             if out["versionName"] and out["versionCode"]:
@@ -575,8 +746,24 @@ def _parse_ipa_zf_dict(out: Dict[str, Any], zf: zipfile.ZipFile) -> Dict[str, An
             out["minOS"] = _plist_str(plist.get("MinimumOSVersion"))
             out["executable"] = _plist_str(plist.get("CFBundleExecutable"))
 
+            raw_qs = plist.get("LSApplicationQueriesSchemes")
+            if isinstance(raw_qs, list):
+                out["querySchemes"] = [str(x).strip() for x in raw_qs if isinstance(x, str) and x.strip()][:120]
+            raw_urls = plist.get("CFBundleURLTypes")
+            if isinstance(raw_urls, list):
+                u_schemes: List[str] = []
+                for ut in raw_urls:
+                    if isinstance(ut, dict) and isinstance(ut.get("CFBundleURLSchemes"), list):
+                        u_schemes.extend(str(s).strip() for s in ut["CFBundleURLSchemes"] if isinstance(s, str) and s.strip())
+                out["urlSchemes"] = sorted(set(u_schemes))[:60]
+            raw_bg = plist.get("UIBackgroundModes")
+            if isinstance(raw_bg, list):
+                out["backgroundModes"] = sorted({str(x).strip() for x in raw_bg if isinstance(x, str) and x.strip()})
+
             for key, meta in USAGE_KEYS.items():
-                val = plist.get(key)
+                val = loc_strings.get(key) or plist.get(key)
+                if isinstance(val, dict) and val:
+                    val = "；".join("%s:%s" % (k, v) for k, v in list(val.items())[:4] if isinstance(v, str) and v.strip())
                 if isinstance(val, str) and val.strip():
                     out["usage"].append({
                         "key": key, "api": meta["api"], "info": meta["info"],
@@ -588,11 +775,12 @@ def _parse_ipa_zf_dict(out: Dict[str, Any], zf: zipfile.ZipFile) -> Dict[str, An
                         "rule": meta["rule"],
                     })
 
-            att = plist.get("NSUserTrackingUsageDescription")
+            att = loc_strings.get("NSUserTrackingUsageDescription") or plist.get("NSUserTrackingUsageDescription")
             out["trackingEnabled"] = isinstance(att, str) and bool(att.strip())
             ats = plist.get("NSAppTransportSecurity")
             if isinstance(ats, dict):
-                out["atsAllowsArbitraryLoads"] = bool(ats.get("NSAllowsArbitraryLoads"))
+                out["atsDetail"] = _extract_ats_detail(ats)
+                out["atsAllowsArbitraryLoads"] = bool(out["atsDetail"]["allowArbitraryLoads"])
 
         # 框架清单：Frameworks/*.framework
         fw = set()
@@ -701,7 +889,20 @@ def _parse_ipa_zf_dict(out: Dict[str, Any], zf: zipfile.ZipFile) -> Dict[str, An
         objc_classes: List[str] = []
         seen_cls = set()
         gates_by_id: Dict[str, Dict[str, Any]] = {}
+        entitlements_main: Dict[str, Any] = {}
+        flutter_plugins: List[str] = []
+        flutter_channels: List[str] = []
         ep_parts: List[Dict[str, Any]] = []
+
+        # 提取 Flutter iOS NOTICES.Z 插件列表
+        try:
+            from .hap import _FLUTTER_CHANNEL_BYTES, _extract_flutter_plugins_from_notices
+            for info in infos:
+                if info.filename.startswith(root) and info.filename.lower().endswith(("flutter_assets/notices.z", "flutter_assets/notices")) and 0 < info.file_size <= 16 * 1024 * 1024:
+                    flutter_plugins = _extract_flutter_plugins_from_notices(read_zip_member(zf, info, 16 * 1024 * 1024))
+                    break
+        except Exception:
+            _FLUTTER_CHANNEL_BYTES = None
 
         for info in ordered_infos:
             fn = info.filename
@@ -717,6 +918,11 @@ def _parse_ipa_zf_dict(out: Dict[str, Any], zf: zipfile.ZipFile) -> Dict[str, An
                 if need_macho:
                     with zf.open(info) as fh:
                         raw = fh.read(min(macho_budget + 1, _MAX_BINARY_BYTES + 1))
+                    if _FLUTTER_CHANNEL_BYTES is not None and low.endswith("app.framework/app") and (b"flutter" in raw or b"amap" in raw or b"jpush" in raw):
+                        for cm in _FLUTTER_CHANNEL_BYTES.finditer(raw):
+                            cs = cm.group(0).decode("ascii", "ignore")
+                            if cs not in flutter_channels and len(flutter_channels) < 60:
+                                flutter_channels.append(cs)
                     if need_pol and policy_budget > 0:
                         policy_scanned.append(fn)
                         ps = raw if len(raw) <= policy_budget else raw[:policy_budget]
@@ -735,6 +941,8 @@ def _parse_ipa_zf_dict(out: Dict[str, Any], zf: zipfile.ZipFile) -> Dict[str, An
                             is_fw = "/Frameworks/" in fn.replace("\\", "/")
                             mres = scan_macho_bytes(raw, binary_name=fn.rsplit("/", 1)[-1], is_embedded_framework=is_fw)
                             m_scanned.append(fn)
+                            if fn == main_path and mres.get("entitlements"):
+                                entitlements_main = mres["entitlements"]
                             for fw_name in mres.get("linkedFrameworks") or []:
                                 if fw_name not in seen_fw and len(linked_fws) < 200:
                                     seen_fw.add(fw_name)
@@ -794,6 +1002,7 @@ def _parse_ipa_zf_dict(out: Dict[str, Any], zf: zipfile.ZipFile) -> Dict[str, An
 
         policy_acc.flush()
         api_acc.flush()
+        out["flutterPlugins"] = flutter_plugins
         out["policyEntry"] = finalize_policy_acc(policy_acc, scanned=policy_scanned, skipped="")
         out["apiRefs"] = {
             "hits": api_acc.result(),
@@ -808,6 +1017,7 @@ def _parse_ipa_zf_dict(out: Dict[str, Any], zf: zipfile.ZipFile) -> Dict[str, An
             "objcSelectorsHit": selectors,
             "objcClasses": objc_classes,
             "sdkComplianceGates": list(gates_by_id.values()),
+            "entitlements": entitlements_main,
         }
         if ep_parts:
             out["endpoints"] = _ep_mod.merge_endpoints(*ep_parts)
@@ -817,7 +1027,10 @@ def _parse_ipa_zf_dict(out: Dict[str, Any], zf: zipfile.ZipFile) -> Dict[str, An
             from . import judge as _judge_mod
             from .features import detect_packer_and_frameworks, extract_business_features
             detected_sdks = _judge_mod._detect_sdks(out, "ios")  # noqa: SLF001
-            out["packer"] = detect_packer_and_frameworks(out, "ios", detected_sdks=detected_sdks)
+            pkr = detect_packer_and_frameworks(out, "ios", detected_sdks=detected_sdks)
+            if flutter_channels:
+                pkr["crossPlatformApis"] = list(dict.fromkeys((pkr.get("crossPlatformApis") or []) + flutter_channels))[:40]
+            out["packer"] = pkr
             out["features"] = extract_business_features(out, "ios", detected_sdks=detected_sdks)
         except Exception as exc:
             out.setdefault("packer", {"packed": False, "packers": [], "frameworks": [], "crossPlatformApis": [], "warning": ""})

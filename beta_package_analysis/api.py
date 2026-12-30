@@ -872,9 +872,12 @@ def parse_bytes(data, name: str = "artifact", wxid: str = "", parts=None) -> Dic
                             if _looks_like_ipa(zf):
                                 from .ipa import parse_ipa_zf
                                 return parse_ipa_zf(zf, total_size, name)
-                            from .hap import looks_like_hap, parse_hap_zf
+                            from .hap import looks_like_hap, looks_like_harmony_app, parse_hap_zf, parse_harmony_app_zf
                             if looks_like_hap(zf):
-                                return parse_hap_zf(zf, total_size, name)
+                                sig_tail = mv_b[max(0, total_size - 4 * 1024 * 1024):].tobytes()
+                                return parse_hap_zf(zf, total_size, name, sig_bytes=sig_tail)
+                            if looks_like_harmony_app(zf):
+                                return parse_harmony_app_zf(zf, total_size, name)
                             if _looks_like_apk(zf):
                                 result = _parse_apk_zf(zf, total_size)
                                 result["name"] = name
@@ -955,9 +958,19 @@ def parse_file(path, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]
                     if _looks_like_ipa(zf):
                         from .ipa import parse_ipa_zf
                         return parse_ipa_zf(zf, fsize, p.name)
-                    from .hap import looks_like_hap, parse_hap_zf
+                    from .hap import looks_like_hap, looks_like_harmony_app, parse_hap_zf, parse_harmony_app_zf
                     if looks_like_hap(zf):
-                        return parse_hap_zf(zf, fsize, p.name)
+                        sig_tail = None
+                        try:
+                            with p.open("rb") as sfh:
+                                read_back = min(fsize, 4 * 1024 * 1024)
+                                sfh.seek(fsize - read_back)
+                                sig_tail = sfh.read(read_back)
+                        except OSError:
+                            sig_tail = None
+                        return parse_hap_zf(zf, fsize, p.name, sig_bytes=sig_tail)
+                    if looks_like_harmony_app(zf):
+                        return parse_harmony_app_zf(zf, fsize, p.name)
                     if _looks_like_apk(zf):
                         result = _parse_apk_zf(zf, fsize)
                         result["name"] = p.name
